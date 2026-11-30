@@ -12,6 +12,7 @@
 # ROOT/usr/lib/udev/rules.d          FIDO2 security keys for that group
 # ROOT/usr/share/secret-vault        the quick unlock polkit policy, filled in by vault-setup-user
 # ROOT/usr/share/applications, icons the app menu entry
+# ROOT/usr/share/doc/secret-vault    the licence and the third-party notices (needs python3)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -41,4 +42,6 @@ install -m644 contrib/polkit/dev.passwordvault.quick-unlock.policy "$root/usr/sh
 install -m644 contrib/desktop/dev.passwordvault.app.desktop "$root/usr/share/applications/"
 cp -r contrib/icons/hicolor "$root/usr/share/icons/"
 install -m644 LICENSE.md "$root/usr/share/doc/secret-vault/copyright"
+python3 contrib/release/notices.py "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt" x86_64-unknown-linux-gnu
+chmod 644 "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt"
 chmod 644 "$root"/usr/lib/systemd/system/*.service "$root"/usr/lib/systemd/user/*.service

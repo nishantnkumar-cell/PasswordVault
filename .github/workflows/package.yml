@@ -37,6 +37,11 @@ jobs:
           echo "VAULT_VERSION=$(contrib/release/version.sh --build)" >> "$GITHUB_ENV"
           echo "VAULT_NUMBER=$(contrib/release/version.sh --number)" >> "$GITHUB_ENV"
       - run: cargo build --release --locked
+      - name: Third-party notices
+        shell: bash
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          python contrib/release/notices.py target/THIRD-PARTY-NOTICES.txt "$target"
       # Chocolatey has the newest Inno Setup 6 (6.7.1); the script also builds with 7.
       - name: Install Inno Setup
         shell: pwsh
@@ -93,6 +98,9 @@ jobs:
           test "$(target/release/vaultd --version)" = "vaultd $VAULT_VERSION"
           dpkg-deb --info target/packages/*.deb
           dpkg-deb --contents target/packages/*.deb | grep -q ./usr/bin/vaultd
+          dpkg-deb --contents target/packages/*.deb | grep -q ./usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt
+          tar -tzf target/packages/*.tar.gz | grep -q /THIRD-PARTY-NOTICES.txt
+          for lib in libwebauthn pxp wayland-protocols-plasma; do ls target/packages/$lib-*.crate; done
           sudo apt-get install -y ./target/packages/*.deb
           test "$(/usr/bin/vault --version)" = "vault $VAULT_VERSION"
       - name: Check the system service the .deb sets up
@@ -103,6 +111,7 @@ jobs:
           path: |
             target/packages/*.deb
             target/packages/*.tar.gz
+            target/packages/*.crate
 
   # The Arch Linux package, built and installed in an Arch container.
   arch-package:
@@ -110,7 +119,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Build tools
-        run: pacman -Syu --noconfirm --needed git rust pkgconf hidapi tpm2-tss dbus systemd libxkbcommon wayland libglvnd polkit
+        run: pacman -Syu --noconfirm --needed git rust python pkgconf hidapi tpm2-tss dbus systemd libxkbcommon wayland libglvnd polkit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -130,6 +139,7 @@ jobs:
           pkg=target/packages/secret-vault-$VAULT_VERSION-x86_64.pkg.tar.zst
           pacman -Qip "$pkg"
           pacman -Qlp "$pkg" | grep -q /usr/bin/vault-setup-user
+          pacman -Qlp "$pkg" | grep -q /usr/share/licenses/secret-vault/THIRD-PARTY-NOTICES.txt
           pacman -U --noconfirm "$pkg"
           test "$(/usr/bin/vault --version)" = "vault $VAULT_VERSION"
           contrib/linux/check-system-service.sh arch
@@ -191,6 +201,8 @@ jobs:
           grep -q "Applications/Secret Vault.app/Contents/MacOS/vaultd$" payload.txt
           grep -q "Applications/Secret Vault.app/Contents/MacOS/vault-se$" payload.txt
           grep -q "Applications/Secret Vault.app/Contents/Resources/uninstall.sh$" payload.txt
+          grep -q "Applications/Secret Vault.app/Contents/Resources/LICENSE.md$" payload.txt
+          grep -q "Applications/Secret Vault.app/Contents/Resources/THIRD-PARTY-NOTICES.txt$" payload.txt
           grep -q "Library/LaunchAgents/dev.passwordvault.vaultd.plist$" payload.txt
           sudo installer -verbose -pkg "$pkg" -target /
           app="/Applications/Secret Vault.app"
@@ -232,8 +244,10 @@ jobs:
           # manifest keeps the plain number, as browsers require.
           version=$(contrib/release/version.sh --build)
           mkdir -p target/packages
-          cd extension
-          zip -r "../target/packages/secret-vault-extension-$version.zip" manifest.json background.js popup.html popup.css popup.js lib
+          zip=$PWD/target/packages/secret-vault-extension-$version.zip
+          (cd extension && zip -r "$zip" manifest.json background.js popup.html popup.css popup.js lib)
+          zip -j "$zip" LICENSE.md
+          unzip -l "$zip" | grep -q " LICENSE.md$"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-extension

@@ -26,6 +26,7 @@ allow = [
     "Ubuntu-font-1.0",
 ]
 # Weak copyleft, allowed only for these two (the Linux phone passkey code).
+# A change here also belongs in LGPL in contrib/release/notices.py.
 exceptions = [
     { crate = "libwebauthn", allow = ["LGPL-2.1-or-later"] },
     { crate = "pxp", allow = ["LGPL-2.1-or-later"] },

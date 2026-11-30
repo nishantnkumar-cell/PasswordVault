@@ -9,6 +9,8 @@
 #                                              (apt upgrades it in place)
 #   secret-vault-<version>-linux-x86_64.tar.gz any distribution; its install.sh
 #                                              installs or upgrades into ~/.local
+#   <library>-<version>.crate                  the source of each LGPL library
+#                                              compiled into the programs
 #
 # The Arch package is made by contrib/arch/PKGBUILD (CI: the arch-package job).
 #
@@ -83,8 +85,11 @@ install -m644 contrib/systemd/vaultd@.service contrib/systemd/vault-sync@.servic
     contrib/udev/70-vault-fido.rules contrib/polkit/dev.passwordvault.quick-unlock.policy \
     "$tar_root/share/"
 install -m755 contrib/linux/vault-setup-user "$tar_root/share/"
-install -m644 LICENSE.md "$tar_root/"
+install -m644 LICENSE.md "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt" "$tar_root/"
 echo "$ver" >"$tar_root/VERSION"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+
+# The source of the LGPL libraries, published next to the downloads.
+python3 contrib/release/notices.py --lgpl-sources "$out" x86_64-unknown-linux-gnu
 
 ls -l "$out"

@@ -347,3 +347,19 @@ Secret Vault is licensed under the
 [PolyForm Noncommercial License 1.0.0](../../LICENSE.md). You may use,
 change and share it for personal, research, educational and other
 noncommercial purposes. Commercial use is not permitted.
+
+Secret Vault also contains other people's libraries, each under its own
+licence. `THIRD-PARTY-NOTICES.txt` lists them with their licence texts; the
+desktop downloads install it:
+
+| System | Where to find it |
+|---|---|
+| Windows | The folder Secret Vault is installed in |
+| Linux, `.deb` and Arch | `/usr/share/doc/secret-vault/` (Arch also `/usr/share/licenses/secret-vault/`) |
+| Linux and macOS, `.tar.gz` | The top folder of the archive |
+| macOS app | Inside `Secret Vault.app`, in `Contents/Resources/` |
+
+Some of the Linux libraries are under the GNU Lesser General Public License.
+You may change those parts and use your changed copy with Secret Vault: each
+release offers their source, and `LICENSE.md` gives the permission. The phone
+apps do not include the notices yet.

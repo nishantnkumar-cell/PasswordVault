@@ -138,6 +138,10 @@ jobs:
               "secret-vault-$version-macos-universal.tar.gz" "secret-vault-extension-$version.zip"; do
             test -f "dist/$f" || { echo "missing dist/$f" >&2; ls -l dist >&2; exit 1; }
           done
+          # The source of the LGPL libraries compiled into the Linux programs.
+          for lib in libwebauthn pxp wayland-protocols-plasma; do
+            compgen -G "dist/$lib-*.crate" >/dev/null || { echo "missing the source of $lib" >&2; ls -l dist >&2; exit 1; }
+          done
           # SHA-256 of every file, so a download can be checked before it is run.
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
           ls -l dist && cat dist/SHA256SUMS.txt

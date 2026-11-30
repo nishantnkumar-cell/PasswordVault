@@ -62,6 +62,7 @@ No GitHub account is needed. Each release has:
 | `secret-vault-<version>-macos-universal.tar.gz` | macOS without an administrator password, with `install.sh` |
 | `secret-vault-extension-<version>.zip` | The browser extension, to load unpacked |
 | `secret-vault-<version>-android.apk` | Android 9 and newer, phones and tablets ([chapter 14](14-phone-apps.md#android)); from 0.2.0-beta.2 on |
+| `libwebauthn-<version>.crate`, `pxp-<version>.crate`, `wayland-protocols-plasma-<version>.crate` | Not needed to install: the unchanged source of the LGPL libraries in the Linux programs ([licence](08-troubleshooting.md#licence)); from 0.2.0-beta.3 on |
 | `SHA256SUMS.txt` | A fingerprint of every file above, to check a download (below) |
 
 The release's description is that version's section of the

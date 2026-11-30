@@ -14,6 +14,19 @@ to work yet.
 
 ## Unreleased
 
+### Licence notices come with the downloads
+
+- **Each desktop download now includes `THIRD-PARTY-NOTICES.txt`**: the
+  libraries inside and their licence texts
+  ([where to find it](user-guide/08-troubleshooting.md#licence)).
+- **`LICENSE.md` has two additions:** the copyright line you keep with any
+  copy you pass on, and permission to modify your copy so it uses a changed
+  version of the parts under the GNU Lesser General Public License.
+  Commercial use is still not permitted.
+- Releases also offer the source of those Linux libraries (the `.crate`
+  files). The browser extension's zip now includes `LICENSE.md`.
+- Known limit: the phone apps do not include the notices yet.
+
 ### Desktop app: pasting works, and the recovery code is easier to enter
 
 - **Fixed: you can paste into the desktop app.** Until now Ctrl+V only

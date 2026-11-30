@@ -2,6 +2,8 @@
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
 
+Required Notice: Copyright 2026 Nishant (https://github.com/nishantnkumar-cell)
+
 ## Acceptance
 
 In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
@@ -71,3 +73,13 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 **Your licenses** are all the licenses granted to you for the software under these terms.
 
 **Use** means anything you do with the software requiring one of your licenses.
+
+---
+
+## Additional Permission for LGPL Libraries
+
+This section is added by the licensor of Secret Vault. It is not part of the PolyForm Noncommercial License.
+
+Some builds of the software include parts under the GNU Lesser General Public License, version 2.1 or later. The `THIRD-PARTY-NOTICES.txt` file that comes with those builds lists them. Those parts remain under their own license, and nothing in these terms limits any right that license gives you in them.
+
+You may also modify a build of the software that includes one of those parts, for your own use, in order to use a modified version of that part with it, and you may reverse engineer that build to debug such modifications. This section permits nothing else, and does not allow any other commercial use of the software.

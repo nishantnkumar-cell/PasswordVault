@@ -53,6 +53,9 @@ done
 sed "s|NUMBER|$num|; s|VERSION|$ver|" contrib/macos/Info.plist >"$app/Info.plist"
 install -m644 contrib/icons/secret-vault.icns "$app/Resources/"
 install -m755 contrib/macos/uninstall.sh "$app/Resources/uninstall.sh"
+notices=$work/THIRD-PARTY-NOTICES.txt
+python3 contrib/release/notices.py "$notices" aarch64-apple-darwin x86_64-apple-darwin
+install -m644 LICENSE.md "$notices" "$app/Resources/"
 # Every helper program, then the bundle (which signs its main program,
 # vault-gui): lipo output carries no signature, and --strict checks the
 # helpers too. Signing vault-gui on its own path would sign the whole
@@ -76,7 +79,7 @@ install -d "$root/share"
 cp -R "$bundle" "$root/"
 install -m644 contrib/macos/dev.passwordvault.vaultd.plist "$root/share/"
 install -m755 contrib/macos/install.sh "$root/install.sh"
-install -m644 LICENSE.md "$root/"
+install -m644 LICENSE.md "$notices" "$root/"
 echo "$ver" >"$root/VERSION"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 
