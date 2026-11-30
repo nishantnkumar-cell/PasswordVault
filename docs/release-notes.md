@@ -44,6 +44,16 @@ to work yet.
 - Known limits: the phone apps are unchanged; the Linux hint is only a
   request, which some clipboard managers ignore.
 
+### A new vault no longer locks at once
+
+- **Fixed: the recovery code could vanish after a second.** If `vaultd` had
+  been running longer than the idle time (15 minutes, usual when it starts
+  with the computer), a vault you had just created locked itself, and setup
+  ended before you could save the code. Pairing with `vault pair --password`
+  was locked again the same way.
+- If this happened to you:
+  [replace the recovery code](user-guide/08-troubleshooting.md#common-problems).
+
 ### Clearer Cloudflare setup
 
 - **The guide is rewritten** for the part people got stuck on: what to check
