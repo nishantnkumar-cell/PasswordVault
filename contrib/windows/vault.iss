@@ -3,6 +3,7 @@
 ; Build the programs, then compile this script with Inno Setup 7 (6.x also works):
 ;
 ;     cargo build --release --locked
+;     python contrib\release\notices.py target\THIRD-PARTY-NOTICES.txt x86_64-pc-windows-msvc
 ;     iscc contrib\windows\vault.iss /DAppVersion=0.2.0
 ;
 ; CI passes the build's version (contrib/version.sh --build), e.g. 0.2.0 for a
@@ -92,6 +93,7 @@ Source: "{#BinDir}\vault-prompt.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\vault-native-host.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\vault-gpg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Secret Vault"; Filename: "{app}\vault-gui.exe"

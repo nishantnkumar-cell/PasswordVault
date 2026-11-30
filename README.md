@@ -67,6 +67,12 @@ noncommercial purposes; commercial use is not permitted.
 
 Required Notice: Copyright 2026 Nishant (https://github.com/nishantnkumar-cell)
 
+Other people's libraries keep their own licences. The desktop downloads list
+them in `THIRD-PARTY-NOTICES.txt`, made by
+[`contrib/release/notices.py`](contrib/release/notices.py). For the parts under
+the GNU Lesser General Public License, `LICENSE.md` also lets you modify your
+copy to use a changed version of them.
+
 The password generator's word list is the EFF Long Wordlist by the
 Electronic Frontier Foundation, used under CC BY 3.0 US
 ([details](crates/vault-core/src/wordlist/README.md)).

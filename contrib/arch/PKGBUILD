@@ -9,7 +9,7 @@ arch=(x86_64)
 url="https://github.com/nishantnkumar-cell/PasswordVault"
 license=(LicenseRef-PolyForm-Noncommercial-1.0.0)
 depends=(glibc gcc-libs systemd systemd-libs dbus tpm2-tss openssl libxkbcommon wayland libglvnd)
-makedepends=(cargo pkgconf hidapi)
+makedepends=(cargo pkgconf hidapi python)
 optdepends=(
     'polkit: quick unlock with your login password or fingerprint'
     'fprintd: fingerprint for quick unlock'
@@ -40,4 +40,6 @@ package() {
     cd "$_tree"
     BIN_DIR=target/release contrib/linux/stage.sh "$pkgdir" bin
     install -Dm644 LICENSE.md "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
+    install -m644 "$pkgdir/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt" \
+        "$pkgdir/usr/share/licenses/$pkgname/"
 }
