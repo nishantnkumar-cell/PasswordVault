@@ -215,6 +215,17 @@ impl App {
                 text_field(ui, "This computer's name", &mut c.name);
                 ui.end_row();
             });
+        if c.place == Where::Cloudflare {
+            ui.label(
+                RichText::new(
+                    "At dash.cloudflare.com: the account ID is on Workers & Pages, under \
+                     Account Details. Make the token under My Profile, API Tokens, Create \
+                     Custom Token, with the permission Account, Workers Scripts, Edit.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        }
         if c.place == Where::Own {
             ui.label(
                 RichText::new(

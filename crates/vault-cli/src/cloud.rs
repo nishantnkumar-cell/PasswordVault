@@ -185,7 +185,7 @@ fn setup(rest: &[String]) {
     need_unlocked(&mut c);
     if info(&mut c).settings.is_some() {
         die(
-            "cloud sync is already set up for this vault; see `vault cloud status`, or `vault cloud join` on another device",
+            "cloud sync is already set up for this vault; see `vault cloud status`, or `vault cloud join` on another device. To move to another server, run `vault cloud off --everywhere` first",
         );
     }
     let name = flag(rest, "--name").unwrap_or_else(flows::host_name);
@@ -207,15 +207,23 @@ fn setup(rest: &[String]) {
                 .to_string(),
             ),
         },
-        None => Host::Cloudflare {
-            worker: flag(rest, "--worker").unwrap_or_default(),
-            account: flag(rest, "--account")
-                .unwrap_or_else(|| prompt_line("Cloudflare account ID: ")),
-            token: Secret::new(
-                secret("Cloudflare API token (Workers Scripts: Edit): ").to_string(),
-            ),
-            keep_token: keep,
-        },
+        None => {
+            eprintln!("You need two things from dash.cloudflare.com (user guide, chapter 15):");
+            eprintln!("  Account ID: on Workers & Pages, under Account Details");
+            eprintln!(
+                "  API token:  My Profile, API Tokens, Create Custom Token, with the permission"
+            );
+            eprintln!("              Account, Workers Scripts, Edit");
+            Host::Cloudflare {
+                worker: flag(rest, "--worker").unwrap_or_default(),
+                account: flag(rest, "--account")
+                    .unwrap_or_else(|| prompt_line("Cloudflare account ID: ")),
+                token: Secret::new(
+                    secret("Cloudflare API token (Workers Scripts: Edit): ").to_string(),
+                ),
+                keep_token: keep,
+            }
+        }
     };
     let own = matches!(host, Host::Own { .. });
     let url = ok(flows::setup(&mut call(&mut c), host, &name, &|p| {
