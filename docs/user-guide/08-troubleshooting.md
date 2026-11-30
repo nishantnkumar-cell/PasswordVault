@@ -113,6 +113,13 @@ Your Rust is older than the project's crates expect. Run `rustup update`
 (all systems) and build again. `rustc --version` shows what you have; the
 project is tested with the latest stable release.
 
+**Setup closed before you could save the recovery code**
+The code is shown only once, but you can replace it. Unlock with your master
+password, open **Unlock methods**, add a new **Recovery code** and save it,
+then **Remove** the old one. In versions before 0.2.0-beta.3 a new vault
+could lock itself straight away when `vaultd` had been running for more than
+15 minutes; restart `vaultd` just before creating a vault there.
+
 **"cannot reach vaultd ... Is it running?"**
 Start the daemon: `vaultd`, `systemctl --user start vaultd`, or
 `vaultw.exe` on Windows (or sign out and back in, if it starts at sign-in).

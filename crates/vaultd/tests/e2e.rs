@@ -462,6 +462,45 @@ fn rate_limits_failed_unlocks() {
 }
 
 #[test]
+fn opening_after_a_long_idle_time_starts_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    // 3 s, as in `locks_when_idle`. The daemon waits longer than that before
+    // anyone uses it, as it does when it started with the computer.
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(3));
+    let mut c = C::new(&sock);
+    let wait_past_the_timeout = || std::thread::sleep(Duration::from_millis(4500));
+    // The idle check runs once a second.
+    let wait_for_a_check = || std::thread::sleep(Duration::from_millis(1300));
+
+    // Creating the vault leaves it open: the recovery code is still on screen.
+    wait_past_the_timeout();
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "app".into(),
+    }) else {
+        panic!()
+    };
+    c.token = Some(token);
+    wait_for_a_check();
+    assert!(status(&mut c).unlocked, "locked just after creating");
+
+    // So does pairing a new client with the password.
+    c.ok(Request::Lock);
+    wait_past_the_timeout();
+    c.token = None;
+    let Response::Paired { token } = c.ok(Request::Pair {
+        client_name: "cli".into(),
+        scope: ClientScope::Full,
+        method: Some(UnlockMethod::Password { password: s(PW) }),
+    }) else {
+        panic!()
+    };
+    c.token = Some(token);
+    wait_for_a_check();
+    assert!(status(&mut c).unlocked, "locked just after pairing");
+}
+
+#[test]
 fn locks_when_idle() {
     let dir = tempfile::tempdir().unwrap();
     // 3 s, not 1: a slow Windows runner can take over a second to answer

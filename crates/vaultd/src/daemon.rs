@@ -605,6 +605,8 @@ impl Daemon {
         let mut v = self.quick_unlock(verdict)?;
         v.set_device(self.device);
         self.vault = Some(v);
+        // The prompt may have stayed open for a long time.
+        self.last_activity = Instant::now();
         self.sync_now(None, true);
         self.sync_shared(true);
         Ok(Response::Ok)
@@ -1251,6 +1253,8 @@ impl Daemon {
     fn opened(&mut self, mut v: Vault, method: &UnlockMethod) {
         v.set_device(self.device);
         self.vault = Some(v);
+        // Pairing opens the vault without a token, so without counting as use.
+        self.last_activity = Instant::now();
         self.parked = None;
         self.quick_until = (self.quick_hours > 0)
             .then(|| SystemTime::now() + Duration::from_secs(u64::from(self.quick_hours) * 3600));
@@ -1600,6 +1604,9 @@ impl Daemon {
             .map_err(|e| e.to_string())?;
         v.set_device(self.device);
         self.vault = Some(v);
+        // Creating has no token either: without this, a daemon that had been
+        // idle locks the new vault at once and the recovery code is lost.
+        self.last_activity = Instant::now();
         self.rollback = false;
         if let Some(s) = &mut self.sync
             && let Err(err) = s.folder.write(&bytes)
