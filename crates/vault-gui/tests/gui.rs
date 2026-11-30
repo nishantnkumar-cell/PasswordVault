@@ -169,6 +169,106 @@ fn finish_setup(h: &mut Harness<'_, App>) {
     wait_for(h, Screen::Unlocked);
 }
 
+/// The recovery code can be copied when it is shown, and pasted back (or
+/// typed without its dashes) to unlock.
+#[test]
+fn recovery_code_copies_pastes_and_unlocks() {
+    use eframe::egui::{Event, Key, Modifiers};
+
+    let dir = tempdir();
+    let clip = FakeClip::default();
+    let sock = start(&dir, Duration::from_secs(300));
+    let mut h = window(sock, dir.join("token"), clip.clone());
+    wait_for(&mut h, Screen::Create);
+    click(&mut h, "Create a new vault");
+    type_into(&mut h, Role::PasswordInput, "Master password", &password());
+    type_into(&mut h, Role::PasswordInput, "Repeat it", &password());
+    click(&mut h, "Create vault");
+    wait_for(&mut h, Screen::Setup);
+    click(&mut h, "Copy recovery code");
+    let code = clip.0.lock().unwrap().clone().expect("copied");
+    assert_eq!(code.split('-').count(), 10);
+    finish_setup(&mut h);
+
+    click(&mut h, "Lock");
+    wait_for(&mut h, Screen::Locked);
+    assert_eq!(*clip.0.lock().unwrap(), None, "clipboard cleared on lock");
+    click(&mut h, "Recovery code");
+
+    // Without dashes, in small letters, with stray spaces: the box tidies it.
+    let field = |h: &Harness<'_, App>| {
+        h.get_by_role_and_label(Role::MultilineTextInput, "Recovery code")
+            .accesskit_node()
+            .value()
+            .unwrap_or_default()
+    };
+    h.get_by_role_and_label(Role::MultilineTextInput, "Recovery code")
+        .focus();
+    h.step();
+    h.event(Event::Paste(format!(
+        "  {} ",
+        code.replace('-', "").to_lowercase()
+    )));
+    h.step();
+    h.step();
+    assert_eq!(field(&h), code);
+    assert!(h.query_by_label("58 of 58 characters").is_some());
+
+    // Typing gets the dash as soon as a group is full, and the cursor moves
+    // past it.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.key_press(Key::Backspace);
+    h.step();
+    for c in code.replace('-', "").chars().take(7) {
+        h.event(Event::Text(c.to_string()));
+        h.step();
+        h.step();
+    }
+    assert_eq!(field(&h), code[..8]);
+
+    // Select everything and paste the whole code over it, then Enter.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.event(Event::Paste(code.clone()));
+    h.step();
+    h.step();
+    assert_eq!(field(&h), code);
+    h.key_press(Key::Enter);
+    wait_for(&mut h, Screen::Unlocked);
+}
+
+/// Ctrl+C in a text box goes through the app's clipboard, which marks it as
+/// a secret and clears it, not straight to the system clipboard.
+#[test]
+fn copying_from_a_text_box_uses_the_guarded_clipboard() {
+    use eframe::egui::{Event, Key, Modifiers, OutputCommand};
+
+    let dir = tempdir();
+    let clip = FakeClip::default();
+    let mut h = created(&dir, Duration::from_secs(300), clip.clone());
+    click(&mut h, "New item");
+    click(&mut h, "Login");
+    type_into(&mut h, Role::TextInput, "Username", "alice");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.event(Event::Copy);
+    h.step();
+    assert!(
+        !h.output().platform_output.commands.iter().any(|c| matches!(
+            c,
+            OutputCommand::CopyText(_) | OutputCommand::TextSelectionSettled(_)
+        )),
+        "nothing bypasses the app's clipboard"
+    );
+    h.step();
+    h.step();
+    assert_eq!(clip.0.lock().unwrap().as_deref(), Some("alice"));
+    click(&mut h, "Lock");
+    wait_for(&mut h, Screen::Locked);
+    assert_eq!(*clip.0.lock().unwrap(), None, "cleared on lock");
+}
+
 #[test]
 fn create_add_copy_lock_unlock() {
     let dir = tempdir();
@@ -380,7 +480,8 @@ fn created_on(sock: PathBuf, dir: &Path, clip: FakeClip) -> Harness<'static, App
 #[test]
 fn import_totp_edit_delete_and_slots() {
     let dir = tempdir();
-    let mut h = created(&dir, Duration::from_secs(300), FakeClip::default());
+    let clip = FakeClip::default();
+    let mut h = created(&dir, Duration::from_secs(300), clip.clone());
 
     // A browser export, written the way Chrome does.
     let csv = dir.join("export.csv");
@@ -460,6 +561,13 @@ fn import_totp_edit_delete_and_slots() {
     assert_eq!(h.state().error(), None);
     assert!(h.query_by_label("spare").is_some());
     assert!(h.query_by_label_contains("New recovery code").is_some());
+    click(&mut h, "Copy recovery code");
+    let copied = clip.0.lock().unwrap().clone().expect("copied");
+    assert_eq!(copied.split('-').count(), 10);
+    assert!(
+        h.query_by_label(&copied).is_some(),
+        "the code that is shown"
+    );
 }
 
 #[test]

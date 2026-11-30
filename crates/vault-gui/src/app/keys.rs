@@ -681,18 +681,19 @@ impl App {
             });
             ui.add_space(4.0);
             let mut submit = false;
+            if f.method == Method::Recovery {
+                submit |= super::recovery_field(ui, "Recovery code", &mut f.code, 360.0);
+            }
             egui::Grid::new("export-proof")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
                     let pin = f.method == Method::Tpm
                         || f.method == Method::SecurityKey && !WINDOWS_ASKS_KEY_PIN;
-                    if f.method == Method::Recovery {
-                        submit |= super::secret_field(ui, "Recovery code", &mut f.code);
-                    } else {
+                    if f.method != Method::Recovery {
                         submit |= super::secret_field(ui, "Master password", &mut f.password);
+                        ui.end_row();
                     }
-                    ui.end_row();
                     if pin {
                         submit |= super::secret_field(ui, "PIN (if set)", &mut f.pin);
                         ui.end_row();

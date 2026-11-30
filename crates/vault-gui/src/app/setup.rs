@@ -473,10 +473,11 @@ impl App {
             bullet(ui, line);
         }
         ui.add_space(6.0);
-        let mut print = false;
-        if theme::button(ui, Icon::Note, "Print an emergency kit page").clicked() {
-            print = true;
-        }
+        let (mut print, mut copy) = (false, false);
+        ui.horizontal(|ui| {
+            print = theme::button(ui, Icon::Note, "Print an emergency kit page").clicked();
+            copy = theme::button(ui, Icon::Copy, "Copy recovery code").clicked();
+        });
         ui.label(
             RichText::new(
                 "Opens a page with the code and the recovery steps in your browser, for \
@@ -490,6 +491,9 @@ impl App {
                 Ok(()) => self.notice = Some("The emergency kit page is open.".into()),
                 Err(e) => self.error = Some(e),
             }
+        }
+        if copy && let Some(code) = self.setup.as_ref().and_then(|s| s.recovery_code.clone()) {
+            self.copy(&code, "Recovery code");
         }
         let Some(s) = &mut self.setup else { return };
         ui.add_space(10.0);

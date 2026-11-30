@@ -8,7 +8,7 @@ like the CLI: it never opens the vault file itself and holds no keys.
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | Desktop app | Yes (X11 or Wayland, OpenGL) | Yes | Yes (macOS 11 or newer) |
-| Copied secrets kept out of clipboard history and cloud clipboard | No such feature on Linux desktops | Yes | Yes (clipboard managers skip them, and they stay off Universal Clipboard) |
+| Copied secrets kept out of clipboard history and cloud clipboard | Yes in KDE Plasma's clipboard history and others that honour its hint; other clipboard managers may keep them | Yes | Yes (clipboard managers skip them, and they stay off Universal Clipboard) |
 
 The app makes, imports and exports SSH and OpenPGP keys, and encrypts,
 decrypts, signs and verifies with OpenPGP keys
@@ -100,6 +100,9 @@ methods, so:
 
 - write it on paper or print it, and keep it away from the computer;
 - do not save it in a file, a screenshot or a photo on this computer.
+
+**Copy recovery code** puts it on the clipboard for 30 seconds, for example
+to paste it into another password manager.
 
 **Print an emergency kit page** opens a one-page sheet in your browser with
 the code, the steps to use it and where the vault file lives on Linux,
@@ -195,7 +198,13 @@ The app keeps its own pairing, separate from the CLI's and the browser's.
 ## Unlock and lock
 
 In the **Unlock with** list pick Password, Security key, This device (TPM)
-or Recovery code, fill in what it asks and press **Unlock** (or Enter). For a security key, touch it when it
+or Recovery code, fill in what it asks and press **Unlock** (or Enter).
+
+In the **Recovery code** box, paste the code or type it. The dashes are
+added for you, small letters become capitals and spaces do not matter, and
+the line under the box counts to 58 characters. The code is shown as you
+enter it so you can check it; press **Hide** if someone can see your
+screen. For a security key, touch it when it
 blinks. On Linux, type the key's PIN in **PIN (if set)** if the method
 asks for it. On Windows there is no PIN box for a security key: Windows
 opens its own window for the touch and, if needed, the PIN.
@@ -526,7 +535,11 @@ don't need.
 A copied value (username, password, code, card number and so on) is cleared from the clipboard after
 30 seconds, when the vault locks and when the app closes, unless you have
 copied something else since. On Windows it is also kept out of the
-clipboard history (Win+V) and cloud clipboard sync. On a Mac it is marked
+clipboard history (Win+V) and cloud clipboard sync. On Linux it carries the
+hint KDE Plasma's clipboard history uses to skip passwords; other clipboard
+managers may ignore it. Ctrl+C in a text box or on selected text is cleared
+the same way, and selected text is not offered to a middle-click paste. On a
+Mac it is marked
 so clipboard history apps (Maccy, Paste, Raycast and others) skip it, and
 it stays on this Mac: Universal Clipboard does not pass it to your iPhone,
 iPad or other Macs. Ordinary text you copy elsewhere still goes to them as
@@ -624,7 +637,8 @@ and fill in what it asks:
     method fails with it.
 - **TPM** (Linux and Windows): your master password, an optional **PIN**,
   and optionally **Stop working if Secure Boot settings change (PCR 7)**.
-- **Recovery code:** the new code is shown once; write it down.
+- **Recovery code:** the new code is shown once; write it down, or press
+  **Copy recovery code**.
 
 Each new method is test-unlocked before the app reports success.
 
