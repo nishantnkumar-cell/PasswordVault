@@ -24,7 +24,7 @@ secret-service = ["dep:zbus", "dep:aes", "dep:cbc", "dep:hkdf", "dep:crypto-bigi
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
 data-encoding = "2"
 serde = { version = "1.0.229", features = ["derive"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.2"
 # rand 0.8 is what pgp 0.21 (its latest release) builds on; move it when pgp does.
 pgp = { version = "0.21.0", default-features = false, features = ["pqc"] }
 rand = "0.8.6"
