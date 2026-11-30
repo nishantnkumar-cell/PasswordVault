@@ -31,6 +31,17 @@ to work yet.
 - Known limits: the phone apps are unchanged; the Linux hint is only a
   request, which some clipboard managers ignore.
 
+### A fault in the curve library (AVX-512 only)
+
+- RUSTSEC-2026-0620 (published 29 November 2026): `curve25519-dalek` could
+  compute wrong results on x86-64 processors using its AVX-512 code. Released
+  builds are made with the stable compiler and do not turn that code on. The
+  copy the vault uses itself is now the fixed 5.1.0; the OpenPGP library
+  (`pgp` 0.21) still brings 4.1.3, which has the code only in nightly builds.
+  If you build from source with a nightly compiler, add
+  `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'`.
+- Nothing changes in how you use the vault or in the vault file.
+
 ### Android joins cloud sync
 
 - **The Android app now joins cloud sync with the same one-time link** as an
