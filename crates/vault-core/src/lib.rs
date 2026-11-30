@@ -32,7 +32,7 @@ pub use format::{
     PcrPolicy, SlotId,
 };
 pub use merge::{MergeReport, Resolve};
-pub use recovery::RecoveryCode;
+pub use recovery::{RECOVERY_CODE_CHARS, RecoveryCode, group_recovery_input, recovery_chars};
 pub use rng::{OsRandom, SecureRandom};
 pub use secret::HwKey;
 pub use vault::{ItemId, ParkedKey, Unlock, Vault};

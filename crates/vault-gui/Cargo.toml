@@ -12,7 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 arboard = { version = "3.7", default-features = false }
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+# "clipboard": without it, pasting only works with text copied inside the app.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 qrcode = { version = "0.15", default-features = false }
 vault-core = { path = "../vault-core" }
 vault-import = { path = "../vault-import", features = ["qr"] }
@@ -20,6 +21,10 @@ vault-hw = { path = "../vault-hw", default-features = false, features = ["phone"
 vault-cloud = { path = "../vault-cloud" }
 vault-ipc = { path = "../vault-ipc" }
 zeroize = "1.9.1"
+
+# Copy on Wayland, not only through XWayland.
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

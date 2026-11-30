@@ -4,7 +4,7 @@
 //! and drops it (and clears a password it put on the clipboard) when the
 //! vault locks.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, CornerRadius, Key, Margin, Rect, RichText, Stroke, TextEdit, Ui, Vec2};
@@ -15,7 +15,7 @@ use vault_ipc::{
     ClientScope, ClientToken, GenerateOptions, ImportFormat, ItemId, ItemSummary, KeyKind,
     PasswordStyle, Request, Response, Secret, SlotId, SlotInfo, StatusInfo, UnlockMethod,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::client::{Backend, Failure, Paths, Phone, SystemPhone, Work};
 use crate::theme::{self, Icon};
@@ -90,9 +90,42 @@ const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
     "Ctrl K"
 };
 
-/// The OS clipboard. On Windows and macOS copied secrets are marked so
-/// clipboard history and sync skip them; on macOS they also stay off
-/// Universal Clipboard (other Apple devices).
+/// What egui's own widgets want copied (Ctrl+C in a field or on selected
+/// text). The app takes it over, so it goes to the clipboard like every other
+/// copy: marked as a secret and cleared after [`CLIPBOARD_CLEAR`].
+#[derive(Clone, Default)]
+struct WidgetCopies(Arc<Mutex<Vec<Secret>>>);
+
+impl WidgetCopies {
+    fn take(&self) -> Vec<Secret> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl egui::Plugin for WidgetCopies {
+    fn debug_name(&self) -> &'static str {
+        "vault-copies"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let mut taken = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        output.platform_output.commands.retain_mut(|c| match c {
+            egui::OutputCommand::CopyText(t) => {
+                taken.push(Zeroizing::new(std::mem::take(t)));
+                ctx.request_repaint();
+                false
+            }
+            // Selecting text must not offer it to a middle-click paste.
+            egui::OutputCommand::TextSelectionSettled(_) => false,
+            _ => true,
+        });
+    }
+}
+
+/// The OS clipboard. Copied secrets are marked so clipboard history skips
+/// them (Windows, macOS, and clipboard managers on Linux that honour KDE's
+/// hint) and, on Windows and macOS, cloud sync does too; on macOS they also
+/// stay off Universal Clipboard (other Apple devices).
 #[derive(Default)]
 pub struct SystemClip(Option<arboard::Clipboard>);
 
@@ -118,6 +151,14 @@ impl Clip for SystemClip {
             let set = {
                 use arboard::SetExtWindows;
                 set.exclude_from_history().exclude_from_cloud()
+            };
+            #[cfg(all(
+                unix,
+                not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+            ))]
+            let set = {
+                use arboard::SetExtLinux;
+                set.exclude_from_history()
             };
             set.text(text).map_err(|e| e.to_string())
         }
@@ -747,6 +788,7 @@ pub struct App {
     copied: Option<(Secret, Instant)>,
 
     styled: bool,
+    widget_copies: WidgetCopies,
     filter: Filter,
     palette: Option<Palette>,
     pending_copy: Option<(ItemId, Field)>,
@@ -815,6 +857,7 @@ impl App {
             quick_hours: None,
             copied: None,
             styled: false,
+            widget_copies: WidgetCopies::default(),
             filter: Filter::All,
             palette: None,
             pending_copy: None,
@@ -1244,7 +1287,11 @@ impl App {
     pub fn show(&mut self, ui: &mut Ui) {
         if !self.styled {
             theme::apply(ui.ctx());
+            ui.ctx().add_plugin(self.widget_copies.clone());
             self.styled = true;
+        }
+        for text in self.widget_copies.take() {
+            self.copy(&text, "Text");
         }
         self.tick(ui.ctx());
         if self.screen == Screen::Unlocked {
@@ -1882,7 +1929,7 @@ impl App {
         ui.add_space(12.0);
         let mut submit = false;
         if f.method == Method::Recovery {
-            submit |= stacked_secret(ui, "Recovery code", &mut f.code);
+            submit |= recovery_field(ui, "Recovery code", &mut f.code, f32::INFINITY);
         } else {
             submit |= stacked_secret(ui, "Master password", &mut f.password);
         }
@@ -3922,6 +3969,7 @@ impl App {
         if let Some(code) = &self.new_recovery {
             ui.add_space(12.0);
             let mut done = false;
+            let mut copy = None;
             theme::card().fill(theme::ACCENT_WEAK).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
@@ -3931,8 +3979,16 @@ impl App {
                     .color(theme::INK),
                 );
                 ui.label(RichText::new(code.as_str()).monospace().size(18.0));
-                done = theme::primary(ui, true, "I've written it down").clicked();
+                ui.horizontal(|ui| {
+                    copy = theme::button(ui, Icon::Copy, "Copy recovery code")
+                        .clicked()
+                        .then(|| code.clone());
+                    done = theme::primary(ui, true, "I've written it down").clicked();
+                });
             });
+            if let Some(code) = copy {
+                self.copy(&code, "Recovery code");
+            }
             if done {
                 self.new_recovery = None;
             }
@@ -4193,6 +4249,67 @@ fn stacked_secret(ui: &mut Ui, label: &str, text: &mut Secret) -> bool {
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.add_space(6.0);
     r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+/// The recovery code box. It takes a pasted or typed code and puts the
+/// dashes in itself ([`vault_core::group_recovery_input`]). The code shows
+/// unless hidden, because 58 characters copied from paper need checking.
+/// True when Enter was pressed in it.
+fn recovery_field(ui: &mut Ui, label: &str, text: &mut Secret, width: f32) -> bool {
+    let id = ui.make_persistent_id(("recovery-code", label));
+    let hidden_id = id.with("hidden");
+    let mut hidden = ui.data(|d| d.get_temp::<bool>(hidden_id)).unwrap_or(false);
+    // Room for a whole code, so typing does not leave parts of it behind in
+    // outgrown buffers.
+    let room = 128usize.saturating_sub(text.len());
+    text.reserve(room);
+    let before = vault_core::recovery_chars(text);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let l = ui.label(theme::bold(label).size(13.0));
+        let mut out = TextEdit::multiline(&mut **text)
+            .id(id)
+            .password(hidden)
+            .font(egui::TextStyle::Monospace)
+            .hint_text("XXXXXX-XXXXXX-XXXXXX-\u{2026}")
+            .margin(Margin::symmetric(12, 11))
+            .desired_rows(2)
+            .desired_width(width)
+            // Enter unlocks; a code has no line breaks.
+            .return_key(None)
+            .show(ui);
+        let field = out.response.response.labelled_by(l.id);
+        let count = vault_core::recovery_chars(text);
+        if field.changed() {
+            let cursor = out.cursor_range.map_or(0, |r| r.primary.index.0);
+            let (grouped, at) = vault_core::group_recovery_input(text, cursor, count > before);
+            if *grouped != **text {
+                text.zeroize();
+                text.push_str(&grouped);
+                let at = egui::text::CCursor::new(at);
+                out.state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(at)));
+                out.state.store(ui.ctx(), id);
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.horizontal(|ui| {
+            let all = vault_core::RECOVERY_CODE_CHARS;
+            let state = match count {
+                0 => "Type or paste it; the dashes are added for you.".to_owned(),
+                n if n > all => format!("{n} characters: {} too many", n - all),
+                n => format!("{n} of {all} characters"),
+            };
+            ui.label(RichText::new(state).small().color(theme::MUTED));
+            if show_button(ui, !hidden).clicked() {
+                hidden = !hidden;
+                ui.data_mut(|d| d.insert_temp(hidden_id, hidden));
+            }
+        });
+        field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    })
+    .inner
 }
 
 /// The main action of a form, as wide as the form.

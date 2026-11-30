@@ -426,7 +426,7 @@ rm ~/.local/bin/vault ~/.local/bin/vaultd ~/.local/bin/vault-gpg
 | "This device" slot (`add-slot tpm`) | Secure Enclave (Apple silicon or T2), no PIN | TPM, optional PIN and PCR 7 | TPM, optional PIN and PCR 7 |
 | Security key PIN | Typed in the app | Typed in the app | Windows asks in its own window |
 | Browsers | Chrome, Chromium, Edge, Firefox (not Safari) | Chrome, Chromium, Edge, Firefox | Chrome, Edge, Firefox |
-| Copied secrets kept out of clipboard history | Yes (marked so clipboard managers skip them), and off Universal Clipboard | No such feature | Yes |
+| Copied secrets kept out of clipboard history | Yes (marked so clipboard managers skip them), and off Universal Clipboard | Desktop app: where the clipboard manager honours KDE's hint, such as KDE Plasma's | Yes |
 | Locks on screen lock and sleep | Yes, and when you switch to another account | Yes | Yes |
 | Keys kept out of crash dumps | Yes | Yes | Not yet |
 | Keys kept out of swap | Swap is always encrypted by macOS | Yes (memory locked) | Not yet |

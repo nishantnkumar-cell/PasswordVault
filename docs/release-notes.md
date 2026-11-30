@@ -14,6 +14,23 @@ to work yet.
 
 ## Unreleased
 
+### Desktop app: pasting works, and the recovery code is easier to enter
+
+- **Fixed: you can paste into the desktop app.** Until now Ctrl+V only
+  pasted text copied inside the app itself, so a recovery code, join link or
+  Cloudflare token copied elsewhere could not be pasted.
+- **The Recovery code box adds the dashes** as you type or paste, counts the
+  characters and shows the code unless you press **Hide**
+  ([chapter 5](user-guide/05-desktop-app.md#unlock-and-lock)).
+- **Copy recovery code** where a new code is shown, cleared from the
+  clipboard after 30 seconds.
+- **Linux:** copied secrets carry the hint that keeps them out of KDE's
+  clipboard history, and copying works on Wayland without XWayland.
+- Ctrl+C in a text box now reaches other programs, and is cleared like any
+  other copy. Text you select is no longer offered to a middle-click paste.
+- Known limits: the phone apps are unchanged; the Linux hint is only a
+  request, which some clipboard managers ignore.
+
 ### Android joins cloud sync
 
 - **The Android app now joins cloud sync with the same one-time link** as an

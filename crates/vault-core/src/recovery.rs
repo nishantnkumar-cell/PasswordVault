@@ -11,6 +11,52 @@ const RAW_LEN: usize = 36;
 const CHARS: usize = 58; // ceil(36 * 8 / 5)
 const GROUP: usize = 6;
 
+/// Characters in a recovery code, not counting the dashes.
+pub const RECOVERY_CODE_CHARS: usize = CHARS;
+
+/// How many characters of a recovery code `input` holds so far: letters and
+/// digits, whatever separates them.
+pub fn recovery_chars(input: &str) -> usize {
+    input.chars().filter(char::is_ascii_alphanumeric).count()
+}
+
+/// Puts a code being typed or pasted into its display form: capitals, a dash
+/// after every six characters, everything else (spaces, line breaks, other
+/// kinds of dash) dropped. `cursor` is a character position in `input`; the
+/// second result is where the cursor belongs in the new text. `added` says
+/// the last edit added characters, so a finished group gets its dash at once.
+/// This only tidies the text: unlocking still checks it.
+pub fn group_recovery_input(input: &str, cursor: usize, added: bool) -> (Zeroizing<String>, usize) {
+    let mut out = Zeroizing::new(String::with_capacity(input.len() + input.len() / GROUP + 1));
+    let mut n = 0;
+    for c in input.chars().filter(char::is_ascii_alphanumeric) {
+        if n > 0 && n % GROUP == 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_uppercase());
+        n += 1;
+    }
+    // A dash the user typed, or already has, stays at the end; one that was
+    // just deleted does not come back.
+    let ends_apart = |c: Option<char>| c.is_some_and(|c| !c.is_ascii_alphanumeric());
+    if n > 0 && n % GROUP == 0 && n < CHARS && (added || ends_apart(input.chars().last())) {
+        out.push('-');
+    }
+    let (mut before, mut after_gap) = (0, false);
+    for c in input.chars().take(cursor) {
+        after_gap = !c.is_ascii_alphanumeric();
+        before += usize::from(!after_gap);
+    }
+    let mut at = match before {
+        0 => 0,
+        k => k + (k - 1) / GROUP,
+    };
+    if before > 0 && (added || after_gap) && out.as_bytes().get(at) == Some(&b'-') {
+        at += 1;
+    }
+    (out, at)
+}
+
 /// A recovery code as shown to the user once at enrollment. Zeroized on drop.
 pub struct RecoveryCode(Zeroizing<String>);
 
@@ -107,4 +153,72 @@ fn value(c: char) -> Option<u16> {
         .iter()
         .position(|&a| a as char == c)
         .map(|p| p as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Type `text` one character at a time, as a person would.
+    fn typed(text: &str) -> (String, usize) {
+        let (mut s, mut at) = (String::new(), 0);
+        for c in text.chars() {
+            let mut next: Vec<char> = s.chars().collect();
+            next.insert(at, c);
+            let next: String = next.into_iter().collect();
+            let added = recovery_chars(&next) > recovery_chars(&s);
+            let (out, pos) = group_recovery_input(&next, at + 1, added);
+            (s, at) = (out.to_string(), pos);
+        }
+        (s, at)
+    }
+
+    #[test]
+    fn dashes_appear_while_typing() {
+        assert_eq!(typed("abcde"), ("ABCDE".into(), 5));
+        assert_eq!(typed("abcdef"), ("ABCDEF-".into(), 7));
+        assert_eq!(typed("abcdefg"), ("ABCDEF-G".into(), 8));
+        // Typing the dash too gives one dash, not two.
+        assert_eq!(typed("abcdef-g"), ("ABCDEF-G".into(), 8));
+        assert_eq!(typed("abcdef g"), ("ABCDEF-G".into(), 8));
+    }
+
+    #[test]
+    fn a_deleted_dash_stays_deleted() {
+        // Backspace after "ABCDEF-G" removes the G, then the dash, then F.
+        let back = |s: &str| {
+            let cut = &s[..s.len() - 1];
+            let (out, at) = group_recovery_input(cut, cut.len(), false);
+            assert_eq!(at, out.len());
+            out.to_string()
+        };
+        assert_eq!(back("ABCDEF-G"), "ABCDEF-");
+        assert_eq!(back("ABCDEF-"), "ABCDEF");
+        assert_eq!(back("ABCDEF"), "ABCDE");
+    }
+
+    #[test]
+    fn typing_in_the_middle_keeps_the_place() {
+        // "X" typed after "AB" pushes F into the next group.
+        let (out, at) = group_recovery_input("ABXCDEF-GH", 3, true);
+        assert_eq!((out.as_str(), at), ("ABXCDE-FGH", 3));
+    }
+
+    #[test]
+    fn a_pasted_code_ends_up_as_it_was_shown() {
+        let code = RecoveryCode::encode(&Key::from_bytes([7; 32]));
+        let shown = code.as_str();
+        for pasted in [
+            shown.to_owned(),
+            shown.replace('-', "").to_lowercase(),
+            format!("  {}\n", shown.replace('-', " \u{2013} ")),
+            shown.replace('-', "-\n"),
+        ] {
+            let end = pasted.chars().count();
+            let (out, at) = group_recovery_input(&pasted, end, true);
+            assert_eq!(out.as_str(), shown);
+            assert_eq!(at, shown.len());
+            assert_eq!(recovery_chars(&out), RECOVERY_CODE_CHARS);
+        }
+    }
 }

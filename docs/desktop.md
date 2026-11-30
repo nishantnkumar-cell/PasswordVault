@@ -63,7 +63,14 @@ Like vaultd, it runs on Linux, Windows and macOS. On macOS, `contrib/macos/packa
   password it held.
 - A copied secret is cleared from the clipboard after 30 seconds, on lock
   and on exit, unless something else was copied since. On Windows and macOS
-  it is also marked to stay out of clipboard history and cloud sync.
+  it is also marked to stay out of clipboard history and cloud sync; on Linux
+  it carries KDE's password hint.
+- Copies made by egui's own widgets (Ctrl+C in a field or on a label) are
+  intercepted and go through the same path; selections are not put in the
+  X11/Wayland primary selection. Paste reads the system clipboard (eframe's
+  `clipboard` feature).
+- The recovery code box shows what is typed unless hidden, and puts the
+  dashes in itself (`vault_core::group_recovery_input`).
 - Secrets typed or shown pass through egui's text layout, which keeps its own
   short-lived copies that are not zeroized. This is the same limit as any
   toolkit; keep the window locked when you leave it.
