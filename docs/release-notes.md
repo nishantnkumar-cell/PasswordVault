@@ -14,6 +14,24 @@ to work yet.
 
 ## Unreleased
 
+### Clearer Cloudflare setup
+
+- **The guide is rewritten** for the part people got stuck on: what to check
+  first (pairing, an up-to-date version on every device, another sync server
+  already in use), where the two values are in today's Cloudflare dashboard,
+  and how to move from your own server
+  ([chapter 15](user-guide/15-cloud-sync.md)).
+- **A narrower API token.** Make a custom token with the single permission
+  *Account, Workers Scripts, Edit*. The template the guide used before allows
+  more than Secret Vault needs: if you made a token from it and kept it, you
+  can replace it.
+- **`vault cloud setup` and the app's Sync page say where to find** the
+  account ID and the token.
+- **Fixed:** an account without a workers.dev name now gets the advice to pick
+  one, not only Cloudflare's error code.
+- Known limit: the upload still has not been tried against a real Cloudflare
+  account by this project.
+
 ### Android joins cloud sync
 
 - **The Android app now joins cloud sync with the same one-time link** as an
