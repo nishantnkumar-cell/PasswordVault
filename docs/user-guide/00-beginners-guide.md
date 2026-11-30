@@ -105,13 +105,19 @@ Full steps: [chapter 16](16-cloud-sync-docker.md).
 
 ### Way C: your free Cloudflare account
 
+First get your Cloudflare **account ID** and an **API token** with the one
+permission *Account, Workers Scripts, Edit*
+([chapter 15, step 1](15-cloud-sync.md#step-1-make-the-cloudflare-account-and-an-api-token)).
+Then, with the command line paired and the vault unlocked
+(`vault pair --password`, `vault unlock`):
+
 ```sh
 vault cloud setup
 ```
 
-It asks for your Cloudflare account ID and an API token, and puts the sync
-server in your account for you. Then go to
-["Add another device"](#add-another-device-ways-b-and-c) below.
+It asks for the two values and puts the sync server in your account for
+you. Then go to ["Add another device"](#add-another-device-ways-b-and-c)
+below.
 
 Full steps: [chapter 15](15-cloud-sync.md).
 

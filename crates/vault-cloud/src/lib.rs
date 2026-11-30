@@ -721,8 +721,16 @@ impl Mailbox {
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 
+/// Cloudflare's "not found" error code. From the subdomain call it means the
+/// account has not picked a `workers.dev` subdomain yet.
+const NOT_FOUND: i64 = 10007;
+
+const SUBDOMAIN_STEP: &str = "reading your workers.dev subdomain";
+
+const NO_SUBDOMAIN: &str = "your account has no workers.dev subdomain yet: open Workers & Pages in the Cloudflare dashboard once and pick one";
+
 /// The user's Cloudflare account, through an API token that needs only
-/// "Account > Workers Scripts > Edit".
+/// "Account > Workers Scripts > Edit" (user guide, chapter 15).
 pub struct Cloudflare {
     agent: Agent,
     account: String,
@@ -762,7 +770,7 @@ impl Cloudflare {
         let account = account.trim();
         if !is_hex(account, 32) {
             return Err(err(
-                "the account ID is 32 hex characters, shown on the Workers & Pages page of the Cloudflare dashboard",
+                "the account ID is 32 characters, digits and a to f: copy \"Account ID\" from Workers & Pages in the Cloudflare dashboard (not the API token)",
             ));
         }
         let token = token.trim();
@@ -791,7 +799,12 @@ impl Cloudflare {
             .limit(4 * 1024 * 1024)
             .read_to_string()
             .unwrap_or_default();
-        let env: Envelope<T> = serde_json::from_str(&text).map_err(|_| {
+        Self::parse(what, status, &text)
+    }
+
+    /// Reads Cloudflare's answer `text`, sent with HTTP status `status`.
+    fn parse<T: for<'a> Deserialize<'a>>(what: &str, status: u16, text: &str) -> Result<Option<T>> {
+        let env: Envelope<T> = serde_json::from_str(text).map_err(|_| {
             err(format!(
                 "{what}: Cloudflare answered {status} with something unexpected"
             ))
@@ -827,12 +840,20 @@ impl Cloudflare {
             .header("authorization", &self.auth())
             .call()
             .map_err(net)?;
-        Self::result::<Subdomain>("reading your workers.dev subdomain", r)?
-            .and_then(|s| s.subdomain)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                err("your account has no workers.dev subdomain yet: open Workers & Pages in the Cloudflare dashboard once and pick one")
-            })
+        Self::subdomain_of(Self::result(SUBDOMAIN_STEP, r))
+    }
+
+    /// Cloudflare reports an account without a subdomain as the error
+    /// [`NOT_FOUND`], not as an empty result.
+    fn subdomain_of(answer: Result<Option<Subdomain>>) -> Result<String> {
+        match answer {
+            Ok(found) => found
+                .and_then(|s| s.subdomain)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| err(NO_SUBDOMAIN)),
+            Err(e) if e.0.contains(&format!("(code {NOT_FOUND})")) => Err(err(NO_SUBDOMAIN)),
+            Err(e) => Err(e),
+        }
     }
 
     /// The Durable Object migration tag of an existing Worker named
@@ -952,6 +973,43 @@ pub fn worker_url(worker: &str, subdomain: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Cloudflare reports a missing `workers.dev` subdomain as an error: the
+    /// user must still be told what to do about it.
+    #[test]
+    fn a_missing_subdomain_says_what_to_do() {
+        let ask = |status, text| {
+            Cloudflare::subdomain_of(Cloudflare::parse(SUBDOMAIN_STEP, status, text))
+        };
+        for (status, text) in [
+            (
+                404,
+                r#"{"success":false,"errors":[{"code":10007,"message":"haven't registered workers.dev"}],"result":null}"#,
+            ),
+            (
+                200,
+                r#"{"success":true,"errors":[],"result":{"subdomain":null}}"#,
+            ),
+        ] {
+            assert_eq!(ask(status, text).unwrap_err().to_string(), NO_SUBDOMAIN);
+        }
+        assert_eq!(
+            ask(
+                200,
+                r#"{"success":true,"result":{"subdomain":"example-name"}}"#
+            )
+            .unwrap(),
+            "example-name"
+        );
+        let refused = ask(
+            403,
+            r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("Authentication error"), "{refused}");
+        assert!(refused.contains("Workers Scripts: Edit"), "{refused}");
+    }
+
     /// Plain HTTP is only for this computer. An address that merely *starts*
     /// like one, with the real host after an `@`, must be refused, or the
     /// device token would travel unencrypted to another computer.

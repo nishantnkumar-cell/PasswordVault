@@ -30,10 +30,47 @@ not both.
 
 ## What you need
 
-- A free Cloudflare account. No card is needed.
-- Secret Vault on each computer, with `vaultd` running and the vault
-  unlocked on the first one.
+- A free Cloudflare account. No card is needed, and no domain or website.
+- Secret Vault on each computer, with `vaultd` running.
 - About ten minutes for the first computer, two for each other one.
+
+## Before you start
+
+Check these on the **first computer**. Each one stops the setup if it is
+missed.
+
+1. **Every device is up to date**, phones too. A vault with cloud sync set
+   up cannot be opened by a version without cloud sync
+   ([chapter 11](11-versions-and-upgrades.md)).
+2. **The command line is paired and the vault unlocked.** The desktop app
+   only needs the vault unlocked. For the commands:
+
+   ```sh
+   vault status               # shows "paired:" and "vault:"
+   vault pair --password      # only if it says "paired: no"
+   vault unlock               # only if it says "vault: locked"
+   ```
+
+3. **The vault does not use another sync server.** Run `vault cloud`:
+
+   | It says | Do this |
+   |---|---|
+   | `cloud sync: off` | Go on to step 1 |
+   | A `server:` line with your own server (for example [vault-server](https://github.com/nishantnkumar-cell/vault-server) or Docker) | Follow [Move from your own server](#move-from-your-own-server-to-cloudflare) first |
+   | A `server:` line ending in `workers.dev` | Cloudflare is already set up: go to [step 3](#step-3-start-the-sync-helper) |
+
+   If you use folder sync ([chapter 10](10-sync.md)), turn it off on this
+   computer first: `vault sync off`.
+
+You collect **two values** from Cloudflare and give them to Secret Vault:
+
+| Value | What it looks like | Where it comes from |
+|---|---|---|
+| Account ID | 32 characters, digits and `a` to `f` | Step 1.3 |
+| API token | A longer secret, shown only once | Step 1.4 |
+
+You do not install anything from Cloudflare, create a Worker yourself, add a
+domain or set up a tunnel: Secret Vault does the upload.
 
 ## The parts, in one picture
 
@@ -53,8 +90,10 @@ on the internet.
 
 ## Step 1: make the Cloudflare account and an API token
 
-Do this once, in a web browser. Cloudflare changes its dashboard from time
-to time; if a button has moved, look for the same words nearby.
+Do this once, in a web browser. The menu names below were checked against
+Cloudflare's documentation in November 2026. Cloudflare changes its
+dashboard from time to time; if a button has moved, look for the same words
+nearby, or press **Ctrl+K** (**Cmd+K** on a Mac) to search the dashboard.
 
 ### 1.1 Sign up
 
@@ -65,43 +104,59 @@ to time; if a button has moved, look for the same words nearby.
 4. If Cloudflare asks what you want to do first ("add a domain", "build an
    app"…), skip it. You do not need a domain or a website.
 
-### 1.2 Pick your workers.dev name
+### 1.2 Check your workers.dev name
 
-1. In the menu on the left, click **Workers & Pages** (sometimes under
-   **Compute (Workers)**).
-2. The first time, Cloudflare asks you to choose a **workers.dev
-   subdomain**. Type a short name, such as `example-name`, and confirm. Your
-   sync server will be at `https://vault-sync.example-name.workers.dev`.
-   Anyone can see this name, so do not use your own name or email address.
+Your sync server's address ends in your account's **workers.dev
+subdomain**: `https://vault-sync.example-name.workers.dev`.
+
+1. In the menu on the left, click **Workers & Pages** (it may be inside a
+   **Compute** group).
+2. Look for **Your subdomain**. If there is a name, you are done; **Change**
+   next to it picks another. If Cloudflare asks you to choose one, type a
+   short name and confirm. Anyone can see it, so do not use your own name or
+   email address.
 3. If Cloudflare offers a plan, keep **Free**.
 
 ### 1.3 Copy the account ID
 
-Still on **Workers & Pages**, find **Account ID** on the right side of the
-page (a 32-character code of letters `a` to `f` and digits). Click the copy
-icon next to it and keep it for step 2. You can also find it under
-**Account home**, the three dots next to your account name, **Copy account
-ID**.
+Still on **Workers & Pages**, find the **Account Details** section and click
+the copy button next to **Account ID**. (Or press **Ctrl+K**, type `Copy
+account ID` and pick the result.) Paste it somewhere for step 2.
+
+Do not take the **Zone ID** by mistake: that belongs to a domain.
 
 ### 1.4 Make an API token
 
-The token lets Secret Vault upload the sync server to your account. It can
-do nothing else.
+The token lets Secret Vault upload the sync server to your account. Give it
+exactly one permission.
 
-1. Click the person icon at the top right, then **My Profile**.
-2. On the left, click **API Tokens**, then **Create Token**.
-3. Next to **Edit Cloudflare Workers**, click **Use template**.
-4. Under **Account Resources**, pick **Include** and your account.
-5. Under **Zone Resources**, pick **Include** and **All zones**. (Nothing
-   uses a zone; the template just needs a choice.)
-6. Leave the rest as it is. Click **Continue to summary**, then **Create
-   Token**.
-7. Click **Copy** next to the token. **Cloudflare shows it only once.** Keep
-   it for step 2.
+1. Open
+   [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens)
+   (the person icon at the top right, **My Profile**, then **API Tokens**).
+2. Click **Create Token**.
+3. Scroll past the templates to **Create Custom Token** and click **Get
+   started**.
+4. **Token name:** `secret-vault`.
+5. Under **Permissions**, pick from the three boxes, left to right:
+
+   | First box | Second box | Third box |
+   |---|---|---|
+   | **Account** | **Workers Scripts** | **Edit** |
+
+6. Under **Account Resources**, pick **Include** and your account.
+7. Leave everything else as it is (nothing about zones, IP addresses or an
+   expiry date is needed).
+8. Click **Continue to summary**, check it shows **Workers Scripts: Edit**,
+   then **Create Token**.
+9. Click **Copy**. **Cloudflare shows the token only once.** Go straight on to
+   step 2. (You do not need the test command shown under it.)
+
+The **Edit Cloudflare Workers** template also works, but it allows much more
+than Secret Vault needs.
 
 Treat the token like a password: whoever has it can change or delete your
-sync server (though not read your vault). Never paste it in a chat or an
-email.
+Workers, your sync server among them (though not read your vault). Never
+paste it in a chat or an email.
 
 ## Step 2: set up the first computer
 
@@ -125,14 +180,14 @@ vault. Then the card says **Cloud sync is on**.
 
 ### With the command line
 
-With the vault unlocked:
+In a terminal, with the vault unlocked (see "Before you start"):
 
 ```sh
 vault cloud setup
 ```
 
-It asks for the account ID and the token (the token is not shown as you
-paste it), then:
+Paste the account ID and press Enter, then paste the token and press Enter.
+**Nothing appears while you paste the token**; that is normal. Then:
 
 ```
 Checking your Cloudflare account...
@@ -289,6 +344,25 @@ keep both edits: the later one wins and the other is kept as a copy titled
    change the master password and revoke its unlock methods
    ([chapter 2](02-unlocking.md)).
 
+### Move from your own server to Cloudflare
+
+A vault uses one sync server at a time. To leave your own server
+(vault-server or Docker):
+
+1. Unlock each device and let it finish syncing, with the old server still
+   running.
+2. On one computer: `vault cloud off --everywhere` (in the app, **Turn off
+   everywhere…**). This deletes the server's copy of the vault and the old
+   server's settings from the vault. Your items stay on the device. The old
+   server must be running for this step.
+3. Set Cloudflare up on that computer (steps 1 to 3 above) and start
+   `vault-sync`.
+4. On each other computer: `vault cloud off`, then join with a new link
+   (step 4). On a phone: **Stop Cloud Sync on This Device**, then join with a
+   new link.
+
+Changes a device had not synced yet are merged in when it joins.
+
 ### Running your own server by hand
 
 If you would rather deploy the server yourself (for example with your own
@@ -312,8 +386,15 @@ the source code, then `vault cloud setup --server https://your-address` (or
 
 | Message | What to do |
 |---|---|
+| `this client is not paired` | The command line has not been approved yet: `vault pair --password` |
+| `the vault is locked` | `vault unlock`, or unlock it in the app |
+| `cloud sync is already set up for this vault` | Run `vault cloud`. For a `workers.dev` server go to step 3; for another server see "Move from your own server to Cloudflare" |
+| `the account ID is 32 characters` | You pasted something else, often the token. Copy **Account ID** again (step 1.3) |
 | `your account has no workers.dev subdomain yet` | Open **Workers & Pages** in the dashboard once and pick one (step 1.2) |
-| `Cloudflare said Authentication error` | Check the account ID and that the token has *Workers Scripts: Edit* for that account |
+| `Cloudflare said Authentication error` | Check the account ID and that the token has *Workers Scripts: Edit* for that account (step 1.4). Make a new token if you are not sure you copied all of it |
+| `Cloudflare said` something about verifying your email | Click the link in Cloudflare's email (step 1.1), then run setup again |
+| `the server did not come up` | A new address can take a few minutes. Wait, then run `vault cloud setup` again with the same account ID and token (if you deleted the token, make a new one) |
+| `systemctl` says `vault-sync.service` does not exist | `systemctl --user daemon-reload`, or use the system service in the table in step 3 |
 | `a Worker named vault-sync already exists and is not a Secret Vault server` | Use `--worker` with another name |
 | `this join link was used already or has expired` | Make a new link; each link works once, for 10 minutes |
 | `the server said 401 ... this device may have been removed` | The device was removed: get a new link and join again |
