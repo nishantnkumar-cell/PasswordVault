@@ -59,6 +59,13 @@ struct SettingsView: View {
                 Text("Change the master password, make a new recovery code or remove a lost device's unlock method. Import brings in logins from Apple Passwords, Bitwarden, Chrome, Edge or Firefox.")
             }
             Section {
+                NavigationLink {
+                    LicencesView()
+                } label: {
+                    Label("Licences", systemImage: "doc.text")
+                }
+            }
+            Section {
                 Button { vault.lock() } label: { Label("Lock Now", systemImage: "lock") }
                 Button(role: .destructive) { confirmRemove = true } label: { Label("Remove Vault from This Device", systemImage: "trash") }
             } footer: {

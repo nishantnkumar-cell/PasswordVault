@@ -1,6 +1,9 @@
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 
 plugins {
     // AGP 9 compiles Kotlin itself; the root project pins the Kotlin version.
@@ -93,8 +96,64 @@ abstract class BuildRust : DefaultTask() {
     }
 }
 
+// The licence notices shown under Settings > Licences, written by
+// contrib/release/notices.py into the app's assets.
+abstract class LicenceNotices : DefaultTask() {
+    @get:Internal abstract val workspace: DirectoryProperty
+    @get:Input abstract val modules: ListProperty<String>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+    @get:Inject abstract val execOps: ExecOperations
+
+    @TaskAction
+    fun write() {
+        val root = workspace.get().asFile
+        val out = assets.get().asFile.resolve("licences").apply { mkdirs() }
+        root.resolve("LICENSE.md").copyTo(out.resolve("LICENSE.md"), overwrite = true)
+        val list = temporaryDir.resolve("modules.txt")
+        list.writeText(modules.get().joinToString("\n"))
+        execOps.exec {
+            workingDir(root)
+            commandLine(
+                "python3", "contrib/release/notices.py", "--phone", "--maven", list.absolutePath,
+                out.resolve("THIRD-PARTY-NOTICES.txt").absolutePath,
+                "aarch64-linux-android", "x86_64-linux-android",
+            )
+        }
+    }
+}
+
+/** Every library, as group:name:version, in the dependency graph under [root]. */
+fun libraries(root: ResolvedComponentResult): List<String> {
+    val seen = mutableSetOf<ResolvedComponentResult>()
+    val todo = ArrayDeque(listOf(root))
+    while (todo.isNotEmpty()) {
+        val component = todo.removeLast()
+        if (!seen.add(component)) continue
+        component.dependencies.filterIsInstance<ResolvedDependencyResult>()
+            .forEach { todo.add(it.selected) }
+    }
+    return seen.mapNotNull { it.id as? ModuleComponentIdentifier }
+        .map { "${it.group}:${it.module}:${it.version}" }
+        .sorted()
+}
+
 androidComponents {
     onVariants { variant ->
+        val suffix = variant.name.replaceFirstChar { it.uppercase() }
+        val notices = tasks.register<LicenceNotices>("licenceNotices$suffix") {
+            group = "build"
+            description = "Writes the licence notices shipped in the app."
+            workspace.set(repoRoot)
+            modules.set(variant.runtimeConfiguration.incoming.resolutionResult.rootComponent.map(::libraries))
+            sources.from(
+                repoRoot.resolve("contrib/release/notices.py"),
+                repoRoot.resolve("contrib/release/licences"),
+                repoRoot.resolve("LICENSE.md"),
+                repoRoot.resolve("Cargo.lock"),
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notices, LicenceNotices::assets)
         val task = tasks.register<BuildRust>("buildRust${variant.name.replaceFirstChar { it.uppercase() }}") {
             group = "build"
             description = "Builds vault-mobile for Android and generates its Kotlin bindings."
