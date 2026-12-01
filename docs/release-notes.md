@@ -14,6 +14,14 @@ to work yet.
 
 ## Unreleased
 
+### Phone unlock library updated (RUSTSEC-2026-0626)
+
+- The library behind the encrypted tunnel to your phone when you unlock with a
+  phone passkey (snow, used by the security key and phone support) is updated
+  from 0.10.0 to 0.10.3. The old version could be made to fail or leak a
+  one-time public key by a broken handshake. Nothing changes in how you unlock;
+  same on Linux, Windows and macOS.
+
 ### Linux: the approval window no longer crashes
 
 - On computers whose graphics driver calls `mincore`, the window that asks you
