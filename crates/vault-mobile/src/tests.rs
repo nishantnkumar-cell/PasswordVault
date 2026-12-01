@@ -659,3 +659,29 @@ fn an_item_of_an_unknown_kind_is_hidden_and_kept() {
     );
     assert_eq!(s.lock().item_ids().count(), 2);
 }
+
+/// The phone apps cannot show or use passkeys yet, so they hide them, and a
+/// merge keeps them.
+#[test]
+fn a_passkey_item_is_hidden_and_kept() {
+    let nv = new_vault();
+    let s = &nv.session;
+    let known = s.save_item(None, login("GitHub", "github.com")).unwrap();
+    let made =
+        vault_core::passkey::create(&mut OsRandom, "example.com", b"handle", "Alex", true).unwrap();
+    let item = ItemData::for_passkey(made.passkey, "alex@example.com");
+    let id = s.lock().new_item_id(&mut OsRandom).unwrap();
+    s.lock()
+        .put_item(&mut OsRandom, &id, &item.to_bytes())
+        .unwrap();
+
+    let ids: Vec<String> = s.items().into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, std::slice::from_ref(&known));
+    assert!(s.item(hex(&id)).is_err());
+
+    let copy = LockedVault::new(s.to_bytes().unwrap()).unwrap();
+    let other = copy.unlock_password(PW.into(), 2).unwrap();
+    other.delete_item(known).unwrap();
+    s.merge(other.to_bytes().unwrap(), None).unwrap();
+    assert!(s.lock().get_item(&id).unwrap().as_slice() == item.to_bytes().as_slice());
+}

@@ -133,6 +133,9 @@ impl From<ItemKind> for Kind {
             ItemKind::Note => Kind::Note,
             ItemKind::Card => Kind::Card,
             ItemKind::Identity => Kind::Identity,
+            // Never reached: `read` hides passkeys until the apps support
+            // them.
+            ItemKind::Passkey => Kind::Login,
         }
     }
 }
@@ -230,6 +233,7 @@ fn key_label(key: Option<&KeyData>) -> Option<String> {
     key.map(|k| match k {
         KeyData::Ssh { .. } => "SSH key".to_owned(),
         KeyData::OpenPgp { .. } => "OpenPGP key".to_owned(),
+        KeyData::Passkey(_) => "Passkey".to_owned(),
     })
 }
 
@@ -892,7 +896,8 @@ impl VaultSession {
     /// stays hidden here for the 30 days it is kept).
     fn read(v: &Vault, id: &ItemId) -> R<ItemData> {
         let item = Self::read_any(v, id)?;
-        if item.trashed_at().is_some() {
+        // Passkeys are hidden until the phone apps can show and use them.
+        if item.trashed_at().is_some() || item.kind == ItemKind::Passkey {
             return Err(MobileError::NotFound);
         }
         Ok(item)

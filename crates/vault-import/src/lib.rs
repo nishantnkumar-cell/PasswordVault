@@ -194,7 +194,8 @@ pub fn bitwarden_json(data: &str, now: u64) -> Result<(Vec<ItemData>, usize), Im
                         .and_then(|t| TotpConfig::parse(t).ok());
                 }
             }
-            ItemKind::Note => {}
+            // Export files hold no passkey kind.
+            ItemKind::Note | ItemKind::Passkey => {}
             ItemKind::Card => {
                 let c = it.card.unwrap_or_default();
                 let month = c.exp_month.as_deref().and_then(|m| m.trim().parse().ok());

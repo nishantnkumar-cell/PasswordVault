@@ -846,6 +846,29 @@ fn put(c: &mut C, id: Option<vault_ipc::ItemId>, title: &str) -> vault_ipc::Item
     }
 }
 
+/// Only a website's request makes a passkey: a client cannot type one in, or
+/// turn another item into one.
+#[test]
+fn a_client_cannot_make_a_passkey_by_hand() {
+    use vault_core::item::ItemKind;
+    let dir = tempfile::tempdir().unwrap();
+    let long = Duration::from_secs(600);
+    let mut c = C::new(&start(dir.path(), server::current_user(), long));
+    init(&mut c);
+    let passkey = || ItemData::new(ItemKind::Passkey, "example.com");
+    let new = c.err(Request::PutItem {
+        id: None,
+        item: passkey(),
+    });
+    assert!(new.contains("a website makes a passkey"), "{new}");
+    let note = put(&mut c, None, "A note");
+    let changed = c.err(Request::PutItem {
+        id: Some(note),
+        item: passkey(),
+    });
+    assert!(changed.contains("cannot become another kind"), "{changed}");
+}
+
 /// Serve the ssh-agent protocol for `d` on a second endpoint.
 fn start_agent(dir: &Path, d: &server::Shared) -> std::path::PathBuf {
     #[cfg(unix)]

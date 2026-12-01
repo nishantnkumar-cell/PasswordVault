@@ -670,6 +670,8 @@ fn edit_item(item: &mut ItemData, generate: bool, c: &mut Client) {
     match item.kind {
         ItemKind::Login => edit_login(item, generate, c),
         ItemKind::Note => {}
+        // The website and key are fixed; the account name is only a label.
+        ItemKind::Passkey => item.username = keep("Username", &item.username),
         ItemKind::Card => edit_card(item.card.get_or_insert_with(Card::default)),
         ItemKind::Identity => edit_identity(item.identity.get_or_insert_with(Identity::default)),
     }
@@ -1087,6 +1089,12 @@ fn main() {
                     }
                 }
                 ItemKind::Note => {}
+                ItemKind::Passkey => {
+                    line("username", &it.username);
+                    for u in &it.urls {
+                        line("website", &u.url);
+                    }
+                }
                 ItemKind::Card => {
                     let card = it.card.clone().unwrap_or_default();
                     line("name on card", &card.holder);

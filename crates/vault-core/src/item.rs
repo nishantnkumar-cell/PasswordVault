@@ -6,6 +6,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::Error;
 use crate::origin::MatchMode;
+use crate::passkey::Passkey;
 use crate::totp::TotpConfig;
 
 /// Version tags of the item payload, so the schema can evolve independently
@@ -28,10 +29,14 @@ pub enum ItemKind {
     Card,
     /// Name, address and contact details for filling forms.
     Identity,
+    /// A website's passkey (`docs/passkeys.md`). Made when a website asks,
+    /// never typed in. Versions that do not know it leave the item out.
+    Passkey,
 }
 
 impl ItemKind {
-    /// Every kind, in display order.
+    /// The kinds a person can create, in display order. Passkeys are made
+    /// by websites.
     pub const ALL: [ItemKind; 4] = [
         ItemKind::Login,
         ItemKind::Note,
@@ -46,6 +51,7 @@ impl ItemKind {
             ItemKind::Note => "note",
             ItemKind::Card => "card",
             ItemKind::Identity => "identity",
+            ItemKind::Passkey => "passkey",
         }
     }
 
@@ -56,6 +62,7 @@ impl ItemKind {
             ItemKind::Note => "Secure note",
             ItemKind::Card => "Card",
             ItemKind::Identity => "Identity",
+            ItemKind::Passkey => "Passkey",
         }
     }
 
@@ -117,6 +124,8 @@ pub enum KeyData {
         /// Ask the user before each signature or decryption.
         confirm: bool,
     },
+    /// A website's passkey. The user is asked before every use.
+    Passkey(Passkey),
 }
 
 impl KeyData {
@@ -124,6 +133,7 @@ impl KeyData {
     pub fn confirm(&self) -> bool {
         match self {
             KeyData::Ssh { confirm, .. } | KeyData::OpenPgp { confirm, .. } => *confirm,
+            KeyData::Passkey(_) => true,
         }
     }
 
@@ -131,6 +141,8 @@ impl KeyData {
     pub fn set_confirm(&mut self, on: bool) {
         match self {
             KeyData::Ssh { confirm, .. } | KeyData::OpenPgp { confirm, .. } => *confirm = on,
+            // Cannot be turned off.
+            KeyData::Passkey(_) => {}
         }
     }
 }
@@ -594,12 +606,18 @@ impl ItemData {
     /// so no secret hides where no screen shows it. Card numbers keep only
     /// their digits.
     pub fn normalize(&mut self) {
-        if self.kind != ItemKind::Login {
+        // A passkey shows its account and website, like a login.
+        if !matches!(self.kind, ItemKind::Login | ItemKind::Passkey) {
             self.username.zeroize();
-            self.password.zeroize();
             self.urls.zeroize();
             self.urls.clear();
+        }
+        if self.kind != ItemKind::Login {
+            self.password.zeroize();
             self.totp = None;
+        }
+        if self.kind != ItemKind::Passkey && matches!(self.key, Some(KeyData::Passkey(_))) {
+            self.key = None;
         }
         match self.kind {
             ItemKind::Card => {
@@ -622,7 +640,7 @@ impl ItemData {
     /// and last four digits, or the identity's name.
     pub fn subtitle(&self) -> String {
         match self.kind {
-            ItemKind::Login => self.username.clone(),
+            ItemKind::Login | ItemKind::Passkey => self.username.clone(),
             ItemKind::Note => String::new(),
             ItemKind::Card => self.card.as_ref().map(Card::describe).unwrap_or_default(),
             ItemKind::Identity => self
@@ -631,6 +649,20 @@ impl ItemData {
                 .map(Identity::describe)
                 .unwrap_or_default(),
         }
+    }
+
+    /// The item that stores a new passkey: titled after the website, showing
+    /// the account `username` and the site's address.
+    pub fn for_passkey(passkey: Passkey, username: &str) -> ItemData {
+        let mut item = ItemData::new(ItemKind::Passkey, passkey.rp_id.clone());
+        item.username = username.to_owned();
+        item.urls = vec![UrlEntry {
+            url: format!("https://{}", passkey.rp_id),
+            mode: MatchMode::Origin,
+            allow_http: false,
+        }];
+        item.key = Some(KeyData::Passkey(passkey));
+        item
     }
 
     /// A copy holding only what a form fill needs: the card or identity, with
@@ -652,6 +684,29 @@ mod tests {
             number: number.into(),
             ..Card::default()
         }
+    }
+
+    #[test]
+    fn a_passkey_item_round_trips_and_keeps_only_its_parts() {
+        let made =
+            crate::passkey::create(&mut crate::OsRandom, "example.com", b"handle", "Alex", true)
+                .unwrap();
+        let mut item = ItemData::for_passkey(made.passkey, "alex@example.com");
+        item.password = "never kept".into();
+        item.normalize();
+        assert_eq!(item.title, "example.com");
+        assert_eq!(item.subtitle(), "alex@example.com");
+        assert_eq!(item.urls[0].url, "https://example.com");
+        assert!(item.password.is_empty());
+        assert!(item.key.as_ref().is_some_and(KeyData::confirm));
+        let again = ItemData::from_bytes(&item.to_bytes()).unwrap();
+        assert!(again == item);
+        // Not a kind a person creates, and its key stays with that kind.
+        assert!(!ItemKind::ALL.contains(&ItemKind::Passkey));
+        assert_eq!(ItemKind::from_name("passkey"), None);
+        item.kind = ItemKind::Note;
+        item.normalize();
+        assert!(item.key.is_none());
     }
 
     #[test]

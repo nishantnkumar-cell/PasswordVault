@@ -864,6 +864,9 @@ impl Daemon {
         let id = match id {
             Some(id) => {
                 let old = self.item(&id)?;
+                if (old.kind == ItemKind::Passkey) != (item.kind == ItemKind::Passkey) {
+                    return Err("a passkey cannot become another kind of item".into());
+                }
                 item.created = old.created;
                 item.key = old.key.clone();
                 item.carry_over(&old, t);
@@ -875,6 +878,9 @@ impl Daemon {
                 id
             }
             None => {
+                if item.kind == ItemKind::Passkey {
+                    return Err("a website makes a passkey; it cannot be typed in".into());
+                }
                 item.created = t;
                 item.key = None;
                 // A new item starts with no trash mark or history of its own.
@@ -1909,8 +1915,10 @@ impl Daemon {
                     subtitle: it.subtitle(),
                     urls: it.urls.iter().map(|u| u.url.clone()).collect(),
                     has_totp: it.totp.is_some(),
-                    key: it.key.as_ref().map(describe_key),
-                    key_confirm: it.key.as_ref().is_some_and(KeyData::confirm),
+                    // `key` marks SSH and OpenPGP keys; a passkey is its
+                    // own kind of item.
+                    key: ssh_or_pgp(&it).map(describe_key),
+                    key_confirm: ssh_or_pgp(&it).is_some_and(KeyData::confirm),
                     collection,
                 });
             }
@@ -2345,6 +2353,7 @@ impl Daemon {
                 Some(KeyData::OpenPgp { tsk, .. }) => {
                     Ok(Response::PublicKey(pgp::public_armored(tsk)?))
                 }
+                Some(KeyData::Passkey(_)) => Err("a passkey is only used to sign in".into()),
                 None => Err("this item has no key".into()),
             },
             Request::SetKeyConfirm { id, confirm } => {
@@ -2371,6 +2380,7 @@ impl Daemon {
                     Some(KeyData::OpenPgp { tsk, .. }) => {
                         Ok(Response::ExportedKey(pgp::secret_armored(tsk)?))
                     }
+                    Some(KeyData::Passkey(_)) => Err("passkeys cannot be exported".into()),
                     None => Err("this item has no key".into()),
                 }
             }
@@ -2534,6 +2544,13 @@ fn without_key(mut item: ItemData) -> ItemData {
     item
 }
 
+/// The item's SSH or OpenPGP key.
+fn ssh_or_pgp(item: &ItemData) -> Option<&KeyData> {
+    item.key
+        .as_ref()
+        .filter(|k| !matches!(k, KeyData::Passkey(_)))
+}
+
 fn describe_key(k: &KeyData) -> String {
     match k {
         KeyData::Ssh { openssh, .. } => {
@@ -2542,6 +2559,7 @@ fn describe_key(k: &KeyData) -> String {
         KeyData::OpenPgp { tsk, .. } => {
             pgp::describe_with_note(tsk).unwrap_or_else(|_| "unreadable OpenPGP key".into())
         }
+        KeyData::Passkey(p) => format!("passkey for {}", p.rp_id),
     }
 }
 
