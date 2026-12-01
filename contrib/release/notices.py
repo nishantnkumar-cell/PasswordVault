@@ -5,13 +5,17 @@
         every library compiled into the programs for these Rust targets, with
         its licence texts
 
+    contrib/release/notices.py --phone [--maven FILE] OUTPUT TARGET...
+        the same for the phone apps: what vault-mobile links in, plus the
+        Android libraries listed in FILE, one group:name:version a line
+
     contrib/release/notices.py --lgpl-sources DIR TARGET...
         copy the unmodified source of each LGPL library into DIR, to publish
         next to the downloads
 
 It reads `cargo metadata` and the library sources Cargo downloaded, so run it
 where the programs were built. It fails rather than leave a library without a
-licence text. The phone apps are not covered: vault-mobile is left out.
+licence text.
 """
 
 import hashlib
@@ -26,9 +30,26 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 # Standard texts, for libraries that name a licence but ship no copy of it, in
 # the order to choose from when a library offers several.
-STANDARD = ("Apache-2.0", "MIT", "BSD-3-Clause", "BSL-1.0")
-# Workspace members that are not part of the desktop downloads.
-NOT_SHIPPED = {"vault-mobile"}
+STANDARD = ("Apache-2.0", "MIT", "BSD-3-Clause", "BSL-1.0", "MPL-2.0")
+# The workspace member the phone apps are built from; it is not part of the
+# desktop downloads.
+PHONE = {"vault-mobile"}
+# Android libraries by the start of their group name. A library from any other
+# group fails the build until its licence has been looked up and added here.
+# JNA offers Apache-2.0 or LGPL; Secret Vault uses it under Apache-2.0.
+MAVEN_APACHE = (
+    "androidx.",
+    "com.google.android.datatransport",
+    "com.google.errorprone",
+    "com.google.firebase",
+    "com.google.guava",
+    "javax.inject",
+    "net.java.dev.jna",
+    "org.jetbrains",
+    "org.jspecify",
+)
+# Google's own libraries (the QR code scanner), under the Android SDK terms.
+MAVEN_GOOGLE = ("com.google.android.gms", "com.google.android.odml", "com.google.mlkit")
 # Libraries whose LGPL parts are compiled in. The last one calls itself MIT, but
 # the KDE protocol definitions it is generated from are LGPL.
 LGPL = ("libwebauthn", "pxp", "wayland-protocols-plasma")
@@ -51,7 +72,7 @@ def fail(message):
     sys.exit(f"notices.py: {message}")
 
 
-def shipped(targets):
+def shipped(targets, phone=False):
     """The third-party packages linked into the programs, for any target."""
     found = {}
     for target in targets:
@@ -64,7 +85,7 @@ def shipped(targets):
         packages = {p["id"]: p for p in meta["packages"]}
         nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
         ours = set(meta["workspace_members"])
-        todo = [i for i in ours if packages[i]["name"] not in NOT_SHIPPED]
+        todo = [i for i in ours if (packages[i]["name"] in PHONE) == phone]
         seen = set()
         while todo:
             i = todo.pop()
@@ -109,7 +130,40 @@ def read(path):
     return path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip("\n")
 
 
-def notices(packages):
+def maven_section(modules):
+    """The listing for the Android app's Java and Kotlin libraries."""
+
+    def under(group, prefixes):
+        return any(group == p.rstrip(".") or group.startswith(p.rstrip(".") + ".") for p in prefixes)
+
+    apache, google = [], []
+    for module in sorted(set(modules)):
+        group = module.split(":")[0]
+        if under(group, MAVEN_GOOGLE):
+            google.append(module)
+        elif under(group, MAVEN_APACHE):
+            apache.append(module)
+        else:
+            fail(f"no licence known for the Android library {module}; add its group to notices.py")
+    rule = "=" * 78
+    out = ["", rule, f"Android libraries under the Apache License 2.0 ({len(apache)})", rule, ""]
+    out += apache
+    if google:
+        out += [
+            "",
+            rule,
+            f"Google libraries ({len(google)})",
+            rule,
+            "",
+            "Under the Android Software Development Kit License Agreement,",
+            "https://developer.android.com/studio/terms",
+            "",
+        ]
+        out += google
+    return out
+
+
+def notices(packages, phone=False, modules=()):
     check_nested(packages)
     texts = {}  # key -> (text, [who])
 
@@ -142,6 +196,10 @@ def notices(packages):
     add(read(HERE / "licences" / "Apache-2.0.txt"), "the Rust standard library (MIT OR Apache-2.0)")
 
     lgpl = [p for p in packages if p["name"] in LGPL]
+    if phone and lgpl:
+        # The releases offer no way to rebuild a phone app with a changed
+        # library, which the LGPL asks for.
+        fail(f"the phone apps must not link LGPL libraries: {', '.join(p['name'] for p in lgpl)}")
     rule = "=" * 78
     out = [
         "Secret Vault: third-party notices",
@@ -181,6 +239,8 @@ def notices(packages):
         ]
     out += ["", rule, f"Libraries ({len(packages)})", rule, ""]
     out += listing
+    if modules:
+        out += maven_section(modules)
     out += ["", rule, "Licence texts", rule]
     for text, who in sorted(texts.values(), key=lambda t: sorted(t[1])):
         out += ["", "-" * 78, "Applies to:"]
@@ -212,17 +272,22 @@ def lgpl_sources(packages, directory):
 
 def main(args):
     sources = args[:1] == ["--lgpl-sources"]
-    if sources:
+    phone = args[:1] == ["--phone"]
+    if sources or phone:
         args = args[1:]
+    modules = []
+    if phone and args[:1] == ["--maven"] and len(args) > 1:
+        modules = Path(args[1]).read_text(encoding="utf-8").split()
+        args = args[2:]
     if len(args) < 2:
-        fail("usage: notices.py [--lgpl-sources] OUTPUT TARGET...")
+        fail("usage: notices.py [--lgpl-sources | --phone [--maven FILE]] OUTPUT TARGET...")
     destination, targets = Path(args[0]).resolve(), args[1:]
-    packages = shipped(targets)
+    packages = shipped(targets, phone)
     if sources:
         lgpl_sources(packages, destination)
     else:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(notices(packages), encoding="utf-8", newline="\n")
+        destination.write_text(notices(packages, phone, modules), encoding="utf-8", newline="\n")
         print(f"{destination}: {len(packages)} libraries")
 
 

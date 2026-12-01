@@ -178,6 +178,13 @@ right one.
   local-only so Universal Clipboard does not send them to a Mac; Android 13+
   marks them sensitive so the clipboard preview hides them.
 
+## Licence notices
+
+Both apps show Secret Vault's licence and the notices for their libraries
+under **Settings > Licences**. `contrib/release/notices.py --phone` writes
+them at build time (the Android build and `build-ios.sh` run it), and the
+build fails if a library's licence is not known.
+
 ## Building
 
 ### Toolchain

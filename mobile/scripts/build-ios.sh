@@ -4,8 +4,9 @@
 #
 #   mobile/scripts/build-ios.sh [debug|release]
 #
-# Writes mobile/ios/Generated/VaultMobileFFI.xcframework and
-# mobile/ios/Generated/Sources/vault_mobile.swift. Needs Xcode and rustup.
+# Writes mobile/ios/Generated/VaultMobileFFI.xcframework,
+# mobile/ios/Generated/Sources/vault_mobile.swift and the licence notices in
+# mobile/ios/Generated/Notices. Needs Xcode, rustup and Python 3.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -44,6 +45,11 @@ xcodebuild -create-xcframework \
     -library "$gen/libvault_mobile_sim.a" -headers "$gen/include" \
     -output "$gen/VaultMobileFFI.xcframework"
 rm -rf "$gen/bindings" "$gen/libvault_mobile_sim.a"
+
+# Shown in the app under Settings > Licences.
+mkdir -p "$gen/Notices"
+cp LICENSE.md "$gen/Notices/"
+python3 contrib/release/notices.py --phone "$gen/Notices/THIRD-PARTY-NOTICES.txt" aarch64-apple-ios
 
 # The app's version is the workspace version (version.sh); the build number
 # counts commits so each TestFlight upload is higher than the last.

@@ -14,6 +14,11 @@ to work yet.
 
 ## Unreleased
 
+### Licence notices in the phone apps
+
+- The iPhone, iPad and Android apps show Secret Vault's licence and the
+  notices for their libraries under **Settings > Licences**.
+
 ### Licence notices come with the downloads
 
 - **Each desktop download now includes `THIRD-PARTY-NOTICES.txt`**: the

@@ -68,6 +68,7 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var askPassword by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var showLicences by remember { mutableStateOf(false) }
 
     fun persist(uri: Uri?) {
         uri ?: return
@@ -222,6 +223,11 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
                 ) { dynamic = it; onDynamicColor(it) }
             }
 
+            SectionLabel("About")
+            Group(1) { _, shape ->
+                ActionRow("Licences", "Secret Vault and the libraries in it.", shape) { showLicences = true }
+            }
+
             SectionLabel("This phone")
             Group(2) { i, shape ->
                 if (i == 0) {
@@ -255,6 +261,7 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
         )
     }
     if (joiningCloud) CloudJoinDialog(vault) { joiningCloud = false }
+    if (showLicences) LicencesDialog { showLicences = false }
     if (askCloudPassword) {
         var pw by remember { mutableStateOf("") }
         AlertDialog(
