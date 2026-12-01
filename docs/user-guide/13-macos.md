@@ -395,14 +395,20 @@ restarts `vaultd`. Neither goes back to an older version by accident: the
 launchctl bootout gui/$(id -u)/dev.passwordvault.vaultd
 ```
 
+**Stop cloud sync's helper** for now:
+
+```sh
+launchctl bootout gui/$(id -u)/dev.passwordvault.vault-sync
+```
+
 **Remove Secret Vault installed with the `.pkg`:**
 
 ```sh
 sudo "/Applications/Secret Vault.app/Contents/Resources/uninstall.sh"
 ```
 
-It stops `vaultd` for everyone signed in, and removes the app, the launch
-agent, the commands in `/usr/local/bin` and the browser registrations that
+It stops `vaultd` and `vault-sync` for everyone signed in, and removes the
+app, the launch agents, the commands in `/usr/local/bin` and the browser registrations that
 point at the app. Your vault file stays, in every account; copy it
 somewhere first if you need it, or delete the `vault` folder too.
 
@@ -411,9 +417,11 @@ here too):
 
 ```sh
 launchctl bootout gui/$(id -u)/dev.passwordvault.vaultd
-rm ~/Library/LaunchAgents/dev.passwordvault.vaultd.plist
+launchctl bootout gui/$(id -u)/dev.passwordvault.vault-sync
+rm ~/Library/LaunchAgents/dev.passwordvault.vaultd.plist \
+   ~/Library/LaunchAgents/dev.passwordvault.vault-sync.plist
 rm -r "$HOME/Applications/Secret Vault.app"
-rm ~/.local/bin/vault ~/.local/bin/vaultd ~/.local/bin/vault-gpg
+rm ~/.local/bin/vault ~/.local/bin/vaultd ~/.local/bin/vault-gpg ~/.local/bin/vault-sync
 ```
 
 ## Differences from Linux and Windows
@@ -440,7 +448,11 @@ password, a security key or the recovery code there.
 
 ## Troubleshooting
 
-**`vault` says it can't reach vaultd.** Check that it runs:
+**The app or `vault` says it can't reach vaultd.** macOS may be holding it
+back: open **System Settings > General > Login Items & Extensions**, allow
+Secret Vault's background items (listed under Secret Vault, or as `vaultd`
+and `vault-sync`; versions up to `0.2.0-beta.2` show `sh`), then sign out and
+in. Otherwise check that it runs:
 `launchctl print gui/$(id -u)/dev.passwordvault.vaultd | grep state`. If it
 isn't running, look at the end of `~/Library/Logs/vaultd.log`. To start it
 again: `launchctl kickstart gui/$(id -u)/dev.passwordvault.vaultd`.

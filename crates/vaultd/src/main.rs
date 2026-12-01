@@ -27,6 +27,8 @@ OPTIONS:
   --owner-uid UID    the only UID allowed to connect [default: this process's UID] (Unix)
   --owner-user NAME  same, by user name (for a system unit running as its own user) (Unix)
   --idle-secs N      lock after N idle seconds [default: 900]
+  --log-file PATH    append messages to PATH instead of standard error; a
+                     leading ~/ is the home folder (Unix)
   --fast-kdf         minimum Argon2id cost for new slots (testing only)
   --no-prompt        never show the pairing approval window (pairing then needs
                      an unlock method); VAULT_PROMPT names the window program
@@ -145,10 +147,25 @@ fn harden() {
     }
 }
 
+/// Send everything written to standard error to the log file at `path`.
+#[cfg(unix)]
+fn log_to(path: &str) {
+    let res = local::open_log(path)
+        .and_then(|f| nix::unistd::dup2_stderr(&f).map_err(std::io::Error::from));
+    if let Err(e) = res {
+        eprintln!("vaultd: warning: cannot log to {path}: {e}");
+    }
+}
+
 fn main() {
     if matches!(std::env::args().nth(1).as_deref(), Some("-V" | "--version")) {
         println!("vaultd {}", vault_ipc::VERSION);
         return;
+    }
+    // Before anything that may print a warning.
+    #[cfg(unix)]
+    if let Some(path) = std::env::args().skip_while(|a| a != "--log-file").nth(1) {
+        log_to(&path);
     }
     harden();
     let mut vault = local::data_dir().join("vault.svault");
@@ -203,6 +220,10 @@ fn main() {
                 idle = val()
                     .parse()
                     .unwrap_or_else(|_| die("--idle-secs must be a number"))
+            }
+            #[cfg(unix)]
+            "--log-file" => {
+                val(); // Opened above.
             }
             "--fast-kdf" => cost = KdfCost::MINIMUM,
             "--no-prompt" => prompt = false,

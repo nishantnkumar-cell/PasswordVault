@@ -2234,6 +2234,17 @@ fn a_family_shares_a_collection() {
         "{:?}",
         c.error
     );
+    // The message stays while nothing new arrives, past the daemon's own
+    // checks of the folder every few seconds.
+    std::thread::sleep(Duration::from_secs(7));
+    let c = &collections(&mut b)[0];
+    assert!(
+        c.error
+            .as_deref()
+            .is_some_and(|e| e.contains("no longer a member")),
+        "{:?}",
+        c.error
+    );
     assert!(!titles(&mut b).contains(&"New wifi password".to_owned()));
 
     // Moving an item back out of the collection.

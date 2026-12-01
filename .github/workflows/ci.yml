@@ -123,6 +123,8 @@ jobs:
           node-version: 24
       - run: npm test
         working-directory: extension
+      # The pretend website passkeys are tried against.
+      - run: node --test tools/passkey-test-site/test/*.test.mjs
 
   # Everything, including the daemon over a named pipe, on Windows.
   # The same tests natively on Windows 11 on Arm too.

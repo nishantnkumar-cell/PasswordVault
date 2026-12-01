@@ -1,27 +1,29 @@
 #!/bin/bash
 # Runs as root after SecretVault-<version>-macos.pkg has copied Secret
-# Vault.app to /Applications and the launch agent to /Library/LaunchAgents.
+# Vault.app to /Applications and the launch agents to /Library/LaunchAgents.
 set -u
 app="/Applications/Secret Vault.app"
-agent=/Library/LaunchAgents/dev.passwordvault.vaultd.plist
+labels="dev.passwordvault.vaultd dev.passwordvault.vault-sync"
 
 # The commands, on the PATH every Terminal has (/etc/paths).
 mkdir -p /usr/local/bin
-for b in vault vaultd vault-gpg; do
+for b in vault vaultd vault-gpg vault-sync; do
     ln -sf "$app/Contents/MacOS/$b" "/usr/local/bin/$b"
 done
 
 # Replace a copy installed earlier with install.sh (in ~/Applications, with a
-# launch agent of the same label in ~/Library/LaunchAgents), so only one
-# vaultd starts, and point that account's browsers at the new copy.
+# launch agents of the same labels in ~/Library/LaunchAgents), so only one
+# of each starts, and point that account's browsers at the new copy.
 for home in /Users/*; do
     old="$home/Applications/Secret Vault.app"
     [ -e "$home/Library/LaunchAgents/dev.passwordvault.vaultd.plist" ] || [ -e "$old" ] || continue
     user=$(stat -f %Su "$home")
     echo "Moving $user's Secret Vault from $old to $app"
-    rm -f "$home/Library/LaunchAgents/dev.passwordvault.vaultd.plist"
+    for label in $labels; do
+        rm -f "$home/Library/LaunchAgents/$label.plist"
+    done
     rm -rf "$old"
-    for b in vault vaultd vault-gpg; do
+    for b in vault vaultd vault-gpg vault-sync; do
         l="$home/.local/bin/$b"
         if [ -L "$l" ] && [ "$(readlink "$l")" = "$old/Contents/MacOS/$b" ]; then
             rm -f "$l"
@@ -35,9 +37,13 @@ for home in /Users/*; do
     done
 done
 
-# Start vaultd now for everyone signed in; it starts at sign-in from now on.
+# Start both now for everyone signed in; they start at sign-in from now on.
+# macOS may hold a background item back until the person allows it in Login
+# Items: the closing page and the app say what to do.
 for uid in $(ps -axo uid=,comm= | awk '$2 ~ /loginwindow$/ { print $1 }' | sort -u); do
-    launchctl bootstrap "gui/$uid" "$agent" 2>/dev/null ||
-        echo "Could not start vaultd for uid $uid now; it starts at the next sign-in." >&2
+    for label in $labels; do
+        launchctl bootstrap "gui/$uid" "/Library/LaunchAgents/$label.plist" 2>/dev/null ||
+            echo "Could not start $label for uid $uid now." >&2
+    done
 done
 exit 0

@@ -3,8 +3,9 @@
 # package.sh fills in NUMBER, the version being installed.
 #
 # Refuses to go back to an older version (an older vaultd may not open a
-# vault the newer one saved), and stops vaultd in every signed-in account so
-# the files can be replaced; postinstall starts it again.
+# vault the newer one saved), and stops vaultd and the sync helper in every
+# signed-in account so the files can be replaced; postinstall starts them
+# again.
 set -u
 new=NUMBER
 plist="/Applications/Secret Vault.app/Contents/Info.plist"
@@ -21,6 +22,10 @@ fi
 
 # Every account with a desktop session runs its own loginwindow.
 for uid in $(ps -axo uid=,comm= | awk '$2 ~ /loginwindow$/ { print $1 }' | sort -u); do
-    launchctl bootout "gui/$uid/dev.passwordvault.vaultd" 2>/dev/null || true
+    for label in dev.passwordvault.vaultd dev.passwordvault.vault-sync; do
+        launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+    done
 done
+# A sync helper someone started by hand: two would write the same copy.
+pkill -x vault-sync 2>/dev/null || true
 exit 0

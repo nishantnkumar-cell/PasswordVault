@@ -224,7 +224,7 @@ Start it once; after that it starts by itself.
 | Linux, `vaultd` as your own user service (the default with `install.sh`) | `systemctl --user enable --now vault-sync` |
 | Linux, the system service `vaultd@you` (the default with the `.deb`, the Arch package and `get.sh`) | `sudo systemctl enable --now vault-sync@$USER` |
 | Windows | Not in the installer yet. Build it with `cargo build --release -p vault-cloud`. Press Win+R, type `shell:startup`, press Enter, and in the folder that opens make a shortcut to `target\release\vault-sync.exe`. Double-click the shortcut once to start it now |
-| macOS | Not in the `.pkg` yet. Build it with `cargo build --release -p vault-cloud`, then run `target/release/vault-sync &` in Terminal (again after each restart) |
+| macOS | Nothing: the `.pkg` and `install.sh` install it, and it starts when you sign in (after `0.2.0-beta.2`) |
 
 The Linux packages (`.deb`, Arch package, `.tar.gz` with `install.sh` or
 `get.sh`) include the helper and its service files. If you built from

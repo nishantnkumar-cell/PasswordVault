@@ -40,6 +40,9 @@ targets:
       - Shared
       - path: Generated/Sources
         optional: true
+      - path: Generated/Notices
+        optional: true
+        buildPhase: resources
     dependencies:
       - framework: Generated/VaultMobileFFI.xcframework
         embed: false
