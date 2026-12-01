@@ -24,7 +24,8 @@ for a in arm64 x86_64; do
     xcrun swiftc "${flags[@]}" -target "$a-apple-macos11" "$src" -o "$work/vault-se-$a"
 done
 lipo -create -output "$out/vault-se" "$work/vault-se-arm64" "$work/vault-se-x86_64"
-lipo "$out/vault-se" -verify_arch arm64 x86_64
+# One at a time: newer Xcode versions of lipo take a single architecture.
+for a in arm64 x86_64; do lipo "$out/vault-se" -verify_arch "$a"; done
 # Apple silicon runs only signed code; package.sh signs it again properly.
 codesign --force --sign - "$out/vault-se"
 echo "built $out/vault-se"

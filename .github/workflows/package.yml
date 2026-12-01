@@ -204,16 +204,24 @@ jobs:
           grep -q "Applications/Secret Vault.app/Contents/Resources/LICENSE.md$" payload.txt
           grep -q "Applications/Secret Vault.app/Contents/Resources/THIRD-PARTY-NOTICES.txt$" payload.txt
           grep -q "Library/LaunchAgents/dev.passwordvault.vaultd.plist$" payload.txt
+          grep -q "Library/LaunchAgents/dev.passwordvault.vault-sync.plist$" payload.txt
+          grep -q "Applications/Secret Vault.app/Contents/MacOS/vault-sync$" payload.txt
           sudo installer -verbose -pkg "$pkg" -target /
           app="/Applications/Secret Vault.app"
           codesign --verify --strict --verbose "$app"
           codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Signature)=" || true
           pkgutil --check-signature "$pkg" || true
-          lipo "$app/Contents/MacOS/vaultd" -verify_arch arm64 x86_64
-          lipo "$app/Contents/MacOS/vault-se" -verify_arch arm64 x86_64
+          for b in vaultd vault-sync vault-se; do
+            for a in arm64 x86_64; do lipo "$app/Contents/MacOS/$b" -verify_arch "$a"; done
+          done
           test "$(/usr/local/bin/vault --version)" = "vault $VAULT_VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = "$VAULT_VERSION"
-          plutil -lint /Library/LaunchAgents/dev.passwordvault.vaultd.plist
+          plutil -lint /Library/LaunchAgents/dev.passwordvault.vaultd.plist \
+            /Library/LaunchAgents/dev.passwordvault.vault-sync.plist
+          # The log option the launch agents rely on.
+          log=$(mktemp -d)/new/vault-sync.log
+          "$app/Contents/MacOS/vault-sync" --log-file "$log" --dir "$(mktemp -d)" --once && exit 1
+          grep -q "^vault-sync: no " "$log"
           pkgutil --pkg-info dev.passwordvault.pkg
           # Installing the same version again is an upgrade in place.
           sudo installer -pkg "$pkg" -target /
@@ -221,6 +229,8 @@ jobs:
           test ! -e "$app"
           test ! -e /usr/local/bin/vault
           test ! -e /Library/LaunchAgents/dev.passwordvault.vaultd.plist
+          test ! -e /Library/LaunchAgents/dev.passwordvault.vault-sync.plist
+          test ! -e /usr/local/bin/vault-sync
           if pkgutil --pkg-info dev.passwordvault.pkg; then exit 1; fi
       - name: Remove the signing keychain
         if: always()

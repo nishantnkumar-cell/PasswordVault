@@ -357,9 +357,16 @@ impl Daemon {
                 if let Some((me, _)) = self.identity() {
                     self.shared.sync(&me, false);
                 }
-                match self.shared.open.get(&c).and_then(|o| o.error.clone()) {
-                    Some(m) if self.shared.open.get(&c).is_some_and(|o| o.dirty) => Err(m),
-                    _ => Ok(()),
+                // Still unwritten: say why.
+                match self
+                    .shared
+                    .open
+                    .get(&c)
+                    .filter(|o| o.dirty)
+                    .and_then(|o| o.save_error.clone().or_else(|| o.error.clone()))
+                {
+                    Some(m) => Err(m),
+                    None => Ok(()),
                 }
             }
         }

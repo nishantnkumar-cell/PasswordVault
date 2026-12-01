@@ -44,6 +44,24 @@ to work yet.
 - Known limits: the phone apps are unchanged; the Linux hint is only a
   request, which some clipboard managers ignore.
 
+### macOS: cloud sync starts by itself
+
+- The installer and `install.sh` now include the cloud sync helper,
+  `vault-sync`, and start it when you sign in. A helper you started by hand
+  is stopped by the upgrade.
+- The background service no longer appears as `sh` in Login Items.
+- The installer no longer says `vaultd` is running without knowing, and says
+  what to do if the app cannot reach it. The app shows the same macOS steps
+  instead of a Linux command.
+- Building the installer works with the newest Xcode.
+- `vaultd` and `vault-sync` take `--log-file PATH` (macOS and Linux).
+
+### Shared collection problems stay on screen
+
+- A message about a shared collection, such as "you are no longer a member of
+  this shared collection", disappeared a few seconds after it appeared. It
+  now stays until the collection can be read again.
+
 ### A new vault no longer locks at once
 
 - **Fixed: the recovery code could vanish after a second.** If `vaultd` had

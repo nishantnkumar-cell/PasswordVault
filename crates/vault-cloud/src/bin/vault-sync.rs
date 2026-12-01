@@ -8,11 +8,12 @@
 //! its own `cloud` folder under `shared/<id>/` next to the vault file
 //! (docs/sharing.md), watched by a thread of its own.
 //!
-//! Usage: vault-sync [--dir DIR] [--once]
+//! Usage: vault-sync [--dir DIR] [--once] [--log-file PATH]
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -26,13 +27,20 @@ const LOCAL_CHECK: Duration = Duration::from_secs(1);
 const REMOTE_CHECK_WATCHING: Duration = Duration::from_secs(15 * 60);
 const REMOTE_CHECK_POLLING: Duration = Duration::from_secs(30);
 
+/// Where messages go instead of standard error (`--log-file`).
+static LOG: OnceLock<fs::File> = OnceLock::new();
+
 fn log(msg: &str) {
-    let _ = writeln!(io::stderr(), "vault-sync: {msg}");
+    let line = format!("vault-sync: {msg}\n");
+    let _ = match LOG.get() {
+        Some(mut f) => f.write_all(line.as_bytes()),
+        None => io::stderr().write_all(line.as_bytes()),
+    };
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: vault-sync [--dir DIR] [--once]\n\n\
+        "usage: vault-sync [--dir DIR] [--once] [--log-file PATH]\n\n\
          Mirrors this device's cloud sync mailbox to DIR (default: the `cloud`\n\
          folder next to the vault file). Set it up with `vault cloud setup` or\n\
          `vault cloud join`; see docs/user-guide/15-cloud-sync.md."
@@ -48,6 +56,14 @@ fn main() {
         match a.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
             "--once" => once = true,
+            #[cfg(unix)]
+            "--log-file" => {
+                let path = args.next().unwrap_or_else(|| usage());
+                match vault_ipc::local::open_log(&path) {
+                    Ok(f) => drop(LOG.set(f)),
+                    Err(e) => log(&format!("cannot log to {path}: {e}")),
+                }
+            }
             "-h" | "--help" => usage(),
             "--version" => {
                 println!("vault-sync {}", env!("CARGO_PKG_VERSION"));

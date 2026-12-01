@@ -103,7 +103,11 @@ pub struct Open {
     pub joined: Joined,
     pub vault: Option<Vault>,
     pub folder: Folder,
+    /// Why the collection cannot be opened or the last copy was refused. It
+    /// stays until a copy is read successfully.
     pub error: Option<String>,
+    /// Why the last write failed, until one succeeds.
+    pub save_error: Option<String>,
     pub last_sync: Option<u64>,
     /// Write the local file and the cloud copy at the next save.
     pub dirty: bool,
@@ -168,6 +172,7 @@ impl Shared {
                 vault: None,
                 folder,
                 error: None,
+                save_error: None,
                 last_sync: None,
                 dirty: false,
             };
@@ -219,6 +224,7 @@ impl Shared {
                 vault: Some(v),
                 folder,
                 error: None,
+                save_error: None,
                 last_sync: Some(now()),
                 dirty: false,
             },
@@ -235,11 +241,13 @@ impl Shared {
             let Some(o) = self.open.get_mut(&id) else {
                 continue;
             };
-            let res = pull(o, me, all);
-            match res {
-                Ok(changed) => {
-                    o.error = None;
-                    o.dirty |= changed;
+            match pull(o, me, all) {
+                Ok(pulled) => {
+                    // Nothing new says nothing about an earlier problem.
+                    if pulled.read {
+                        o.error = None;
+                    }
+                    o.dirty |= pulled.write;
                 }
                 Err(m) => o.error = Some(m),
             }
@@ -252,11 +260,14 @@ impl Shared {
                             .map_err(|e| e.to_string())
                             .and_then(|()| o.folder.write(&bytes).map_err(|e| e.to_string()));
                         match r {
-                            Ok(()) => o.dirty = false,
-                            Err(m) => o.error = Some(format!("could not save: {m}")),
+                            Ok(()) => {
+                                o.dirty = false;
+                                o.save_error = None;
+                            }
+                            Err(m) => o.save_error = Some(format!("could not save: {m}")),
                         }
                     }
-                    Err(e) => o.error = Some(e.to_string()),
+                    Err(e) => o.save_error = Some(e.to_string()),
                 }
             }
         }
@@ -319,7 +330,11 @@ impl Shared {
                     members: c.as_ref().map(members).unwrap_or_default(),
                     items: o.vault.as_ref().map_or(0, |v| v.item_ids().count()),
                     device: Some(o.joined.device.clone()),
-                    error: o.error.clone().or_else(|| self.helper_error(id)),
+                    error: o
+                        .error
+                        .clone()
+                        .or_else(|| o.save_error.clone())
+                        .or_else(|| self.helper_error(id)),
                     last_sync: o.last_sync,
                 }
             })
@@ -355,9 +370,17 @@ pub fn open(bytes: &[u8], me: &Identity, j: &Joined) -> R<Vault> {
     Ok(v)
 }
 
-/// Merge a changed server copy into `o`. Returns whether anything changed
-/// that should be written.
-fn pull(o: &mut Open, me: &Identity, all: bool) -> R<bool> {
+/// What one look at the server copy did.
+struct Pulled {
+    /// A copy was read and accepted.
+    read: bool,
+    /// Something changed that should be written.
+    write: bool,
+}
+
+/// Merge a changed server copy into `o`.
+fn pull(o: &mut Open, me: &Identity, all: bool) -> R<Pulled> {
+    let mut read = false;
     let mut write = !o.folder.exists() && o.vault.is_some();
     for c in o.folder.changed(all) {
         if !o.folder.is_main(&c.path) || c.too_big {
@@ -391,8 +414,9 @@ fn pull(o: &mut Open, me: &Identity, all: bool) -> R<bool> {
         }
         o.folder.mark(c.path, c.stamp);
         o.last_sync = Some(now());
+        read = true;
     }
-    Ok(write)
+    Ok(Pulled { read, write })
 }
 
 #[cfg(test)]

@@ -3,8 +3,9 @@
 #
 #   sudo "/Applications/Secret Vault.app/Contents/Resources/uninstall.sh"
 #
-# Stops vaultd, then removes the app, the launch agent, the commands in
-# /usr/local/bin and the browser host registrations that point at the app.
+# Stops vaultd and the sync helper, then removes the app, the launch agents,
+# the commands in /usr/local/bin and the browser host registrations that point
+# at the app.
 # Your vault file and settings (~/Library/Application Support/vault) are
 # kept; delete that folder yourself if you want them gone too.
 #
@@ -18,12 +19,16 @@ fi
 app="/Applications/Secret Vault.app"
 
 for uid in $(ps -axo uid=,comm= | awk '$2 ~ /loginwindow$/ { print $1 }' | sort -u); do
-    launchctl bootout "gui/$uid/dev.passwordvault.vaultd" 2>/dev/null || true
+    for label in dev.passwordvault.vaultd dev.passwordvault.vault-sync; do
+        launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+    done
 done
 pkill -x vault-gui 2>/dev/null || true
-rm -f /Library/LaunchAgents/dev.passwordvault.vaultd.plist
+pkill -x vault-sync 2>/dev/null || true
+rm -f /Library/LaunchAgents/dev.passwordvault.vaultd.plist \
+    /Library/LaunchAgents/dev.passwordvault.vault-sync.plist
 
-for b in vault vaultd vault-gpg; do
+for b in vault vaultd vault-gpg vault-sync; do
     l=/usr/local/bin/$b
     if [ -L "$l" ] && [ "$(readlink "$l")" = "$app/Contents/MacOS/$b" ]; then
         rm -f "$l"

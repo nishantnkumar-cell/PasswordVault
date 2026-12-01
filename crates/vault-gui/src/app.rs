@@ -1485,6 +1485,11 @@ impl App {
                 ui.label(m);
                 ui.label(if cfg!(windows) {
                     "Start vaultd.exe, or sign out and in if it starts at login."
+                } else if cfg!(target_os = "macos") {
+                    "Open System Settings > General > Login Items & Extensions and \
+                     allow Secret Vault's background items (they may be listed as \
+                     vaultd and vault-sync), then sign out and in. \
+                     ~/Library/Logs/vaultd.log says what went wrong."
                 } else {
                     "Start it with `systemctl --user start vaultd`."
                 });
