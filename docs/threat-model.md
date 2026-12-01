@@ -173,6 +173,23 @@ owner's sync server, as in A7.
 | The owner's sync server or its host | As A7: it holds only encrypted files and token hashes. It also learns how many people use each collection and when | P (as A7) |
 | One member's sharing identity is used for a long time | One identity per person, kept in their own vault. There is no rotation yet; leaving and re-joining with a new identity is the workaround | Open |
 
+### A9, websites' passkeys
+
+Passkeys kept in the vault for websites (docs/passkeys.md). Design only: the
+signing and relying-party code exists, nothing stores or offers a passkey yet.
+Status shows what the design requires.
+
+| Threat | Mitigation | Status |
+| --- | --- | --- |
+| A website asks for another website's passkey | `vaultd` accepts a relying party only if it is the browser-reported origin's host or a parent below the public suffix, over `https` | M in `vault_core::passkey`; not wired up |
+| Page script forges a request or its origin | The page script only relays. Origin comes from browser `sender` data; `vaultd` builds `clientDataJSON` | Required |
+| A script uses a passkey without the user | `vaultd`'s own window names website, account and asking program before every creation and signature; the browser's token alone can do neither | Required |
+| A site that forbids passkeys in a frame gets them back through the extension | The extension honours Permissions-Policy outside the page; cross-origin frames are not served | Required |
+| The vault claims to have verified the user when they only clicked | The verified flag is set only after the master password or a platform check | Required |
+| Same-user malware asks `vaultd` for signatures | As A3: it must be paired and still pass the window, which shows the website. A user who approves without reading is not protected | P |
+| The vault is stolen or its password known | As A1: every passkey in it can be used, with no second factor. The key never leaves `vaultd` for a client | A |
+| The extension's access to all websites is abused | Off until the user turns it on; the script touches only `navigator.credentials` | Required |
+
 ## 6. Memory and process hygiene
 
 - All secret types use `zeroize` / `secrecy` wrappers that do not implement `Debug`, `Clone` or `Serialize` except where explicitly needed. Enforced by wrapper types, not review alone.
@@ -184,7 +201,7 @@ owner's sync server, as in A7.
 - Root or kernel compromise, firmware attacks, evil-maid attacks on a running unlocked machine.
 - Same-user malware on X11.
 - Side channels (power, EM, cache timing) beyond using constant-time crates.
-- Face unlock, phone companion app, Secret Service, passkey storage. Each gets a section here before it is built. Shared collections are covered under A8. Folder sync (docs/sync.md) is covered under A5; cloud sync (docs/cloud-sync.md) under A5 and A7; phone passkeys under A3.
+- Face unlock, phone companion app, Secret Service. Each gets a section here before it is built. Passkey storage is covered under A9, shared collections under A8. Folder sync (docs/sync.md) is covered under A5; cloud sync (docs/cloud-sync.md) under A5 and A7; phone passkeys under A3.
 
 ## 8. Open items
 
