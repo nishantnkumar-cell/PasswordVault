@@ -10,10 +10,12 @@ use vault_core::item::{ItemData, UrlEntry};
 use vault_core::origin::MatchMode;
 use vault_core::totp::TotpConfig;
 use vault_ipc::{
-    ClientScope, ClientToken, Envelope, GenerateOptions, ImportFormat, Request, Response, Secret,
-    SlotId, UnlockMethod, read_frame, write_frame,
+    ClientScope, ClientToken, Envelope, GenerateOptions, ImportFormat, PasskeyRefusal, Request,
+    Response, Secret, SlotId, UnlockMethod, UserVerification, read_frame, write_frame,
 };
-use vaultd::approve::{PairPrompt, Prompt};
+use vaultd::approve::{
+    Approver, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt,
+};
 use vaultd::daemon::Daemon;
 use vaultd::hw::Hardware;
 use vaultd::hw::soft::{SoftFido2, SoftPresence, SoftTpm};
@@ -844,6 +846,274 @@ fn put(c: &mut C, id: Option<vault_ipc::ItemId>, title: &str) -> vault_ipc::Item
         Response::ItemSaved { id } => id,
         _ => unreachable!(),
     }
+}
+
+/// Only a website's request makes a passkey: a client cannot type one in, or
+/// turn another item into one.
+#[test]
+fn a_client_cannot_make_a_passkey_by_hand() {
+    use vault_core::item::ItemKind;
+    let dir = tempfile::tempdir().unwrap();
+    let long = Duration::from_secs(600);
+    let mut c = C::new(&start(dir.path(), server::current_user(), long));
+    init(&mut c);
+    let passkey = || ItemData::new(ItemKind::Passkey, "example.com");
+    let new = c.err(Request::PutItem {
+        id: None,
+        item: passkey(),
+    });
+    assert!(new.contains("a website makes a passkey"), "{new}");
+    let note = put(&mut c, None, "A note");
+    let changed = c.err(Request::PutItem {
+        id: Some(note),
+        item: passkey(),
+    });
+    assert!(changed.contains("cannot become another kind"), "{changed}");
+}
+
+/// An approval window for passkeys that answers as scripted and records what
+/// it was asked.
+#[derive(Default)]
+struct Window {
+    answers: Mutex<Vec<PasskeyAnswer>>,
+    asked: Mutex<Vec<PasskeyPrompt>>,
+}
+
+impl Approver for Window {
+    fn approve(&self, _: &Prompt) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn passkey(&self, p: &PasskeyPrompt) -> Result<PasskeyAnswer, String> {
+        self.asked.lock().unwrap().push(p.clone());
+        self.answers
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| "no window was expected".into())
+    }
+}
+
+/// The browser's client makes a passkey and signs in with it, only through
+/// the window, and only for the page's own website.
+#[test]
+fn a_website_makes_and_uses_a_passkey_through_the_window() {
+    const VERIFIED: u8 = 0x04;
+    let dir = tempfile::tempdir().unwrap();
+    let long = Duration::from_secs(600);
+    let (sock, d) = start_daemon(dir.path(), server::current_user(), long);
+    let window = Arc::new(Window::default());
+    d.lock().unwrap().set_approver(window.clone());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    let mut browser = C::new(&sock);
+    let Response::Paired { token } = browser.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Autofill,
+        method: Some(pw()),
+    }) else {
+        panic!("expected Paired")
+    };
+    browser.token = Some(token);
+
+    let allow = |account, typed: Option<&str>| PasskeyAnswer::Allow {
+        account,
+        typed: typed.map(s),
+    };
+    let next = |a| window.answers.lock().unwrap().push(a);
+    let create = |exclude: Vec<Vec<u8>>, verification| Request::PasskeyCreate {
+        origin: "https://login.example.com".into(),
+        rp_id: Some("example.com".into()),
+        challenge: vec![1; 32],
+        user_handle: b"handle-1".to_vec(),
+        user_name: "alex@example.com".into(),
+        user_display_name: "Alex".into(),
+        algorithms: vec![-257, -7],
+        exclude,
+        verification,
+    };
+    let get = |origin: &str, verification| Request::PasskeyGet {
+        origin: origin.into(),
+        rp_id: None,
+        challenge: vec![2; 32],
+        allow: vec![],
+        verification,
+    };
+    let site = "https://example.com";
+    use UserVerification::{Discouraged, Preferred, Required};
+
+    // Off until a security key (or Touch ID or Windows Hello) is set up:
+    // refused before any window, so the browser handles the request.
+    assert!(!status(&mut owner).passkeys_ready);
+    assert!(browser.err(get(site, Preferred)).contains("set up"));
+    assert!(window.asked.lock().unwrap().is_empty());
+    owner.ok(Request::AddFido2Slot {
+        password: s(PW),
+        pin: None,
+        require_uv: false,
+        label: "blue key".into(),
+    });
+    assert!(status(&mut owner).passkeys_ready);
+
+    // Nothing saved yet: no window, so the browser can use its own.
+    let none = browser.call(get(site, Preferred));
+    assert!(matches!(
+        none,
+        Response::PasskeyRefused(PasskeyRefusal::NoPasskey)
+    ));
+
+    next(allow(0, None));
+    let Response::PasskeyMade {
+        credential_id,
+        client_data_json,
+        authenticator_data,
+        ..
+    } = browser.ok(create(vec![], Preferred))
+    else {
+        panic!("expected PasskeyMade")
+    };
+    assert_eq!(authenticator_data[32] & VERIFIED, 0);
+    assert!(
+        String::from_utf8(client_data_json)
+            .unwrap()
+            .contains(r#""origin":"https://login.example.com""#)
+    );
+    let asked = window.asked.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (asked.ask, asked.website.as_str(), asked.field),
+        (PasskeyAsk::Create, "example.com", Field::Optional)
+    );
+    assert_eq!(asked.accounts, ["alex@example.com"]);
+    let Response::Items(items) = owner.ok(Request::ListItems) else {
+        panic!("expected Items")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, vault_core::item::ItemKind::Passkey);
+    assert_eq!(items[0].subtitle, "alex@example.com");
+    assert!(items[0].key.is_none());
+    // The key never reaches a client.
+    let Response::Item { item, .. } = owner.ok(Request::GetItem { id: items[0].id }) else {
+        panic!("expected Item")
+    };
+    assert!(item.key.is_none());
+
+    // Locked: Secret Vault asks to unlock in its own window first, and that
+    // counts as the check, so the sign-in window does not ask again.
+    owner.ok(Request::Lock);
+    assert!(!status(&mut owner).unlocked);
+    next(allow(0, None)); // the sign-in window, asked second
+    next(allow(0, Some(PW))); // the unlock window
+    let Response::PasskeySigned {
+        authenticator_data, ..
+    } = browser.ok(get(site, Required))
+    else {
+        panic!("expected PasskeySigned")
+    };
+    assert_ne!(authenticator_data[32] & VERIFIED, 0);
+    let asked = std::mem::take(&mut *window.asked.lock().unwrap());
+    assert_eq!(
+        (asked[0].ask, asked[0].field, asked[0].accounts.len()),
+        (PasskeyAsk::Unlock, Field::Required, 0)
+    );
+    assert_eq!(
+        (asked[1].ask, asked[1].field),
+        (PasskeyAsk::SignIn, Field::Hidden)
+    );
+
+    // The typed master password verifies.
+    next(allow(0, Some(PW)));
+    let Response::PasskeySigned {
+        credential_id: used,
+        authenticator_data,
+        user_handle,
+        signature,
+        ..
+    } = browser.ok(get(site, Required))
+    else {
+        panic!("expected PasskeySigned")
+    };
+    assert_eq!(used, credential_id);
+    assert_eq!(user_handle, b"handle-1");
+    assert_ne!(authenticator_data[32] & VERIFIED, 0);
+    assert!(!signature.is_empty());
+    assert_eq!(
+        window.asked.lock().unwrap().pop().unwrap().field,
+        Field::Required
+    );
+
+    // A website that does not want the check is not told of one.
+    next(allow(0, None));
+    let Response::PasskeySigned {
+        authenticator_data, ..
+    } = browser.ok(get(site, Discouraged))
+    else {
+        panic!("expected PasskeySigned")
+    };
+    assert_eq!(authenticator_data[32] & VERIFIED, 0);
+    assert_eq!(
+        window.asked.lock().unwrap().pop().unwrap().field,
+        Field::Hidden
+    );
+
+    // A required check that was not made, or failed, signs nothing.
+    next(allow(0, None));
+    assert!(browser.err(get(site, Required)).contains("requires"));
+    next(allow(0, Some("wrong")));
+    browser.err(get(site, Required));
+
+    // Other websites get nothing, and no window appears for them.
+    window.asked.lock().unwrap().clear();
+    let other = browser.call(get("https://example.org", Preferred));
+    assert!(matches!(
+        other,
+        Response::PasskeyRefused(PasskeyRefusal::NoPasskey)
+    ));
+    let mut stolen = get("https://example.org", Preferred);
+    if let Request::PasskeyGet { rp_id, .. } = &mut stolen {
+        *rp_id = Some("example.com".into());
+    }
+    assert!(browser.err(stolen).contains("may not use passkeys"));
+    assert!(window.asked.lock().unwrap().is_empty());
+
+    // The website already has this account's passkey.
+    next(allow(0, None));
+    let again = browser.call(create(vec![credential_id], Preferred));
+    assert!(matches!(
+        again,
+        Response::PasskeyRefused(PasskeyRefusal::AlreadySaved)
+    ));
+
+    // Somewhere else, then no: nothing is saved.
+    next(PasskeyAnswer::Elsewhere);
+    let elsewhere = browser.call(create(vec![], Preferred));
+    assert!(matches!(
+        elsewhere,
+        Response::PasskeyRefused(PasskeyRefusal::Elsewhere)
+    ));
+    next(PasskeyAnswer::Deny);
+    let denied = browser.call(create(vec![], Preferred));
+    assert!(matches!(
+        denied,
+        Response::PasskeyRefused(PasskeyRefusal::Declined)
+    ));
+    assert!(browser.err(create(vec![], Preferred)).contains("declined"));
+    let Response::Items(items) = owner.ok(Request::ListItems) else {
+        panic!("expected Items")
+    };
+    assert_eq!(items.len(), 1);
+
+    // Declining to unlock refuses, and the vault stays locked.
+    std::thread::sleep(Duration::from_secs(11));
+    owner.ok(Request::Lock);
+    next(PasskeyAnswer::Deny);
+    assert!(matches!(
+        browser.call(get(site, Preferred)),
+        Response::PasskeyRefused(PasskeyRefusal::Declined)
+    ));
+    assert_eq!(
+        window.asked.lock().unwrap().pop().unwrap().ask,
+        PasskeyAsk::Unlock
+    );
+    assert!(!status(&mut owner).unlocked);
 }
 
 /// Serve the ssh-agent protocol for `d` on a second endpoint.

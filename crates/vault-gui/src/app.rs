@@ -273,12 +273,13 @@ enum Filter {
 
 impl Filter {
     /// The sidebar's item categories, in order, with their names.
-    const NAV: [(Filter, &'static str); 7] = [
+    const NAV: [(Filter, &'static str); 8] = [
         (Filter::All, "All items"),
         (Filter::Kind(ItemKind::Login), "Logins"),
         (Filter::Kind(ItemKind::Note), "Secure notes"),
         (Filter::Kind(ItemKind::Card), "Cards"),
         (Filter::Kind(ItemKind::Identity), "Identities"),
+        (Filter::Kind(ItemKind::Passkey), "Passkeys"),
         (Filter::Codes, "One-time codes"),
         (Filter::Keys, "SSH and PGP keys"),
     ];
@@ -298,6 +299,7 @@ impl Filter {
             Filter::Kind(ItemKind::Note) => "No secure notes yet.",
             Filter::Kind(ItemKind::Card) => "No cards yet.",
             Filter::Kind(ItemKind::Identity) => "No identities yet.",
+            Filter::Kind(ItemKind::Passkey) => "No passkeys yet.",
             Filter::Codes => {
                 "No one-time codes yet. Choose Add code and paste the setup key a site \
                  shows when you turn on two-step sign-in."
@@ -314,6 +316,7 @@ impl Filter {
             Filter::Kind(ItemKind::Note) => "Notes",
             Filter::Kind(ItemKind::Card) => "Cards",
             Filter::Kind(ItemKind::Identity) => "Identities",
+            Filter::Kind(ItemKind::Passkey) => "Passkeys",
             Filter::Codes => "Codes",
             Filter::Keys => "Keys",
         }
@@ -332,7 +335,8 @@ impl Filter {
     /// starts. All items has a menu instead.
     fn new_button(self) -> Option<(&'static str, Quick)> {
         Some(match self {
-            Filter::All => return None,
+            // Passkeys are made by websites, so this view offers the menu too.
+            Filter::All | Filter::Kind(ItemKind::Passkey) => return None,
             Filter::Kind(ItemKind::Login) => ("New login", Quick::Item(ItemKind::Login)),
             Filter::Codes => ("Add code", Quick::Code),
             Filter::Kind(ItemKind::Note) => ("New secure note", Quick::Item(ItemKind::Note)),
@@ -360,6 +364,7 @@ fn kind_icon(k: ItemKind) -> Icon {
         ItemKind::Note => Icon::Note,
         ItemKind::Card => Icon::Card,
         ItemKind::Identity => Icon::Identity,
+        ItemKind::Passkey => Icon::Shield,
     }
 }
 
@@ -613,6 +618,11 @@ impl Edit {
                 });
             }
             ItemKind::Identity => item.identity = Some(self.identity.clone()),
+            // The key stays in the daemon; only these labels can change.
+            ItemKind::Passkey => {
+                item.username = self.username.clone();
+                item.urls = self.urls.clone();
+            }
         }
         item.fields = self
             .fields
@@ -2904,6 +2914,11 @@ impl App {
                                 }
                             }
                             ItemKind::Note => {}
+                            ItemKind::Passkey => {
+                                row(ui, "Account", &item.username, false);
+                                let site = item.urls.first().map_or("", |u| u.url.as_str());
+                                row(ui, "Website", site, false);
+                            }
                             ItemKind::Card => {
                                 let c = item.card.clone().unwrap_or_default();
                                 row(ui, "Name on card", &c.holder, false);
@@ -3424,6 +3439,10 @@ impl App {
                 match e.kind {
                     ItemKind::Login => generate = login_fields(ui, e),
                     ItemKind::Note => {}
+                    ItemKind::Passkey => {
+                        text_field(ui, "Account", &mut e.username);
+                        ui.end_row();
+                    }
                     ItemKind::Card => {
                         text_field(ui, "Name on card", &mut e.holder);
                         ui.end_row();

@@ -473,6 +473,58 @@ pub enum Request {
     /// Move an item into a shared collection, or back to this person's own
     /// vault with `None`. Answers with `ItemSaved` (the item keeps its ID).
     MoveItem { id: ItemId, to: Option<[u8; 16]> },
+    /// Make a passkey for a web page (docs/passkeys.md). The daemon decides
+    /// which relying party `origin` may speak for, asks the user in its own
+    /// window and saves the key before answering. The caller must take
+    /// `origin` from the browser, never from page content.
+    PasskeyCreate {
+        origin: String,
+        rp_id: Option<String>,
+        challenge: Vec<u8>,
+        user_handle: Vec<u8>,
+        user_name: String,
+        user_display_name: String,
+        /// COSE algorithm numbers the website accepts.
+        algorithms: Vec<i32>,
+        /// Credential IDs the website already has for this account.
+        exclude: Vec<Vec<u8>>,
+        verification: UserVerification,
+    },
+    /// Sign in to a web page with a saved passkey, after asking the user.
+    PasskeyGet {
+        origin: String,
+        rp_id: Option<String>,
+        challenge: Vec<u8>,
+        /// The credential IDs the website accepts; empty for any of its own.
+        allow: Vec<Vec<u8>>,
+        verification: UserVerification,
+    },
+}
+
+/// What a website asked about checking who the user is.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserVerification {
+    /// The request fails unless the user proves who they are.
+    Required,
+    /// Check if it can be done.
+    Preferred,
+    /// A click is enough.
+    Discouraged,
+}
+
+/// Why a passkey request got no passkey.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasskeyRefusal {
+    /// No saved passkey fits the request.
+    NoPasskey,
+    /// A passkey for this account is already saved.
+    AlreadySaved,
+    /// The website accepts no algorithm the vault supports.
+    Unsupported,
+    /// The user said no, or did not answer.
+    Declined,
+    /// The user chose a security key or phone instead.
+    Elsewhere,
 }
 
 /// A member of a shared collection, as `Collections` lists it.
@@ -757,6 +809,11 @@ pub struct StatusInfo {
     pub sync: Option<SyncInfo>,
     /// Quick unlock with Windows Hello or Touch ID.
     pub quick_unlock: QuickUnlockInfo,
+    /// Passkeys can be kept: a security key is enrolled, or quick unlock
+    /// with Windows Hello or Touch ID is on (not polkit on Linux). Older
+    /// daemons do not send it.
+    #[serde(default)]
+    pub passkeys_ready: bool,
 }
 
 /// Quick unlock state.
@@ -879,6 +936,26 @@ pub enum Response {
     },
     /// The shared collections this vault belongs to.
     Collections(Vec<CollectionInfo>),
+    /// A new passkey, saved, and what the website is told about it.
+    PasskeyMade {
+        credential_id: Vec<u8>,
+        client_data_json: Vec<u8>,
+        authenticator_data: Vec<u8>,
+        attestation_object: Vec<u8>,
+        /// DER `SubjectPublicKeyInfo`.
+        public_key: Vec<u8>,
+        algorithm: i32,
+    },
+    /// A signed sign-in.
+    PasskeySigned {
+        credential_id: Vec<u8>,
+        client_data_json: Vec<u8>,
+        authenticator_data: Vec<u8>,
+        signature: Vec<u8>,
+        user_handle: Vec<u8>,
+    },
+    /// The vault made no answer for the website.
+    PasskeyRefused(PasskeyRefusal),
 }
 
 /// Write one frame: u32 little-endian length, then postcard bytes.

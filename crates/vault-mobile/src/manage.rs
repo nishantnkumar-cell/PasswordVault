@@ -297,6 +297,7 @@ impl VaultSession {
             .map(|k| match k {
                 KeyData::Ssh { openssh, confirm } => ssh_public(openssh, *confirm),
                 KeyData::OpenPgp { tsk, confirm } => pgp_public(tsk, *confirm),
+                KeyData::Passkey(_) => Err(invalid("a passkey is only used to sign in")),
             })
             .transpose()
     }

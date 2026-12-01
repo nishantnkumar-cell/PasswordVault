@@ -5,7 +5,17 @@
 // addresses are filled only into the top frame of https pages, and a card
 // only after the user confirms in vaultd's own window.
 
-import { crossOriginFrames, fillableFrames, framesWithOrigin, fromPopup, originOf } from "./lib/policy.js";
+import {
+  PASSKEY_REQUESTS,
+  PASSKEY_SITES,
+  crossOriginFrames,
+  fillableFrames,
+  framesWithOrigin,
+  fromPopup,
+  originOf,
+  passkeyOrigin,
+  passkeyReply,
+} from "./lib/policy.js";
 import { fillInPage } from "./lib/fill.js";
 
 const HOST = "dev.passwordvault.host";
@@ -132,10 +142,45 @@ async function handle(msg) {
 }
 
 api.runtime.onMessage.addListener((msg, sender, respond) => {
-  if (!fromPopup(sender, api.runtime.id, api.runtime.getURL("popup.html"))) return false;
-  handle(msg).then(respond, (e) => respond({ ok: false, error: e.message }));
+  if (fromPopup(sender, api.runtime.id, api.runtime.getURL("popup.html"))) {
+    handle(msg).then(respond, (e) => respond({ ok: false, error: e.message }));
+    return true;
+  }
+  // The only thing a page's content script may ask for is a passkey, and
+  // vaultd asks the user before answering.
+  const origin = passkeyOrigin(sender, api.runtime.id);
+  if (!origin || !PASSKEY_REQUESTS.includes(msg?.type)) return false;
+  host({ type: msg.type, origin, options: msg.options }).then(
+    (r) => respond(passkeyReply(r)),
+    () => respond({ fallback: true }),
+  );
   return true;
 });
+
+// Passkeys: while the user has granted access to websites, a script in each
+// page passes its passkey requests here (lib/passkey-page.js).
+const PASSKEY_SCRIPTS = [
+  { id: "passkey-bridge", js: ["lib/passkey-bridge.js"] },
+  { id: "passkey-page", js: ["lib/passkey-page.js"], world: "MAIN" },
+].map((s) => ({ ...s, matches: PASSKEY_SITES, runAt: "document_start", allFrames: false }));
+
+async function matchPasskeyScripts() {
+  const on = await api.permissions.contains({ origins: PASSKEY_SITES });
+  const ids = PASSKEY_SCRIPTS.map((s) => s.id);
+  const have = await api.scripting.getRegisteredContentScripts({ ids });
+  if (have.length) await api.scripting.unregisterContentScripts({ ids: have.map((s) => s.id) });
+  // Registered afresh, so an updated extension runs its new scripts.
+  if (on) await api.scripting.registerContentScripts(PASSKEY_SCRIPTS);
+}
+
+let matching = Promise.resolve();
+const syncPasskeys = () => {
+  matching = matching.then(matchPasskeyScripts).catch((e) => console.warn("passkeys:", e.message));
+};
+api.permissions.onAdded.addListener(syncPasskeys);
+api.permissions.onRemoved.addListener(syncPasskeys);
+api.runtime.onInstalled.addListener(syncPasskeys);
+api.runtime.onStartup.addListener(syncPasskeys);
 
 // Keyboard command: fill when exactly one login matches this site.
 api.commands.onCommand.addListener(async (command) => {

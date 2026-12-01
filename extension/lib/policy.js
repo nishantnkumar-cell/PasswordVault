@@ -46,3 +46,38 @@ export function crossOriginFrames(frames, topOrigin) {
 export function framesWithOrigin(frames, origin) {
   return frames.filter((f) => f.frameId !== 0 && originOf(f.url) === origin).map((f) => f.frameId);
 }
+
+/** The website access passkeys need; the user grants it or not. */
+export const PASSKEY_SITES = ["https://*/*", "http://localhost/*"];
+
+export const PASSKEY_REQUESTS = ["passkeyCreate", "passkeyGet"];
+
+/**
+ * The page origin of a passkey request, taken from the browser's sender data,
+ * or null if the message is not from the top frame of an https (or
+ * localhost) page running this extension's content script.
+ */
+export function passkeyOrigin(sender, runtimeId) {
+  if (sender.id !== runtimeId || !sender.tab || sender.frameId !== 0) return null;
+  const origin = originOf(sender.url);
+  if (!origin) return null;
+  const { protocol, hostname } = new URL(origin);
+  return protocol === "https:" || hostname === "localhost" ? origin : null;
+}
+
+/** What the page is told, from what the vault host answered. */
+export function passkeyReply(r) {
+  if (r?.ok) return r;
+  const error = (name, message) => ({ error: { name, message } });
+  if (r?.refused === "declined") return error("NotAllowedError", "The request was declined in Secret Vault.");
+  if (r?.refused === "alreadySaved") return error("InvalidStateError", "Secret Vault already has this passkey.");
+  if (r?.refused) return { fallback: true };
+  // The vault cannot help now (locked, not running, not connected): the
+  // browser's own passkeys and security keys still work.
+  // Passkeys not set up (no security key, Touch ID or Windows Hello) also
+  // leave the page to the browser.
+  if (/locked|not paired|cannot reach|not running|lost connection|no vault|is set up/.test(r?.error ?? "")) {
+    return { fallback: true };
+  }
+  return error("NotAllowedError", r?.error || "Secret Vault could not complete the request.");
+}

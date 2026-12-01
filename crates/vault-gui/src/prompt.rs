@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Margin, RichText, Ui};
+use zeroize::Zeroizing;
 
 use crate::theme;
 
@@ -40,6 +41,88 @@ pub enum Ask {
     /// Let the program read and store app passwords through the Secret
     /// Service; `command` is its command line, if known.
     App { command: Option<String> },
+    /// Make or use a passkey for `website`, asked for by the page `origin`.
+    Passkey {
+        kind: PasskeyKind,
+        website: String,
+        origin: String,
+        accounts: Vec<String>,
+        verify: Verify,
+    },
+}
+
+/// What a passkey request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasskeyKind {
+    Create,
+    /// One is saved already; there is nothing to create.
+    Saved,
+    SignIn,
+    /// The vault is locked: unlock it to go on with the request.
+    Unlock,
+}
+
+/// Whether the passkey window asks for the master password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verify {
+    Hidden,
+    Optional,
+    Required,
+}
+
+/// Parse `--passkey create|saved|sign-in|unlock --website NAME --origin ORIGIN
+/// --verify hidden|optional|required --account NAME... [--program PATH]`.
+fn passkey_args(args: &[String]) -> Result<Request, String> {
+    let mut kind = None;
+    let mut website = None;
+    let mut origin = None;
+    let mut verify = None;
+    let mut program = None;
+    let mut accounts = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--passkey" => {
+                kind = Some(match val()?.as_str() {
+                    "create" => PasskeyKind::Create,
+                    "saved" => PasskeyKind::Saved,
+                    "sign-in" => PasskeyKind::SignIn,
+                    "unlock" => PasskeyKind::Unlock,
+                    _ => return Err("unknown --passkey value".into()),
+                });
+            }
+            "--verify" => {
+                verify = Some(match val()?.as_str() {
+                    "hidden" => Verify::Hidden,
+                    "optional" => Verify::Optional,
+                    "required" => Verify::Required,
+                    _ => return Err("unknown --verify value".into()),
+                });
+            }
+            "--website" => website = Some(val()?),
+            "--origin" => origin = Some(val()?),
+            "--account" => accounts.push(val()?),
+            "--program" => program = Some(val()?),
+            _ => return Err(format!("unknown argument {a}")),
+        }
+    }
+    let kind = kind.ok_or("--passkey is required")?;
+    // Unlocking comes before the vault's accounts can be read.
+    if accounts.is_empty() && kind != PasskeyKind::Unlock {
+        return Err("--account is required".into());
+    }
+    Ok(Request {
+        client: String::new(),
+        ask: Ask::Passkey {
+            kind,
+            website: website.ok_or("--website is required")?,
+            origin: origin.ok_or("--origin is required")?,
+            accounts,
+            verify: verify.ok_or("--verify is required")?,
+        },
+        program,
+    })
 }
 
 impl Request {
@@ -48,6 +131,9 @@ impl Request {
     /// `--use --key TITLE --purpose TEXT [--program PATH]` or
     /// `--secret-service [--command LINE] [--program PATH]`.
     pub fn from_args(args: &[String]) -> Result<Request, String> {
+        if args.first().is_some_and(|a| a == "--passkey") {
+            return passkey_args(args);
+        }
         let mut client = None;
         let mut scope = None;
         let mut card = None;
@@ -130,6 +216,7 @@ impl Request {
             Ask::FillCard { .. } => "Secret Vault: fill a card?",
             Ask::Use { .. } => "Secret Vault: approve key use",
             Ask::App { .. } => "Secret Vault: approve app passwords",
+            Ask::Passkey { .. } => "Secret Vault: passkey",
         }
     }
 }
@@ -145,6 +232,11 @@ pub struct Prompt {
     /// The height the content needed on the last frame, in points.
     pub height: f32,
     pub answer: Option<bool>,
+    /// Passkeys: the account chosen, what was typed to prove who the user
+    /// is, and whether they chose a security key or phone instead.
+    pub account: usize,
+    pub typed: Zeroizing<String>,
+    pub elsewhere: bool,
 }
 
 impl Prompt {
@@ -157,7 +249,25 @@ impl Prompt {
             styled: false,
             height: 0.0,
             answer: None,
+            account: 0,
+            typed: Zeroizing::new(String::new()),
+            elsewhere: false,
         }
+    }
+
+    /// What to print for `vaultd` after Allow on a passkey request: the
+    /// account's number and, if typed, the line holding what was typed.
+    pub fn passkey_output(&self) -> Option<Zeroizing<String>> {
+        if !matches!(self.request.ask, Ask::Passkey { .. }) {
+            return None;
+        }
+        let mut out = Zeroizing::new(format!("account={}\n", self.account));
+        if !self.typed.is_empty() {
+            out.push_str("typed:");
+            out.push_str(&self.typed);
+            out.push('\n');
+        }
+        Some(out)
     }
 
     /// For tests: act as if the window had had the focus for a while.
@@ -208,7 +318,18 @@ impl Prompt {
                 Ask::FillCard { card, .. } => format!("Fill {card}?"),
                 Ask::Use { key, .. } => format!("Use the key \u{201c}{key}\u{201d}?"),
                 Ask::App { .. } => "Let this program use its saved app passwords?".into(),
+                Ask::Passkey { kind, website, .. } => match kind {
+                    PasskeyKind::Create => format!("Create a passkey for {website}?"),
+                    PasskeyKind::SignIn => format!("Sign in to {website}?"),
+                    PasskeyKind::Saved => format!("A passkey for {website} is already saved"),
+                    PasskeyKind::Unlock => {
+                        format!("Unlock Secret Vault to use a passkey on {website}?")
+                    }
+                },
             };
+            // Whether Allow still waits for something to be typed.
+            let mut missing = false;
+            let mut entered = false;
             wrap(ui, theme::title(heading, 19.0));
             ui.add_space(2.0);
             match &r.ask {
@@ -257,6 +378,65 @@ impl Prompt {
                         wrap(ui, RichText::new(c).monospace().color(theme::INK));
                     }
                 }
+                Ask::Passkey {
+                    kind,
+                    origin,
+                    accounts,
+                    verify,
+                    ..
+                } => {
+                    wrap(
+                        ui,
+                        RichText::new("Asked for by the page:").color(theme::TEXT),
+                    );
+                    wrap(ui, RichText::new(origin).monospace().color(theme::INK));
+                    ui.add_space(4.0);
+                    if *kind == PasskeyKind::Unlock {
+                        wrap(
+                            ui,
+                            RichText::new(
+                                "Your vault is locked. Unlock it here and Secret Vault \
+                                 goes on with this website's request.",
+                            )
+                            .color(theme::TEXT),
+                        );
+                    } else if *kind == PasskeyKind::SignIn && accounts.len() > 1 {
+                        for (n, name) in accounts.iter().enumerate() {
+                            ui.radio_value(&mut self.account, n, name);
+                        }
+                    } else if let Some(name) = accounts.first() {
+                        wrap(
+                            ui,
+                            RichText::new(format!("Account: {name}")).color(theme::INK),
+                        );
+                    }
+                    if *verify != Verify::Hidden {
+                        ui.add_space(4.0);
+                        let label = ui.label(
+                            RichText::new(if *kind == PasskeyKind::Unlock {
+                                "Master password"
+                            } else if *verify == Verify::Required {
+                                "Master password (this website requires it)"
+                            } else {
+                                "Master password, to confirm it's you (optional)"
+                            })
+                            .color(theme::TEXT),
+                        );
+                        let field = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut *self.typed)
+                                    .password(true)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        if !self.focused {
+                            field.request_focus();
+                            self.focused = true;
+                        }
+                        entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        missing = *verify == Verify::Required && self.typed.is_empty();
+                    }
+                }
             }
             ui.add_space(8.0);
             egui::Frame::new()
@@ -283,6 +463,9 @@ impl Prompt {
             wrap(
                 ui,
                 RichText::new(match r.ask {
+                    Ask::Passkey { .. } => {
+                        "If you didn't just ask for this on that website, choose Cancel."
+                    }
                     Ask::Pair { .. } => {
                         "If you didn't just connect something to your vault, choose Deny."
                     }
@@ -307,12 +490,24 @@ impl Prompt {
                         .color(theme::MUTED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary(ui, allow_ready, "Allow").clicked() {
+                    let (yes, no) = match r.ask {
+                        Ask::Passkey { kind, .. } => (
+                            match kind {
+                                PasskeyKind::Create => "Create",
+                                PasskeyKind::SignIn => "Sign in",
+                                PasskeyKind::Saved => "OK",
+                                PasskeyKind::Unlock => "Unlock",
+                            },
+                            "Cancel",
+                        ),
+                        _ => ("Allow", "Deny"),
+                    };
+                    let ready = allow_ready && !missing;
+                    if theme::primary(ui, ready, yes).clicked() || (entered && ready) {
                         self.answer = Some(true);
                     }
                     let deny = ui.add(
-                        egui::Button::new(theme::bold("Deny"))
-                            .min_size(egui::Vec2::new(84.0, 36.0)),
+                        egui::Button::new(theme::bold(no)).min_size(egui::Vec2::new(84.0, 36.0)),
                     );
                     if !self.focused {
                         deny.request_focus();
@@ -323,6 +518,12 @@ impl Prompt {
                     }
                 });
             });
+            if matches!(r.ask, Ask::Passkey { .. })
+                && ui.link("Use a security key or phone instead").clicked()
+            {
+                self.elsewhere = true;
+                self.answer = Some(false);
+            }
             ui.min_rect().height()
         });
         // The window's height follows its text, which differs per request
@@ -353,6 +554,60 @@ mod tests {
         assert!(!allow_ready(Some(Duration::ZERO)));
         assert!(!allow_ready(Some(ALLOW_DELAY - Duration::from_millis(1))));
         assert!(allow_ready(Some(ALLOW_DELAY)));
+    }
+
+    #[test]
+    fn an_unlock_window_lists_no_accounts() {
+        let args: Vec<String> = "--passkey unlock --website example.com --origin \
+                                 https://example.com --verify required"
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let r = Request::from_args(&args).unwrap();
+        assert!(matches!(
+            r.ask,
+            Ask::Passkey {
+                kind: PasskeyKind::Unlock,
+                verify: Verify::Required,
+                ..
+            }
+        ));
+        // Other passkey windows still need an account.
+        let sign_in: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a == "unlock" {
+                    "sign-in".into()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        assert!(Request::from_args(&sign_in).is_err());
+    }
+
+    #[test]
+    fn parses_a_passkey_request_and_answers_it() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let line = "--passkey sign-in --website example.com --origin https://example.com \
+                    --verify optional --account a --account b";
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let r = Request::from_args(&args(&line)).unwrap();
+        assert_eq!(
+            r.ask,
+            Ask::Passkey {
+                kind: PasskeyKind::SignIn,
+                website: "example.com".into(),
+                origin: "https://example.com".into(),
+                accounts: vec!["a".into(), "b".into()],
+                verify: Verify::Optional,
+            }
+        );
+        let mut p = Prompt::new(r);
+        p.account = 1;
+        assert_eq!(p.passkey_output().unwrap().as_str(), "account=1\n");
+        assert!(Request::from_args(&args("--passkey create --website w")).is_err());
+        assert!(Request::from_args(&args("--passkey nonsense")).is_err());
     }
 
     #[test]

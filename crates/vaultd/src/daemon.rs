@@ -17,16 +17,16 @@ use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
     ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo,
-    StatusInfo, SyncInfo, UnlockMethod,
+    ItemSummary, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response,
+    Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
-use crate::approve::{Approver, PairPrompt};
+use crate::approve::{Approver, PairPrompt, PasskeyAnswer};
 use crate::hw::Hardware;
 use crate::store::Store;
 use crate::sync::Folder;
-use crate::{pgp, ssh};
+use crate::{passkeys, pgp, ssh};
 use vault_core::identity::Identity;
 
 /// Relying party ID for FIDO2 credentials created by this daemon.
@@ -198,6 +198,11 @@ fn kind(f: &Factor) -> &'static str {
         _ => "reserved",
     }
 }
+
+/// Why a passkey request is refused before any security key, Touch ID or
+/// Windows Hello is set up. The extension matches "set up".
+pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, Touch ID or \
+     Windows Hello is set up for the vault";
 
 /// See [`SlotInfo::warning`].
 fn slot_warning(f: &Factor) -> Option<String> {
@@ -871,6 +876,9 @@ impl Daemon {
         let id = match id {
             Some(id) => {
                 let old = self.item(&id)?;
+                if (old.kind == ItemKind::Passkey) != (item.kind == ItemKind::Passkey) {
+                    return Err("a passkey cannot become another kind of item".into());
+                }
                 item.created = old.created;
                 item.key = old.key.clone();
                 item.carry_over(&old, t);
@@ -882,6 +890,9 @@ impl Daemon {
                 id
             }
             None => {
+                if item.kind == ItemKind::Passkey {
+                    return Err("a website makes a passkey; it cannot be typed in".into());
+                }
                 item.created = t;
                 item.key = None;
                 // A new item starts with no trash mark or history of its own.
@@ -1046,6 +1057,251 @@ impl Daemon {
         }
     }
 
+    /// The factors of the vault's slots, from the header while locked.
+    fn slot_factors(&self) -> Vec<Factor> {
+        match &self.vault {
+            Some(v) => v.slots().map(|m| m.factor.clone()).collect(),
+            None => self
+                .store
+                .read()
+                .ok()
+                .and_then(|b| ParsedVault::parse(&b).ok())
+                .map(|p| p.slots().map(|m| m.factor.clone()).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether passkeys may be kept in the vault: it has a security key (or
+    /// phone passkey) slot, or, on Windows and macOS, quick unlock with
+    /// Windows Hello or Touch ID is on. Linux's polkit check does not count:
+    /// it is not tied to the vault's keys (docs/passkeys.md).
+    pub fn passkeys_ready(&self) -> bool {
+        let os = cfg!(any(windows, target_os = "macos"))
+            && self.hw.presence.is_some()
+            && self.quick_hours > 0;
+        os || self
+            .slot_factors()
+            .iter()
+            .any(|f| matches!(f, Factor::PasswordFido2 { .. }))
+    }
+
+    /// Before a passkey request: `Some` window to unlock in while the vault
+    /// is locked, `None` when it is open. Finish a window with
+    /// [`Self::end_passkey_unlock`].
+    pub fn begin_passkey_unlock(
+        &mut self,
+        token: Option<&ClientToken>,
+    ) -> R<Option<Arc<dyn Approver>>> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        self.store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        if !self.passkeys_ready() {
+            return Err(PASSKEYS_NOT_SET_UP.into());
+        }
+        if self.vault.is_some() {
+            return Ok(None);
+        }
+        self.claim_prompt(
+            "passkeys need vaultd's confirmation window, which this daemon cannot show",
+        )
+        .map(Some)
+    }
+
+    /// Release the window from [`Self::begin_passkey_unlock`] unused: the
+    /// vault was opened another way.
+    pub fn release_passkey_unlock(&mut self) {
+        self.finish_prompt(&Ok(true));
+    }
+
+    /// Unlock with what was typed in the window from
+    /// [`Self::begin_passkey_unlock`]. `Ok(Some(_))`: the user chose not to.
+    pub fn end_passkey_unlock(
+        &mut self,
+        token: Option<&ClientToken>,
+        answer: Result<PasskeyAnswer, String>,
+    ) -> R<Option<PasskeyRefusal>> {
+        self.finish_prompt(&match &answer {
+            Ok(PasskeyAnswer::Deny) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(m) => Err(m.clone()),
+        });
+        let typed = match answer.map_err(|m| format!("could not show the unlock window: {m}"))? {
+            PasskeyAnswer::Deny => return Ok(Some(PasskeyRefusal::Declined)),
+            PasskeyAnswer::Elsewhere => return Ok(Some(PasskeyRefusal::Elsewhere)),
+            PasskeyAnswer::Allow { typed, .. } => typed.ok_or("type your master password")?,
+        };
+        if self.vault.is_some() {
+            // Opened another way while the window was up.
+            return Ok(None);
+        }
+        let factors = self.slot_factors();
+        let method = if factors.contains(&Factor::PasswordOnly) {
+            UnlockMethod::Password { password: typed }
+        } else if factors.iter().any(|f| {
+            matches!(
+                f,
+                Factor::PasswordFido2 {
+                    require_uv: false,
+                    ..
+                }
+            )
+        }) {
+            // The security key is touched when it blinks.
+            UnlockMethod::Fido2 {
+                password: typed,
+                pin: None,
+            }
+        } else {
+            return Err(
+                "unlock Secret Vault in the desktop app (this vault needs more than \
+                 the master password), then try again"
+                    .into(),
+            );
+        };
+        match self.handle(Envelope {
+            token: token.cloned(),
+            request: Request::Unlock { method },
+        }) {
+            Response::Error(m) => Err(m),
+            _ => Ok(None),
+        }
+    }
+
+    /// Check a passkey request and decide what to ask the user. Finish with
+    /// [`Self::end_passkey`], whatever the answer, unless this returns a
+    /// refusal. The window is shown without holding the daemon lock.
+    pub fn begin_passkey(
+        &mut self,
+        token: Option<&ClientToken>,
+        request: &Request,
+    ) -> R<Result<passkeys::Pending, PasskeyRefusal>> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        let (name, _) = self
+            .store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        self.last_activity = Instant::now();
+        if !self.passkeys_ready() {
+            return Err(PASSKEYS_NOT_SET_UP.into());
+        }
+        self.vault()?;
+        let mut saved = Vec::new();
+        for (id, _) in self.all_ids()? {
+            // Trashed and unreadable items are never offered.
+            if let Ok(item) = self.item(&id)
+                && let Some(KeyData::Passkey(key)) = &item.key
+            {
+                saved.push(passkeys::Saved {
+                    id,
+                    account: item.username.clone(),
+                    key: key.clone(),
+                });
+            }
+        }
+        let mut pending = match passkeys::prepare(request, saved)? {
+            Ok(p) => p,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        pending.approver = Some(self.claim_prompt(
+            "passkeys need vaultd's confirmation window, which this daemon cannot show",
+        )?);
+        pending.presence = self.hw.presence.clone();
+        pending.client = name;
+        Ok(Ok(pending))
+    }
+
+    /// Finish [`Self::begin_passkey`]: make or use the passkey if the user
+    /// allowed it. `present` says the operating system checked who they are.
+    pub fn end_passkey(
+        &mut self,
+        pending: passkeys::Pending,
+        answer: Result<PasskeyAnswer, String>,
+        present: bool,
+    ) -> Response {
+        // Only a refusal holds off the next window.
+        self.finish_prompt(&match &answer {
+            Ok(PasskeyAnswer::Deny) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(m) => Err(m.clone()),
+        });
+        let client = pending.client.clone();
+        let event = if pending.creates() {
+            "passkey-create"
+        } else {
+            "passkey-sign-in"
+        };
+        let result = self.answer_passkey(pending, answer, present);
+        let done = matches!(
+            result,
+            Ok(Response::PasskeyMade { .. } | Response::PasskeySigned { .. })
+        );
+        if done || result.is_err() {
+            self.store.log_activity(event, &client, done);
+        }
+        result.unwrap_or_else(Response::Error)
+    }
+
+    fn answer_passkey(
+        &mut self,
+        pending: passkeys::Pending,
+        answer: Result<PasskeyAnswer, String>,
+        present: bool,
+    ) -> R<Response> {
+        let refused = |r| Ok(Response::PasskeyRefused(r));
+        let answer = answer.map_err(|m| format!("could not show the confirmation window: {m}"))?;
+        let (account, typed) = match answer {
+            PasskeyAnswer::Allow { account, typed } => (account, typed),
+            PasskeyAnswer::Elsewhere => return refused(PasskeyRefusal::Elsewhere),
+            PasskeyAnswer::Deny => return refused(PasskeyRefusal::Declined),
+        };
+        if pending.already_saved() {
+            return refused(PasskeyRefusal::AlreadySaved);
+        }
+        if self.vault.is_none() {
+            return Err("the vault was locked while you were asked".into());
+        }
+        let mut verified = present;
+        if let Some(typed) = typed {
+            // A wrong one is refused and counts towards the back-off.
+            self.prove(&UnlockMethod::Password { password: typed })?;
+            verified = true;
+        }
+        if pending.verification == UserVerification::Required && !verified {
+            return Err("this website requires your master password or a presence check".into());
+        }
+        // Verification the website did not want checked is not claimed.
+        let verified = verified && pending.verification != UserVerification::Discouraged;
+        match pending.finish(account, verified)? {
+            passkeys::Outcome::Store { item, response } => {
+                let t = now();
+                let mut item = *item;
+                item.created = t;
+                item.modified = t;
+                let rng = &mut OsRandom;
+                let v = self.vault()?;
+                let id = v.new_item_id(rng).map_err(e)?;
+                v.put_item(rng, &id, &item.to_bytes()).map_err(e)?;
+                // Saved before the website hears of it, so it never
+                // registers a key that was lost.
+                self.save()?;
+                Ok(*response)
+            }
+            passkeys::Outcome::Sign {
+                id,
+                client_data_json,
+            } => {
+                // Read again: it may have been deleted while the window was
+                // open.
+                let item = self.item(&id)?;
+                let Some(KeyData::Passkey(key)) = &item.key else {
+                    return Err("that passkey is no longer in the vault".into());
+                };
+                passkeys::sign(key, client_data_json, verified)
+            }
+        }
+    }
+
     /// Handle one request. If it used a key that needs approval, the
     /// response must not be released until [`Self::take_pending_use`] has
     /// been asked and the user allowed it.
@@ -1108,6 +1364,8 @@ impl Daemon {
                     | Request::FormItems { .. }
                     | Request::IdentityForFill { .. }
                     | Request::CardForFill { .. }
+                    | Request::PasskeyCreate { .. }
+                    | Request::PasskeyGet { .. }
                     | Request::Generate { .. }
                     | Request::GenerateStyled { .. }
             )
@@ -1542,6 +1800,7 @@ impl Daemon {
                     .saturating_sub(self.last_activity.elapsed())
                     .as_secs()
             }),
+            passkeys_ready: self.passkeys_ready(),
             quick_unlock: QuickUnlockInfo {
                 supported: self.hw.presence.is_some(),
                 hours: self.quick_hours,
@@ -1916,8 +2175,10 @@ impl Daemon {
                     subtitle: it.subtitle(),
                     urls: it.urls.iter().map(|u| u.url.clone()).collect(),
                     has_totp: it.totp.is_some(),
-                    key: it.key.as_ref().map(describe_key),
-                    key_confirm: it.key.as_ref().is_some_and(KeyData::confirm),
+                    // `key` marks SSH and OpenPGP keys; a passkey is its
+                    // own kind of item.
+                    key: ssh_or_pgp(&it).map(describe_key),
+                    key_confirm: ssh_or_pgp(&it).is_some_and(KeyData::confirm),
                     collection,
                 });
             }
@@ -2279,6 +2540,9 @@ impl Daemon {
             Request::CardForFill { .. } => {
                 Err("filling a card goes through the server's confirmation prompt".into())
             }
+            Request::PasskeyCreate { .. } | Request::PasskeyGet { .. } => {
+                Err("passkeys go through the server's confirmation window".into())
+            }
             Request::GetForFill { id, origin } => Ok(Response::Item {
                 item: without_key(self.fillable(&id, &origin)?),
                 id,
@@ -2352,6 +2616,7 @@ impl Daemon {
                 Some(KeyData::OpenPgp { tsk, .. }) => {
                     Ok(Response::PublicKey(pgp::public_armored(tsk)?))
                 }
+                Some(KeyData::Passkey(_)) => Err("a passkey is only used to sign in".into()),
                 None => Err("this item has no key".into()),
             },
             Request::SetKeyConfirm { id, confirm } => {
@@ -2378,6 +2643,7 @@ impl Daemon {
                     Some(KeyData::OpenPgp { tsk, .. }) => {
                         Ok(Response::ExportedKey(pgp::secret_armored(tsk)?))
                     }
+                    Some(KeyData::Passkey(_)) => Err("passkeys cannot be exported".into()),
                     None => Err("this item has no key".into()),
                 }
             }
@@ -2541,6 +2807,13 @@ fn without_key(mut item: ItemData) -> ItemData {
     item
 }
 
+/// The item's SSH or OpenPGP key.
+fn ssh_or_pgp(item: &ItemData) -> Option<&KeyData> {
+    item.key
+        .as_ref()
+        .filter(|k| !matches!(k, KeyData::Passkey(_)))
+}
+
 fn describe_key(k: &KeyData) -> String {
     match k {
         KeyData::Ssh { openssh, .. } => {
@@ -2549,6 +2822,7 @@ fn describe_key(k: &KeyData) -> String {
         KeyData::OpenPgp { tsk, .. } => {
             pgp::describe_with_note(tsk).unwrap_or_else(|_| "unreadable OpenPGP key".into())
         }
+        KeyData::Passkey(p) => format!("passkey for {}", p.rp_id),
     }
 }
 

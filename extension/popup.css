@@ -22,3 +22,4 @@ li button.fill { border-color: var(--accent); color: var(--accent); }
 footer { display: flex; gap: 6px; }
 select { flex: 1; min-width: 0; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; }
 #message { overflow-wrap: anywhere; }
+#passkeys { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); }

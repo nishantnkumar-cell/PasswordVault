@@ -7537,6 +7537,7 @@ dependencies = [
 name = "vault-native-host"
 version = "0.2.0"
 dependencies = [
+ "data-encoding",
  "rpassword",
  "serde",
  "serde_json",

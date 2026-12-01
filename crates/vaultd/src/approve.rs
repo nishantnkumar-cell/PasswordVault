@@ -4,11 +4,85 @@
 //! key marked `confirm`, and before an application first uses the Secret
 //! Service. A client can make the request but cannot answer it.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use vault_ipc::ClientScope;
+use zeroize::Zeroizing;
+
+/// What a passkey window is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasskeyAsk {
+    /// Save a new passkey.
+    Create,
+    /// Tell the user one is saved already; there is nothing to save.
+    AlreadySaved,
+    /// Sign in with one of the accounts.
+    SignIn,
+    /// The vault is locked: unlock it with the master password first. No
+    /// accounts are listed, since none can be read yet.
+    Unlock,
+}
+
+/// A website asking to make or use a passkey.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyPrompt {
+    pub ask: PasskeyAsk,
+    /// The relying party the daemon accepted for the page.
+    pub website: String,
+    /// The page, as the browser reported it.
+    pub origin: String,
+    /// The account to save, or the accounts to choose from.
+    pub accounts: Vec<String>,
+    /// Whether the window asks the user to prove who they are.
+    pub field: Field,
+    /// The connecting process's executable, as the OS reports it.
+    pub program: Option<String>,
+}
+
+/// The passkey window's field for proving who the user is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Hidden,
+    Optional,
+    Required,
+}
+
+/// What the user chose in a passkey window.
+pub enum PasskeyAnswer {
+    /// Go ahead with account number `account`; `typed` if the master
+    /// password was entered.
+    Allow {
+        account: usize,
+        typed: Option<Zeroizing<String>>,
+    },
+    /// Use the browser's own passkeys, a security key or a phone.
+    Elsewhere,
+    Deny,
+}
+
+/// The line the passkey window starts a typed master password with.
+pub const TYPED_PREFIX: &str = "typed:";
+
+/// The passkey window's output: `account=N`, then the typed line if any.
+fn passkey_answer(out: &str, accounts: usize) -> Result<PasskeyAnswer, String> {
+    let mut account = None;
+    let mut typed = None;
+    for line in out.lines() {
+        if let Some(n) = line.strip_prefix("account=") {
+            // An unlock window lists no accounts and answers account 0.
+            account = n.parse::<usize>().ok().filter(|n| *n < accounts.max(1));
+        } else if let Some(t) = line.strip_prefix(TYPED_PREFIX) {
+            typed = Some(Zeroizing::new(t.to_owned()));
+        }
+    }
+    Ok(PasskeyAnswer::Allow {
+        account: account.ok_or("the approval window gave an unreadable answer")?,
+        typed,
+    })
+}
 
 /// What the user is asked to approve.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +145,11 @@ pub enum Prompt {
 pub trait Approver: Send + Sync {
     fn approve(&self, prompt: &Prompt) -> Result<bool, String>;
 
+    /// Ask about a passkey. Approvers that cannot ask refuse.
+    fn passkey(&self, _prompt: &PasskeyPrompt) -> Result<PasskeyAnswer, String> {
+        Err("this approver cannot ask about passkeys".into())
+    }
+
     /// Ask before using a key. Approvers that cannot ask refuse.
     fn confirm_use(&self, _prompt: &UsePrompt) -> Result<bool, String> {
         Err("this approver cannot ask about key use".into())
@@ -110,23 +189,40 @@ impl Helper {
 impl Helper {
     /// Run the window with `args`: exit 0 approves, 1 declines.
     fn run(&self, cmd: &mut Command) -> Result<bool, String> {
-        cmd.stdin(Stdio::null()).stdout(Stdio::null());
+        cmd.stdout(Stdio::null());
+        match self.wait(cmd)? {
+            (Some(0), _) => Ok(true),
+            (Some(1) | None, _) => Ok(false),
+            (Some(c), _) => Err(format!("the approval window failed (exit status {c})")),
+        }
+    }
+
+    /// Run the window and wait: its exit status (`None` if it was left open
+    /// past the time limit) and whatever it wrote to a piped output.
+    fn wait(&self, cmd: &mut Command) -> Result<(Option<i32>, Zeroizing<String>), String> {
+        cmd.stdin(Stdio::null());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return match status.code() {
-                    Some(0) => Ok(true),
-                    Some(1) => Ok(false),
-                    _ => Err(format!("the approval window failed ({status})")),
-                };
+                let code = status
+                    .code()
+                    .ok_or_else(|| format!("the approval window failed ({status})"))?;
+                let mut out = Zeroizing::new(String::new());
+                if let Some(pipe) = child.stdout.take() {
+                    // The window writes a few lines at most, then exits.
+                    pipe.take(8 * 1024)
+                        .read_to_string(&mut out)
+                        .map_err(|e| e.to_string())?;
+                }
+                return Ok((Some(code), out));
             }
             if start.elapsed() >= self.timeout {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Ok(false);
+                return Ok((None, Zeroizing::new(String::new())));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -134,6 +230,42 @@ impl Helper {
 }
 
 impl Approver for Helper {
+    fn passkey(&self, p: &PasskeyPrompt) -> Result<PasskeyAnswer, String> {
+        let mut cmd = Command::new(&self.exe);
+        let ask = match p.ask {
+            PasskeyAsk::Create => "create",
+            PasskeyAsk::AlreadySaved => "saved",
+            PasskeyAsk::SignIn => "sign-in",
+            PasskeyAsk::Unlock => "unlock",
+        };
+        let field = match p.field {
+            Field::Hidden => "hidden",
+            Field::Optional => "optional",
+            Field::Required => "required",
+        };
+        cmd.arg("--passkey")
+            .arg(ask)
+            .arg("--website")
+            .arg(&p.website)
+            .arg("--origin")
+            .arg(&p.origin)
+            .arg("--verify")
+            .arg(field);
+        for a in &p.accounts {
+            cmd.arg("--account").arg(a);
+        }
+        if let Some(prog) = &p.program {
+            cmd.arg("--program").arg(prog);
+        }
+        cmd.stdout(Stdio::piped());
+        match self.wait(&mut cmd)? {
+            (Some(0), out) => passkey_answer(&out, p.accounts.len()),
+            (Some(1) | None, _) => Ok(PasskeyAnswer::Deny),
+            (Some(3), _) => Ok(PasskeyAnswer::Elsewhere),
+            (Some(c), _) => Err(format!("the approval window failed (exit status {c})")),
+        }
+    }
+
     fn confirm_use(&self, p: &UsePrompt) -> Result<bool, String> {
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--use")
@@ -291,6 +423,53 @@ mod tests {
         let me = program_of(std::process::id()).unwrap();
         assert_eq!(me, std::env::current_exe().unwrap().display().to_string());
         assert!(command_of(std::process::id()).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passkey_window_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Helper {
+                exe: p,
+                timeout: Duration::from_secs(5),
+            }
+        };
+        let p = PasskeyPrompt {
+            ask: PasskeyAsk::SignIn,
+            website: "example.com".into(),
+            origin: "https://example.com".into(),
+            accounts: vec!["a".into(), "b".into()],
+            field: Field::Optional,
+            program: None,
+        };
+        let echo = script(
+            "args",
+            r#"[ "$*" = "--passkey sign-in --website example.com --origin https://example.com --verify optional --account a --account b" ] || exit 2
+echo account=1"#,
+        );
+        match echo.passkey(&p) {
+            Ok(PasskeyAnswer::Allow { account, typed }) => {
+                assert_eq!(account, 1);
+                assert!(typed.is_none());
+            }
+            _ => panic!("expected an allowed answer"),
+        }
+        let is = |h: Helper, want: fn(&PasskeyAnswer) -> bool| {
+            assert!(h.passkey(&p).is_ok_and(|a| want(&a)))
+        };
+        is(script("no", "exit 1"), |a| matches!(a, PasskeyAnswer::Deny));
+        is(script("else", "exit 3"), |a| {
+            matches!(a, PasskeyAnswer::Elsewhere)
+        });
+        // No choice, or one out of range, is never taken as approval.
+        assert!(script("silent", "exit 0").passkey(&p).is_err());
+        assert!(script("range", "echo account=2").passkey(&p).is_err());
+        assert!(script("broken", "exit 2").passkey(&p).is_err());
     }
 
     #[cfg(unix)]
