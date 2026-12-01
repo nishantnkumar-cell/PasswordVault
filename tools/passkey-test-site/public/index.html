@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Passkey test site</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Passkey test site</h1>
+    <p class="note">A pretend website for trying passkeys. Accounts vanish when the server stops. Use made-up names.</p>
+    <p id="unsupported" class="fail" hidden>This browser or address cannot use passkeys. Open the site at the address the server printed.</p>
+
+    <section>
+      <h2>1. Create a passkey</h2>
+      <form id="register">
+        <label for="newName">Username</label>
+        <input id="newName" required maxlength="64" value="alex" autocomplete="username">
+        <label class="inline"><input type="checkbox" id="exclude" checked> Refuse a second passkey in the same place</label>
+        <button type="submit">Create a passkey</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>2. Sign in</h2>
+      <form id="login">
+        <label for="name">Username (leave empty to let the passkey say who you are)</label>
+        <input id="name" maxlength="64" autocomplete="username webauthn">
+        <button type="submit">Sign in with a passkey</button>
+      </form>
+    </section>
+
+    <section>
+      <label for="verification">User verification the site asks for</label>
+      <select id="verification">
+        <option value="preferred">Preferred</option>
+        <option value="required">Required</option>
+        <option value="discouraged">Discouraged</option>
+      </select>
+    </section>
+
+    <section aria-live="polite">
+      <h2>Result</h2>
+      <p id="verdict">Nothing tried yet.</p>
+      <ul id="checks"></ul>
+    </section>
+
+    <section>
+      <h2>Registered here</h2>
+      <ul id="accounts"></ul>
+      <button type="button" id="reset">Forget all test accounts</button>
+      <p class="note">Forgetting them here does not delete the passkeys saved in your vault, browser or phone.</p>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
