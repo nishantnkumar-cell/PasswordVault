@@ -44,6 +44,12 @@ to work yet.
 - Known limits: the phone apps are unchanged; the Linux hint is only a
   request, which some clipboard managers ignore.
 
+### Shared collection problems stay on screen
+
+- A message about a shared collection, such as "you are no longer a member of
+  this shared collection", disappeared a few seconds after it appeared. It
+  now stays until the collection can be read again.
+
 ### A new vault no longer locks at once
 
 - **Fixed: the recovery code could vanish after a second.** If `vaultd` had
