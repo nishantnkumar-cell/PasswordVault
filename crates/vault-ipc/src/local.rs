@@ -38,6 +38,26 @@ fn win(var: &str, fallback: &str) -> PathBuf {
         .join("vault")
 }
 
+/// Open `path` for appending as a program's log, making its folder. A
+/// leading `~/` is the home folder: a launch agent shared by every account
+/// cannot name a per-user log file itself.
+#[cfg(unix)]
+pub fn open_log(path: &str) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = match path.strip_prefix("~/") {
+        Some(rel) => home(rel),
+        None => PathBuf::from(path),
+    };
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+}
+
 /// Client settings and pairing tokens.
 pub fn config_dir() -> PathBuf {
     #[cfg(unix)]

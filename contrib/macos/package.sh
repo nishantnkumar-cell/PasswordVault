@@ -7,8 +7,8 @@
 # writes two files to target/packages:
 #
 #   SecretVault-<version>-macos.pkg   the installer: double-click it, and it
-#       puts Secret Vault.app in /Applications, the vault, vaultd and
-#       vault-gpg commands in /usr/local/bin, and a launch agent in
+#       puts Secret Vault.app in /Applications, the vault, vaultd, vault-gpg
+#       and vault-sync commands in /usr/local/bin, and two launch agents in
 #       /Library/LaunchAgents (needs an administrator password)
 #   secret-vault-<version>-macos-<arch>.tar.gz   the same app with install.sh,
 #       which installs into ~/Applications and ~/.local/bin instead (no admin
@@ -33,7 +33,7 @@ cd "$(dirname "$0")/../.."
 
 ver=${1:?usage: package.sh VERSION}
 num=${ver%%-*}
-bins=(vaultd vault vault-gui vault-prompt vault-native-host vault-gpg vault-se)
+bins=(vaultd vault vault-gui vault-prompt vault-native-host vault-gpg vault-sync vault-se)
 bin_dir=${BIN_DIR:-target/release}
 arch=${ARCH:-$(uname -m)}
 out=target/packages
@@ -77,7 +77,8 @@ name=secret-vault-$ver-macos-$arch
 root=$work/$name
 install -d "$root/share"
 cp -R "$bundle" "$root/"
-install -m644 contrib/macos/dev.passwordvault.vaultd.plist "$root/share/"
+install -m644 contrib/macos/dev.passwordvault.vaultd.plist \
+    contrib/macos/dev.passwordvault.vault-sync.plist "$root/share/"
 install -m755 contrib/macos/install.sh "$root/install.sh"
 install -m644 LICENSE.md "$notices" "$root/"
 echo "$ver" >"$root/VERSION"
@@ -88,7 +89,8 @@ tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 pkgroot=$work/pkgroot
 install -d "$pkgroot/Applications" "$pkgroot/Library/LaunchAgents"
 cp -R "$bundle" "$pkgroot/Applications/"
-install -m644 contrib/macos/pkg/dev.passwordvault.vaultd.plist "$pkgroot/Library/LaunchAgents/"
+install -m644 contrib/macos/pkg/dev.passwordvault.vaultd.plist \
+    contrib/macos/pkg/dev.passwordvault.vault-sync.plist "$pkgroot/Library/LaunchAgents/"
 scripts=$work/scripts
 install -d "$scripts"
 sed "s|NUMBER|$num|" contrib/macos/pkg/preinstall >"$scripts/preinstall"

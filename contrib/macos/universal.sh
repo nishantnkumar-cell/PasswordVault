@@ -12,10 +12,10 @@ cd "$(dirname "$0")/../.."
 
 out=target/universal
 mkdir -p "$out"
-for b in vaultd vault vault-gui vault-prompt vault-native-host vault-gpg; do
+for b in vaultd vault vault-gui vault-prompt vault-native-host vault-gpg vault-sync; do
     lipo -create -output "$out/$b" \
         "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
-    lipo "$out/$b" -verify_arch arm64 x86_64
+    for a in arm64 x86_64; do lipo "$out/$b" -verify_arch "$a"; done
 done
 # The Secure Enclave helper (Swift), already universal.
 contrib/macos/build-se.sh "$out"
