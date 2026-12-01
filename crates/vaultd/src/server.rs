@@ -88,6 +88,13 @@ fn passkey_by_prompt(
     pid: Option<u32>,
 ) -> Response {
     let lock = || daemon.lock().unwrap_or_else(|p| p.into_inner());
+    // Secret Vault answers first, even while locked: unlock here rather
+    // than leave the page to the browser's own passkey prompt.
+    let unlocked_now = match unlock_for_passkey(daemon, token, &request, pid) {
+        Ok(Ok(now)) => now,
+        Ok(Err(refusal)) => return Response::PasskeyRefused(refusal),
+        Err(m) => return Response::Error(m),
+    };
     // Bound first: the window must open with the lock released.
     let begun = lock().begin_passkey(token, &request);
     let pending = match begun {
@@ -95,7 +102,10 @@ fn passkey_by_prompt(
         Ok(Err(refusal)) => return Response::PasskeyRefused(refusal),
         Err(m) => return Response::Error(m),
     };
-    let wanted = pending.verification != UserVerification::Discouraged
+    // Just unlocked in a window or with Touch ID or Windows Hello: that
+    // proved who the user is, so the next window does not ask again.
+    let wanted = !unlocked_now
+        && pending.verification != UserVerification::Discouraged
         && pending.ask() != PasskeyAsk::AlreadySaved;
     // The operating system's check (Touch ID, Windows Hello, polkit) where it
     // works; otherwise the window asks for the master password.
@@ -125,7 +135,7 @@ fn passkey_by_prompt(
         Some(a) => a.passkey(&prompt),
         None => Err("no approval window".into()),
     };
-    let mut present = false;
+    let mut present = unlocked_now;
     if matches!(answer, Ok(PasskeyAnswer::Allow { .. }))
         && let Some(p) = presence
     {
@@ -134,6 +144,56 @@ fn passkey_by_prompt(
             .is_ok();
     }
     lock().end_passkey(pending, answer, present)
+}
+
+/// Unlock a locked vault for a passkey request: with Windows Hello or Touch
+/// ID while quick unlock is open, otherwise in the passkey window with the
+/// master password. `Ok(Ok(true))`: it was unlocked just now; `Ok(Ok(false))`:
+/// it was open already.
+fn unlock_for_passkey(
+    daemon: &Shared,
+    token: Option<&ClientToken>,
+    request: &Request,
+    pid: Option<u32>,
+) -> Result<Result<bool, vault_ipc::PasskeyRefusal>, String> {
+    let lock = || daemon.lock().unwrap_or_else(|p| p.into_inner());
+    let (origin, rp_id) = match request {
+        Request::PasskeyCreate { origin, rp_id, .. }
+        | Request::PasskeyGet { origin, rp_id, .. } => (origin.clone(), rp_id.clone()),
+        _ => return Err("not a passkey request".into()),
+    };
+    let begun = lock().begin_passkey_unlock(token)?;
+    let Some(approver) = begun else {
+        return Ok(Ok(false));
+    };
+    // Quick unlock first, where it is open: no typing needed.
+    let quick = lock().begin_quick_unlock(token);
+    if let Ok(Some(hello)) = quick {
+        let verdict = hello.verify_for("Unlock Secret Vault to use a passkey", pid);
+        if matches!(lock().end_quick_unlock(verdict), Response::Ok) {
+            lock().release_passkey_unlock();
+            return Ok(Ok(true));
+        }
+    }
+    let website = rp_id.unwrap_or_else(|| {
+        origin
+            .split_once("://")
+            .map_or(origin.as_str(), |(_, h)| h)
+            .to_owned()
+    });
+    let prompt = PasskeyPrompt {
+        ask: PasskeyAsk::Unlock,
+        website: approve::clean_name(&website),
+        origin: origin.chars().filter(|c| !c.is_control()).collect(),
+        accounts: Vec::new(),
+        field: Field::Required,
+        program: pid.and_then(approve::program_of),
+    };
+    let answer = approver.passkey(&prompt);
+    match lock().end_passkey_unlock(token, answer)? {
+        Some(refusal) => Ok(Err(refusal)),
+        None => Ok(Ok(true)),
+    }
 }
 
 /// Release `resp` only if the user allows this key use. Asks without

@@ -128,6 +128,19 @@ service, check it with `systemctl status vaultd@$USER` and start it with
 `sudo vault-setup-user enable $USER`; programs find its socket by
 themselves unless `VAULT_SOCKET` points somewhere else.
 
+### The browser asks for a security key when a website wants a passkey
+
+That prompt is your browser's own, not Secret Vault's. Open the extension:
+
+- *Passkeys are off* with a note: set up a security key, Touch ID or Windows
+  Hello first ([Passkeys](04-browser-autofill.md#passkeys)), then click
+  **Turn on**.
+- *Passkeys are off* with **Turn on**: click it and allow access to websites,
+  then reload the page.
+- *Passkeys are on*: reload the page. Pages opened before you turned them on
+  don't use Secret Vault yet. In Firefox, a temporary add-on loaded from
+  `about:debugging` goes away when Firefox closes; load it again.
+
 ### The approval window fails with SIGSYS
 
 "Could not show the approval prompt: the approval window failed (signal: 31

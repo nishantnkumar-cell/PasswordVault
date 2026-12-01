@@ -52,6 +52,15 @@ On a computer `vaultd` does the work; the extension only carries messages.
 4. The key is saved to the vault **before** the website is answered, so a
    website never registers a key that was lost.
 
+Passkeys are refused (and left to the browser) until the vault has a
+`PasswordFido2` slot (security key or phone), or, on Windows and macOS,
+quick unlock with Windows Hello or Touch ID is on (`Daemon::passkeys_ready`,
+reported as `StatusInfo::passkeys_ready`). Linux's polkit check does not
+count: it proves someone is at the desk but is not tied to the vault's keys.
+While the vault is locked, `vaultd` unlocks first (quick unlock where it is
+open, otherwise the passkey window with `--passkey unlock`) rather than let
+the extension fall back to the browser; that unlock counts as verification.
+
 The window asks for the master password or the platform check (Windows Hello,
 Touch ID, fingerprint). Only then is the user reported as *verified*; a plain
 Allow reports *present* only.

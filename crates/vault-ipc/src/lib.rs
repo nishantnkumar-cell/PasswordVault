@@ -809,6 +809,11 @@ pub struct StatusInfo {
     pub sync: Option<SyncInfo>,
     /// Quick unlock with Windows Hello or Touch ID.
     pub quick_unlock: QuickUnlockInfo,
+    /// Passkeys can be kept: a security key is enrolled, or quick unlock
+    /// with Windows Hello or Touch ID is on (not polkit on Linux). Older
+    /// daemons do not send it.
+    #[serde(default)]
+    pub passkeys_ready: bool,
 }
 
 /// Quick unlock state.

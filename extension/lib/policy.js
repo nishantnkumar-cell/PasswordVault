@@ -74,7 +74,9 @@ export function passkeyReply(r) {
   if (r?.refused) return { fallback: true };
   // The vault cannot help now (locked, not running, not connected): the
   // browser's own passkeys and security keys still work.
-  if (/locked|not paired|cannot reach|not running|lost connection|no vault/.test(r?.error ?? "")) {
+  // Passkeys not set up (no security key, Touch ID or Windows Hello) also
+  // leave the page to the browser.
+  if (/locked|not paired|cannot reach|not running|lost connection|no vault|is set up/.test(r?.error ?? "")) {
     return { fallback: true };
   }
   return error("NotAllowedError", r?.error || "Secret Vault could not complete the request.");

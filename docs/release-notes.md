@@ -27,6 +27,16 @@ to work yet.
 - The browser extension can **create and use passkeys** kept in your vault.
   Turn them on at the bottom of its popup; your browser asks to give it access
   to websites. vaultd asks in its own window before every use.
+- **Passkeys need a security key, Touch ID or Windows Hello first.** Until
+  your vault has a security key (or phone) unlock method, or quick unlock with
+  Touch ID (macOS) or Windows Hello (Windows) is on, the extension says
+  *Passkeys are off* and how to change that. Linux's login password or
+  fingerprint unlock does not count.
+- **Secret Vault answers before the browser.** With the vault locked, a
+  Secret Vault window asks you to unlock (or Touch ID or Windows Hello asks
+  you to confirm) instead of handing the website to the browser's own
+  security key prompt.
+- **The extension has its icon** in the toolbar and the add-ons list.
 - Passkeys are items of their own, listed under **Passkeys** in the desktop
   app. Earlier versions, and the phone apps for now, leave them out of their
   lists and keep them.

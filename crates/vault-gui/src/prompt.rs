@@ -58,6 +58,8 @@ pub enum PasskeyKind {
     /// One is saved already; there is nothing to create.
     Saved,
     SignIn,
+    /// The vault is locked: unlock it to go on with the request.
+    Unlock,
 }
 
 /// Whether the passkey window asks for the master password.
@@ -68,7 +70,7 @@ pub enum Verify {
     Required,
 }
 
-/// Parse `--passkey create|saved|sign-in --website NAME --origin ORIGIN
+/// Parse `--passkey create|saved|sign-in|unlock --website NAME --origin ORIGIN
 /// --verify hidden|optional|required --account NAME... [--program PATH]`.
 fn passkey_args(args: &[String]) -> Result<Request, String> {
     let mut kind = None;
@@ -86,6 +88,7 @@ fn passkey_args(args: &[String]) -> Result<Request, String> {
                     "create" => PasskeyKind::Create,
                     "saved" => PasskeyKind::Saved,
                     "sign-in" => PasskeyKind::SignIn,
+                    "unlock" => PasskeyKind::Unlock,
                     _ => return Err("unknown --passkey value".into()),
                 });
             }
@@ -104,13 +107,15 @@ fn passkey_args(args: &[String]) -> Result<Request, String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    if accounts.is_empty() {
+    let kind = kind.ok_or("--passkey is required")?;
+    // Unlocking comes before the vault's accounts can be read.
+    if accounts.is_empty() && kind != PasskeyKind::Unlock {
         return Err("--account is required".into());
     }
     Ok(Request {
         client: String::new(),
         ask: Ask::Passkey {
-            kind: kind.ok_or("--passkey is required")?,
+            kind,
             website: website.ok_or("--website is required")?,
             origin: origin.ok_or("--origin is required")?,
             accounts,
@@ -317,6 +322,9 @@ impl Prompt {
                     PasskeyKind::Create => format!("Create a passkey for {website}?"),
                     PasskeyKind::SignIn => format!("Sign in to {website}?"),
                     PasskeyKind::Saved => format!("A passkey for {website} is already saved"),
+                    PasskeyKind::Unlock => {
+                        format!("Unlock Secret Vault to use a passkey on {website}?")
+                    }
                 },
             };
             // Whether Allow still waits for something to be typed.
@@ -383,7 +391,16 @@ impl Prompt {
                     );
                     wrap(ui, RichText::new(origin).monospace().color(theme::INK));
                     ui.add_space(4.0);
-                    if *kind == PasskeyKind::SignIn && accounts.len() > 1 {
+                    if *kind == PasskeyKind::Unlock {
+                        wrap(
+                            ui,
+                            RichText::new(
+                                "Your vault is locked. Unlock it here and Secret Vault \
+                                 goes on with this website's request.",
+                            )
+                            .color(theme::TEXT),
+                        );
+                    } else if *kind == PasskeyKind::SignIn && accounts.len() > 1 {
                         for (n, name) in accounts.iter().enumerate() {
                             ui.radio_value(&mut self.account, n, name);
                         }
@@ -396,7 +413,9 @@ impl Prompt {
                     if *verify != Verify::Hidden {
                         ui.add_space(4.0);
                         let label = ui.label(
-                            RichText::new(if *verify == Verify::Required {
+                            RichText::new(if *kind == PasskeyKind::Unlock {
+                                "Master password"
+                            } else if *verify == Verify::Required {
                                 "Master password (this website requires it)"
                             } else {
                                 "Master password, to confirm it's you (optional)"
@@ -477,6 +496,7 @@ impl Prompt {
                                 PasskeyKind::Create => "Create",
                                 PasskeyKind::SignIn => "Sign in",
                                 PasskeyKind::Saved => "OK",
+                                PasskeyKind::Unlock => "Unlock",
                             },
                             "Cancel",
                         ),
@@ -534,6 +554,36 @@ mod tests {
         assert!(!allow_ready(Some(Duration::ZERO)));
         assert!(!allow_ready(Some(ALLOW_DELAY - Duration::from_millis(1))));
         assert!(allow_ready(Some(ALLOW_DELAY)));
+    }
+
+    #[test]
+    fn an_unlock_window_lists_no_accounts() {
+        let args: Vec<String> = "--passkey unlock --website example.com --origin \
+                                 https://example.com --verify required"
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let r = Request::from_args(&args).unwrap();
+        assert!(matches!(
+            r.ask,
+            Ask::Passkey {
+                kind: PasskeyKind::Unlock,
+                verify: Verify::Required,
+                ..
+            }
+        ));
+        // Other passkey windows still need an account.
+        let sign_in: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a == "unlock" {
+                    "sign-in".into()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        assert!(Request::from_args(&sign_in).is_err());
     }
 
     #[test]

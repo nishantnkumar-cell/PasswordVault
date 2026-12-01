@@ -169,24 +169,78 @@ The extension does not save new logins on its own.
 
 ## Passkeys
 
-A passkey replaces a website's password with a key kept in your vault. This is
-new: keep another way into any account you try it with.
+A passkey replaces a website's password with a key kept in your vault. You
+sign in by approving it in a Secret Vault window instead of typing a password.
+This is new: keep another way into any account you try it with.
 
-1. Open the extension and click **Turn on** next to *Passkeys are off*. Your
-   browser asks to give the extension access to websites; allow it. Reload
-   pages that were already open.
-2. Unlock the vault.
-3. On a website, choose to create a passkey (often under its security
-   settings). A Secret Vault window names the website and the account. Type
-   your master password to confirm it's you (some sites require it) and click
+### Before you start: set up a security key, Touch ID or Windows Hello
+
+A passkey is as safe as the vault that holds it, so Secret Vault keeps
+passkeys only once your vault is protected by more than the master password.
+Until then the extension shows *Passkeys are off* with a note, and has no
+**Turn on** button. What counts differs by system:
+
+| System | What turns passkeys on |
+| --- | --- |
+| Linux | A security key (FIDO2) or phone added as an unlock method. Unlocking with your login password or fingerprint (polkit) does not count, because it is not tied to the vault's keys. |
+| Windows | A security key or phone, or quick unlock with Windows Hello turned on. |
+| macOS | A security key or phone, or quick unlock with Touch ID turned on. |
+
+To set one up:
+
+- **Security key:** follow [Add a security key](02-unlocking.md#add-a-security-key-fido2).
+- **Phone:** follow [Unlock with your phone](02-unlocking.md#unlock-with-your-phone).
+- **Windows Hello:** follow [Quick unlock with Windows Hello](02-unlocking.md#quick-unlock-with-windows-hello-windows).
+- **Touch ID:** follow [Quick unlock with Touch ID](13-macos.md#quick-unlock-with-touch-id).
+
+Then close and reopen the extension's popup.
+
+### Turn passkeys on
+
+1. Open the extension. Next to *Passkeys are on/off*, click **Turn on**.
+2. Your browser asks to give the extension access to websites; allow it.
+3. Reload pages that were already open.
+
+### Create a passkey
+
+1. On a website, choose to create a passkey (often under its security or
+   sign-in settings).
+2. A Secret Vault window opens. It names the website, the page that asked and
+   the account. Check the website is the one you are on.
+3. Type your master password to confirm it's you (some sites require it), or
+   confirm with Touch ID or Windows Hello where you are asked to, and click
    **Create**.
-4. To sign in later, use the site's passkey button, pick the account in the
-   Secret Vault window and click **Sign in**.
 
-**Use a security key or phone instead**, in that window, hands the request to
-your browser. So does a locked vault: unlock it first if you want to use a
-passkey from it. Saved passkeys are listed under **Passkeys** in the desktop
-app, where you can delete them. Delete the passkey on the website too.
+### Sign in with a passkey
+
+1. On the website, choose to sign in with a passkey.
+2. In the Secret Vault window, pick the account and click **Sign in**.
+
+### When the vault is locked
+
+Secret Vault answers first, so you don't get your browser's own security key
+prompt by mistake:
+
+- With quick unlock open (Touch ID or Windows Hello), you are asked to
+  confirm with it.
+- Otherwise a Secret Vault window says *Unlock Secret Vault to use a passkey*.
+  Type your master password and click **Unlock**. If your vault needs your
+  security key, touch it when it blinks.
+
+The website's request then goes on, and you are not asked a second time.
+
+### Using your browser's own passkeys instead
+
+Click **Use a security key or phone instead** in any Secret Vault passkey
+window. The request goes to your browser, which can use a security key, your
+phone or passkeys it keeps itself. Secret Vault also leaves to the browser:
+requests where the website asks for a security key specifically, and every
+request while passkeys are off.
+
+### Manage passkeys
+
+Saved passkeys are listed under **Passkeys** in the desktop app, where you
+can delete them. Delete the passkey on the website too.
 
 Passkeys sync with your vault. The phone apps keep them but can't use them
 yet.

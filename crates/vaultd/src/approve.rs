@@ -21,6 +21,9 @@ pub enum PasskeyAsk {
     AlreadySaved,
     /// Sign in with one of the accounts.
     SignIn,
+    /// The vault is locked: unlock it with the master password first. No
+    /// accounts are listed, since none can be read yet.
+    Unlock,
 }
 
 /// A website asking to make or use a passkey.
@@ -69,7 +72,8 @@ fn passkey_answer(out: &str, accounts: usize) -> Result<PasskeyAnswer, String> {
     let mut typed = None;
     for line in out.lines() {
         if let Some(n) = line.strip_prefix("account=") {
-            account = n.parse::<usize>().ok().filter(|n| *n < accounts);
+            // An unlock window lists no accounts and answers account 0.
+            account = n.parse::<usize>().ok().filter(|n| *n < accounts.max(1));
         } else if let Some(t) = line.strip_prefix(TYPED_PREFIX) {
             typed = Some(Zeroizing::new(t.to_owned()));
         }
@@ -232,6 +236,7 @@ impl Approver for Helper {
             PasskeyAsk::Create => "create",
             PasskeyAsk::AlreadySaved => "saved",
             PasskeyAsk::SignIn => "sign-in",
+            PasskeyAsk::Unlock => "unlock",
         };
         let field = match p.field {
             Field::Hidden => "hidden",

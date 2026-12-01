@@ -941,6 +941,19 @@ fn a_website_makes_and_uses_a_passkey_through_the_window() {
     let site = "https://example.com";
     use UserVerification::{Discouraged, Preferred, Required};
 
+    // Off until a security key (or Touch ID or Windows Hello) is set up:
+    // refused before any window, so the browser handles the request.
+    assert!(!status(&mut owner).passkeys_ready);
+    assert!(browser.err(get(site, Preferred)).contains("set up"));
+    assert!(window.asked.lock().unwrap().is_empty());
+    owner.ok(Request::AddFido2Slot {
+        password: s(PW),
+        pin: None,
+        require_uv: false,
+        label: "blue key".into(),
+    });
+    assert!(status(&mut owner).passkeys_ready);
+
     // Nothing saved yet: no window, so the browser can use its own.
     let none = browser.call(get(site, Preferred));
     assert!(matches!(
@@ -983,10 +996,30 @@ fn a_website_makes_and_uses_a_passkey_through_the_window() {
     };
     assert!(item.key.is_none());
 
-    // Still there after locking, and the typed master password verifies.
+    // Locked: Secret Vault asks to unlock in its own window first, and that
+    // counts as the check, so the sign-in window does not ask again.
     owner.ok(Request::Lock);
-    assert!(browser.err(get(site, Preferred)).contains("locked"));
-    owner.ok(Request::Unlock { method: pw() });
+    assert!(!status(&mut owner).unlocked);
+    next(allow(0, None)); // the sign-in window, asked second
+    next(allow(0, Some(PW))); // the unlock window
+    let Response::PasskeySigned {
+        authenticator_data, ..
+    } = browser.ok(get(site, Required))
+    else {
+        panic!("expected PasskeySigned")
+    };
+    assert_ne!(authenticator_data[32] & VERIFIED, 0);
+    let asked = std::mem::take(&mut *window.asked.lock().unwrap());
+    assert_eq!(
+        (asked[0].ask, asked[0].field, asked[0].accounts.len()),
+        (PasskeyAsk::Unlock, Field::Required, 0)
+    );
+    assert_eq!(
+        (asked[1].ask, asked[1].field),
+        (PasskeyAsk::SignIn, Field::Hidden)
+    );
+
+    // The typed master password verifies.
     next(allow(0, Some(PW)));
     let Response::PasskeySigned {
         credential_id: used,
@@ -1067,6 +1100,20 @@ fn a_website_makes_and_uses_a_passkey_through_the_window() {
         panic!("expected Items")
     };
     assert_eq!(items.len(), 1);
+
+    // Declining to unlock refuses, and the vault stays locked.
+    std::thread::sleep(Duration::from_secs(11));
+    owner.ok(Request::Lock);
+    next(PasskeyAnswer::Deny);
+    assert!(matches!(
+        browser.call(get(site, Preferred)),
+        Response::PasskeyRefused(PasskeyRefusal::Declined)
+    ));
+    assert_eq!(
+        window.asked.lock().unwrap().pop().unwrap().ask,
+        PasskeyAsk::Unlock
+    );
+    assert!(!status(&mut owner).unlocked);
 }
 
 /// Serve the ssh-agent protocol for `d` on a second endpoint.

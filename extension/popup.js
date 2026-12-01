@@ -93,18 +93,30 @@ function offerFrames(item, origins) {
   box.hidden = false;
 }
 
-// Passkeys need access to websites, which the browser asks the user for.
-async function passkeys() {
+// Passkeys need a security key, Touch ID or Windows Hello set up for the
+// vault (vaultd says whether one is), and access to websites, which the
+// browser asks the user for.
+async function passkeys(status) {
   const sites = { origins: PASSKEY_SITES };
   const on = await api.permissions.contains(sites);
   const [text, button] = $("passkeys").children;
-  text.textContent = on ? "Passkeys are on." : "Passkeys are off.";
+  const ready = status?.passkeysReady === true;
+  if (!ready) {
+    text.textContent = status?.paired
+      ? "Passkeys are off. To keep passkeys here, first set up a security key " +
+        "(or Touch ID or Windows Hello) in the Secret Vault app."
+      : "Passkeys are off.";
+  } else {
+    text.textContent = on ? "Passkeys are on." : "Passkeys are off.";
+  }
+  // Without a security key, Touch ID or Windows Hello it can only be turned off.
+  button.hidden = !ready && !on;
   button.textContent = on ? "Turn off" : "Turn on";
   button.onclick = async () => {
     // Asked straight from the click, or the browser refuses to ask.
     const done = on ? await api.permissions.remove(sites) : await api.permissions.request(sites);
     if (done) say("Reload any open page to apply this there.");
-    passkeys();
+    passkeys(status);
   };
 }
 
@@ -113,6 +125,7 @@ async function refresh() {
   $("items").replaceChildren();
   $("forms").replaceChildren();
   const s = await ask({ type: "status" });
+  passkeys(s.ok ? s : null);
   if (!s.ok) return say(s.error);
   if (!s.initialized) return say("No vault yet. Run `vault init` in a terminal.");
   $("connect").hidden = s.paired;
@@ -166,5 +179,4 @@ $("generate").onclick = async () => {
   say(generated[style]);
 };
 
-passkeys();
 refresh();

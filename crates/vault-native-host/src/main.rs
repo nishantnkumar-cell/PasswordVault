@@ -150,7 +150,10 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
         Response::Ok => json!({ "ok": true }),
         Response::Error(e) => json!({ "ok": false, "error": e }),
         Response::Status(s) => {
-            json!({ "ok": true, "paired": true, "initialized": s.initialized, "unlocked": s.unlocked })
+            json!({
+                "ok": true, "paired": true, "initialized": s.initialized,
+                "unlocked": s.unlocked, "passkeysReady": s.passkeys_ready,
+            })
         }
         Response::Items(items) => json!({
             "ok": true,

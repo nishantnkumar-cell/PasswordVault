@@ -199,6 +199,11 @@ fn kind(f: &Factor) -> &'static str {
     }
 }
 
+/// Why a passkey request is refused before any security key, Touch ID or
+/// Windows Hello is set up. The extension matches "set up".
+pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, Touch ID or \
+     Windows Hello is set up for the vault";
+
 /// See [`SlotInfo::warning`].
 fn slot_warning(f: &Factor) -> Option<String> {
     match f {
@@ -1045,6 +1050,117 @@ impl Daemon {
         }
     }
 
+    /// The factors of the vault's slots, from the header while locked.
+    fn slot_factors(&self) -> Vec<Factor> {
+        match &self.vault {
+            Some(v) => v.slots().map(|m| m.factor.clone()).collect(),
+            None => self
+                .store
+                .read()
+                .ok()
+                .and_then(|b| ParsedVault::parse(&b).ok())
+                .map(|p| p.slots().map(|m| m.factor.clone()).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether passkeys may be kept in the vault: it has a security key (or
+    /// phone passkey) slot, or, on Windows and macOS, quick unlock with
+    /// Windows Hello or Touch ID is on. Linux's polkit check does not count:
+    /// it is not tied to the vault's keys (docs/passkeys.md).
+    pub fn passkeys_ready(&self) -> bool {
+        let os = cfg!(any(windows, target_os = "macos"))
+            && self.hw.presence.is_some()
+            && self.quick_hours > 0;
+        os || self
+            .slot_factors()
+            .iter()
+            .any(|f| matches!(f, Factor::PasswordFido2 { .. }))
+    }
+
+    /// Before a passkey request: `Some` window to unlock in while the vault
+    /// is locked, `None` when it is open. Finish a window with
+    /// [`Self::end_passkey_unlock`].
+    pub fn begin_passkey_unlock(
+        &mut self,
+        token: Option<&ClientToken>,
+    ) -> R<Option<Arc<dyn Approver>>> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        self.store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        if !self.passkeys_ready() {
+            return Err(PASSKEYS_NOT_SET_UP.into());
+        }
+        if self.vault.is_some() {
+            return Ok(None);
+        }
+        self.claim_prompt(
+            "passkeys need vaultd's confirmation window, which this daemon cannot show",
+        )
+        .map(Some)
+    }
+
+    /// Release the window from [`Self::begin_passkey_unlock`] unused: the
+    /// vault was opened another way.
+    pub fn release_passkey_unlock(&mut self) {
+        self.finish_prompt(&Ok(true));
+    }
+
+    /// Unlock with what was typed in the window from
+    /// [`Self::begin_passkey_unlock`]. `Ok(Some(_))`: the user chose not to.
+    pub fn end_passkey_unlock(
+        &mut self,
+        token: Option<&ClientToken>,
+        answer: Result<PasskeyAnswer, String>,
+    ) -> R<Option<PasskeyRefusal>> {
+        self.finish_prompt(&match &answer {
+            Ok(PasskeyAnswer::Deny) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(m) => Err(m.clone()),
+        });
+        let typed = match answer.map_err(|m| format!("could not show the unlock window: {m}"))? {
+            PasskeyAnswer::Deny => return Ok(Some(PasskeyRefusal::Declined)),
+            PasskeyAnswer::Elsewhere => return Ok(Some(PasskeyRefusal::Elsewhere)),
+            PasskeyAnswer::Allow { typed, .. } => typed.ok_or("type your master password")?,
+        };
+        if self.vault.is_some() {
+            // Opened another way while the window was up.
+            return Ok(None);
+        }
+        let factors = self.slot_factors();
+        let method = if factors.contains(&Factor::PasswordOnly) {
+            UnlockMethod::Password { password: typed }
+        } else if factors.iter().any(|f| {
+            matches!(
+                f,
+                Factor::PasswordFido2 {
+                    require_uv: false,
+                    ..
+                }
+            )
+        }) {
+            // The security key is touched when it blinks.
+            UnlockMethod::Fido2 {
+                password: typed,
+                pin: None,
+            }
+        } else {
+            return Err(
+                "unlock Secret Vault in the desktop app (this vault needs more than \
+                 the master password), then try again"
+                    .into(),
+            );
+        };
+        match self.handle(Envelope {
+            token: token.cloned(),
+            request: Request::Unlock { method },
+        }) {
+            Response::Error(m) => Err(m),
+            _ => Ok(None),
+        }
+    }
+
     /// Check a passkey request and decide what to ask the user. Finish with
     /// [`Self::end_passkey`], whatever the answer, unless this returns a
     /// refusal. The window is shown without holding the daemon lock.
@@ -1059,6 +1175,9 @@ impl Daemon {
             .client(t)
             .ok_or("unknown client token; pair again")?;
         self.last_activity = Instant::now();
+        if !self.passkeys_ready() {
+            return Err(PASSKEYS_NOT_SET_UP.into());
+        }
         self.vault()?;
         let mut saved = Vec::new();
         for (id, _) in self.all_ids()? {
@@ -1674,6 +1793,7 @@ impl Daemon {
                     .saturating_sub(self.last_activity.elapsed())
                     .as_secs()
             }),
+            passkeys_ready: self.passkeys_ready(),
             quick_unlock: QuickUnlockInfo {
                 supported: self.hw.presence.is_some(),
                 hours: self.quick_hours,

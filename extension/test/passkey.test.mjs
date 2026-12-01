@@ -173,6 +173,10 @@ test("vault answers become browser behaviour", () => {
     { ok: false, refused: "unsupported" },
     { ok: false, error: "the vault is locked" },
     { ok: false, error: "cannot reach the vault host (x)" },
+    {
+      ok: false,
+      error: "passkeys are off until a security key, Touch ID or Windows Hello is set up for the vault",
+    },
   ]) {
     assert.deepEqual(passkeyReply(r), { fallback: true }, JSON.stringify(r));
   }
