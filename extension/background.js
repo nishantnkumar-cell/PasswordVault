@@ -6,8 +6,12 @@
 // only after the user confirms in vaultd's own window.
 
 import {
+  FEATURES,
   PASSKEY_REQUESTS,
   PASSKEY_SITES,
+  fromExtensionPage,
+  fromPageHelper,
+  sameLogin,
   crossOriginFrames,
   fillableFrames,
   framesWithOrigin,
@@ -144,6 +148,14 @@ async function handle(msg) {
       const { origin } = await activeTab();
       return { ...(await host({ type: "find", origin })), origin };
     }
+    case "search":
+      return host({ type: "search", query: String(msg.query ?? "") });
+    case "fillAny":
+      return fillAny(msg.id);
+    case "settings":
+      return { ok: true, ...(await settings()) };
+    case "setFeature":
+      return setFeature(msg.feature, msg.on === true);
     case "fill":
       return fill(msg.id);
     case "fillFrame":
@@ -175,6 +187,24 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
     handle(msg).then(respond, (e) => respond({ ok: false, error: e.message }));
     return true;
   }
+  // The suggestion list and the save panel: this extension's own pages,
+  // shown in a frame of the tab, which the page cannot read.
+  for (const [page, handler] of [
+    ["suggest.html", fromSuggest],
+    ["save.html", fromSavePanel],
+  ]) {
+    if (fromExtensionPage(sender, api.runtime.id, api.runtime.getURL(page))) {
+      handler(msg, sender.tab).then(respond, (e) => respond({ ok: false, error: e.message }));
+      return true;
+    }
+  }
+  // The page helper (lib/page-helper.js) reports focus on a login field and
+  // logins about to be sent; it never receives a secret.
+  const helperOrigin = fromPageHelper(sender, api.runtime.id);
+  if (helperOrigin && ["focus", "submitted"].includes(msg?.type)) {
+    fromHelper(msg, sender.tab, helperOrigin).then(respond, (e) => respond({ ok: false, error: e.message }));
+    return true;
+  }
   // The only thing a page's content script may ask for is a passkey, and
   // vaultd asks the user before answering.
   const origin = passkeyOrigin(sender, api.runtime.id);
@@ -186,30 +216,219 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
   return true;
 });
 
-// Passkeys: while the user has granted access to websites, a script in each
-// page passes its passkey requests here (lib/passkey-page.js).
-const PASSKEY_SCRIPTS = [
-  { id: "passkey-bridge", js: ["lib/passkey-bridge.js"] },
-  { id: "passkey-page", js: ["lib/passkey-page.js"], world: "MAIN" },
-].map((s) => ({ ...s, matches: PASSKEY_SITES, runAt: "document_start", allFrames: false }));
+// Fill a login from a search of the whole vault: straight away when it is
+// this site's, otherwise only after the user agrees in vaultd's window.
+async function fillAny(id) {
+  const direct = await fill(id);
+  if (direct.ok || !/not bound to that site/.test(direct.error ?? "")) return direct;
+  const { tab, origin } = await activeTab();
+  const item = await host({ type: "fillElsewhere", id, origin });
+  if (!item.ok) return item;
+  const filled = await inject(tab.id, [0], origin, item);
+  return filled ? { ok: true, filled } : { ok: false, error: "no visible login form on this page" };
+}
 
-async function matchPasskeyScripts() {
-  const on = await api.permissions.contains({ origins: PASSKEY_SITES });
-  const ids = PASSKEY_SCRIPTS.map((s) => s.id);
+// Settings: what the user turned on (all off to start with). Each needs
+// access to websites; that access is asked for when one is turned on and
+// given back when the last is turned off.
+async function settings() {
+  const stored = await api.storage.local.get(["features", "migrated"]);
+  const features = { ...Object.fromEntries(FEATURES.map((f) => [f, false])), ...(stored.features ?? {}) };
+  const access = await api.permissions.contains({ origins: PASSKEY_SITES });
+  if (!stored.migrated) {
+    // Before these settings, granting access was what turned passkeys on.
+    features.passkeys = access;
+    await api.storage.local.set({ features, migrated: true });
+  }
+  return { features, access };
+}
+
+async function setFeature(feature, on) {
+  if (!FEATURES.includes(feature)) return { ok: false, error: "unknown setting" };
+  const { features } = await settings();
+  features[feature] = on;
+  await api.storage.local.set({ features });
+  if (!Object.values(features).some(Boolean)) await api.permissions.remove({ origins: PASSKEY_SITES }).catch(() => {});
+  await syncScripts();
+  return { ok: true, features };
+}
+
+// Scripts in pages, registered only for what is on and only while the
+// browser gives access to websites.
+const SCRIPTS = {
+  passkeys: [
+    { id: "passkey-bridge", js: ["lib/passkey-bridge.js"] },
+    { id: "passkey-page", js: ["lib/passkey-page.js"], world: "MAIN" },
+  ],
+  helper: [{ id: "page-helper", js: ["lib/page-helper.js"], runAt: "document_idle" }],
+};
+
+async function matchScripts() {
+  const { features, access } = await settings();
+  const want = [];
+  if (access && features.passkeys) want.push(...SCRIPTS.passkeys);
+  if (access && (features.suggestions || features.save)) want.push(...SCRIPTS.helper);
+  const ids = [...SCRIPTS.passkeys, ...SCRIPTS.helper].map((s) => s.id);
   const have = await api.scripting.getRegisteredContentScripts({ ids });
   if (have.length) await api.scripting.unregisterContentScripts({ ids: have.map((s) => s.id) });
   // Registered afresh, so an updated extension runs its new scripts.
-  if (on) await api.scripting.registerContentScripts(PASSKEY_SCRIPTS);
+  if (want.length) {
+    await api.scripting.registerContentScripts(
+      want.map((s) => ({ runAt: "document_start", allFrames: false, matches: PASSKEY_SITES, ...s })),
+    );
+  }
 }
 
 let matching = Promise.resolve();
-const syncPasskeys = () => {
-  matching = matching.then(matchPasskeyScripts).catch((e) => console.warn("passkeys:", e.message));
+const syncScripts = () => {
+  matching = matching.then(matchScripts).catch((e) => console.warn("page scripts:", e.message));
+  return matching;
 };
-api.permissions.onAdded.addListener(syncPasskeys);
-api.permissions.onRemoved.addListener(syncPasskeys);
-api.runtime.onInstalled.addListener(syncPasskeys);
-api.runtime.onStartup.addListener(syncPasskeys);
+api.permissions.onAdded.addListener(syncScripts);
+api.permissions.onRemoved.addListener(syncScripts);
+api.runtime.onInstalled.addListener(syncScripts);
+api.runtime.onStartup.addListener(syncScripts);
+api.storage.onChanged.addListener((changes, area) => area === "local" && "features" in changes && syncScripts());
+
+// --- Suggestions under login fields and offers to save -------------------
+//
+// The page helper only says "a login field has the focus" or "this form is
+// being sent"; the lists and questions are this extension's own pages in a
+// frame, so the page never sees them, and fills go through `inject` like the
+// popup's.
+
+const dismissed = async (key, origin) => ((await api.storage.local.get(key))[key] ?? []).includes(origin);
+async function remember(key, origin) {
+  const list = (await api.storage.local.get(key))[key] ?? [];
+  if (!list.includes(origin)) await api.storage.local.set({ [key]: [...list, origin] });
+}
+
+// Logins waiting for the user's answer, per tab: kept two minutes at most.
+const pending = new Map();
+const SAVE_WAIT_MS = 120_000;
+
+async function fromHelper(msg, tab, origin) {
+  const { features } = await settings();
+  if (msg.type === "focus") {
+    if (!features.suggestions || (await dismissed("noSuggestions", origin))) return { ok: true, show: false };
+    const status = await host({ type: "status" });
+    if (!status.ok || !status.unlocked) return { ok: true, show: false };
+    const found = await host({ type: "find", origin });
+    return { ok: true, show: found.ok && found.items.some((i) => i.kind !== "passkey") };
+  }
+  // "submitted": a username and password about to leave the page.
+  if (!features.save || (await dismissed("neverSave", origin))) return { ok: true, show: false };
+  if (typeof msg.secret !== "string" || !msg.secret) return { ok: true, show: false };
+  const entry = {
+    origin,
+    username: String(msg.username ?? "").slice(0, 200),
+    secret: msg.secret,
+    title: String(msg.title ?? "").slice(0, 100),
+    update: false,
+    at: Date.now(),
+  };
+  // Recorded at once: the page usually loads the next one straight away, and
+  // its helper asks for the offer while the checks below still run.
+  entry.ready = offerNeeded(entry);
+  pending.set(tab.id, entry);
+  setTimeout(() => {
+    if (pending.get(tab.id) === entry) pending.delete(tab.id);
+  }, SAVE_WAIT_MS);
+  return { ok: true, show: await entry.ready };
+}
+
+// Whether to offer: the vault is open and does not hold this login as it is.
+async function offerNeeded(entry) {
+  const status = await host({ type: "status" });
+  if (!status.ok || !status.unlocked) return false;
+  const found = await host({ type: "find", origin: entry.origin });
+  for (const item of found.ok ? found.items : []) {
+    if (item.kind === "passkey" || item.subtitle !== entry.username) continue;
+    const saved = await host({ type: "fill", id: item.id, origin: entry.origin });
+    if (saved.ok && sameLogin(saved, entry.username, entry.secret)) return false;
+    entry.update = true;
+  }
+  return true;
+}
+
+// After a sign-in page sends its form the tab usually loads a new page: the
+// helper there asks whether a save offer is waiting for it.
+api.tabs.onRemoved.addListener((tabId) => pending.delete(tabId));
+
+async function fromSuggest(msg, tab) {
+  const origin = originOf(tab?.url);
+  if (!origin) return { ok: false, error: "no page" };
+  if (msg.type === "items") {
+    const found = await host({ type: "find", origin });
+    if (!found.ok) return found;
+    return { ok: true, origin, items: found.items.filter((i) => i.kind !== "passkey") };
+  }
+  if (msg.type === "fill") {
+    const item = await host({ type: "fill", id: msg.id, origin });
+    if (!item.ok) return item;
+    const filled = await inject(tab.id, [0], origin, item);
+    await api.tabs.sendMessage(tab.id, { type: "closePanel" }, { frameId: 0 }).catch(() => {});
+    return filled ? { ok: true } : { ok: false, error: "no visible login form" };
+  }
+  if (msg.type === "notHere") {
+    await remember("noSuggestions", origin);
+    await api.tabs.sendMessage(tab.id, { type: "closePanel" }, { frameId: 0 }).catch(() => {});
+    return { ok: true };
+  }
+  if (msg.type === "close") {
+    await api.tabs.sendMessage(tab.id, { type: "closePanel" }, { frameId: 0 }).catch(() => {});
+    return { ok: true };
+  }
+  return { ok: false, error: "unknown request" };
+}
+
+async function fromSavePanel(msg, tab) {
+  const p = pending.get(tab?.id);
+  const close = () => api.tabs.sendMessage(tab.id, { type: "closePanel" }, { frameId: 0 }).catch(() => {});
+  if (!p || originOf(tab.url) !== p.origin || !(await p.ready)) {
+    await close();
+    return { ok: false, error: "nothing to save" };
+  }
+  if (msg.type === "details") {
+    // The password stays here; the panel shows dots and can ask to reveal it.
+    return { ok: true, origin: p.origin, title: p.title || new URL(p.origin).host, username: p.username, update: p.update, length: p.secret.length };
+  }
+  if (msg.type === "reveal") return { ok: true, secret: p.secret };
+  if (msg.type === "save") {
+    const r = await host({
+      type: "save",
+      origin: p.origin,
+      title: String(msg.title ?? p.title).slice(0, 100),
+      username: String(msg.username ?? p.username).slice(0, 200),
+      secret: p.secret,
+    });
+    if (r.ok) {
+      pending.delete(tab.id);
+      await close();
+    }
+    return r;
+  }
+  if (msg.type === "never") await remember("neverSave", p.origin);
+  pending.delete(tab.id);
+  await close();
+  return { ok: true };
+}
+
+// The helper in a newly loaded page asks whether to show a waiting offer.
+api.runtime.onMessage.addListener((msg, sender, respond) => {
+  const origin = fromPageHelper(sender, api.runtime.id);
+  if (!origin || msg?.type !== "pendingSave") return false;
+  const p = pending.get(sender.tab.id);
+  if (!p || p.origin !== origin || Date.now() - p.at >= SAVE_WAIT_MS) {
+    respond({ show: false });
+    return false;
+  }
+  p.ready.then(
+    (show) => respond({ show }),
+    () => respond({ show: false }),
+  );
+  return true;
+});
 
 // Keyboard command: fill when exactly one login matches this site.
 api.commands.onCommand.addListener(async (command) => {

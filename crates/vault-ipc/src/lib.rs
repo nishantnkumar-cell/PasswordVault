@@ -290,6 +290,23 @@ pub enum Request {
     /// asks the user to confirm in a window of its own, so a client cannot
     /// read cards without the user knowing.
     CardForFill { id: ItemId, origin: String },
+    /// Logins whose title, username or address contains `query` (any case),
+    /// for the browser's search of the whole vault. Summaries only.
+    SearchForFill { query: String },
+    /// A login saved for another website, to fill into the `https` page
+    /// `origin`. The daemon asks the user in a window of its own first, and
+    /// releases only the username and password.
+    GetForFillElsewhere { id: ItemId, origin: String },
+    /// Save a login that the `https` page `origin` signed up with or changed
+    /// a password on. A new login is added (answer `ItemSaved`); one already
+    /// saved unchanged answers `Ok`; a new password for a saved username is
+    /// changed only after the user confirms in the daemon's window.
+    SaveLogin {
+        origin: String,
+        title: String,
+        username: String,
+        password: Secret,
+    },
     /// Current TOTP code for an item.
     Totp { id: ItemId },
     /// Generate a password.

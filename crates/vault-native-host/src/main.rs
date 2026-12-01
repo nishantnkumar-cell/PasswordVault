@@ -71,6 +71,24 @@ enum HostRequest {
     Forms {
         origin: String,
     },
+    /// Logins anywhere in the vault matching `query`: titles and usernames.
+    Search {
+        query: String,
+    },
+    /// A login saved for another website, filled here once the user agrees
+    /// in vaultd's window.
+    #[serde(rename = "fillElsewhere")]
+    FillElsewhere {
+        id: String,
+        origin: String,
+    },
+    /// A login a page signed up or changed a password with.
+    Save {
+        origin: String,
+        title: String,
+        username: String,
+        secret: Zeroizing<String>,
+    },
     #[serde(rename = "fillIdentity")]
     FillIdentity {
         id: String,
@@ -170,6 +188,22 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             Err(e) => return json!({ "ok": false, "error": e }),
         },
         HostRequest::Forms { origin } => Request::FormItems { origin },
+        HostRequest::Search { query } => Request::SearchForFill { query },
+        HostRequest::FillElsewhere { id: i, origin } => match id(&i) {
+            Ok(id) => Request::GetForFillElsewhere { id, origin },
+            Err(e) => return json!({ "ok": false, "error": e }),
+        },
+        HostRequest::Save {
+            origin,
+            title,
+            username,
+            secret,
+        } => Request::SaveLogin {
+            origin,
+            title,
+            username,
+            password: secret,
+        },
         HostRequest::FillIdentity { id: i, origin } => match id(&i) {
             Ok(id) => Request::IdentityForFill { id, origin },
             Err(e) => return json!({ "ok": false, "error": e }),
@@ -258,6 +292,7 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             json!({ "ok": true, "code": code.as_str(), "remaining": remaining })
         }
         Response::Generated(p) => json!({ "ok": true, "password": p.as_str() }),
+        Response::ItemSaved { .. } => json!({ "ok": true, "saved": true }),
         _ => json!({ "ok": false, "error": "unexpected response from vaultd" }),
     }
 }

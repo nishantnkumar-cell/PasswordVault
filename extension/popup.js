@@ -221,26 +221,63 @@ async function refresh() {
   await showSite();
 }
 
-// Passkeys need a security key, Touch ID or Windows Hello set up for the
-// vault (vaultd says whether one is), and access to websites, which the
-// browser asks the user for.
-async function passkeySetting(status) {
-  const sites = { origins: PASSKEY_SITES };
-  const on = await api.permissions.contains(sites);
+// The settings switches. Each needs access to websites, which the browser
+// asks for when one is turned on; passkeys also need a security key, Touch ID
+// or Windows Hello set up for the vault (vaultd says whether one is).
+async function showSettings(status) {
+  const r = await ask({ type: "settings" });
+  if (!r.ok) return;
   const ready = status?.passkeysReady === true;
-  const sw = $("passkeys");
-  sw.setAttribute("aria-checked", String(on));
-  // Without a security key, Touch ID or Windows Hello it can only be turned off.
-  sw.disabled = !ready && !on;
+  for (const feature of ["suggestions", "save", "passkeys"]) {
+    const on = r.features[feature] && r.access;
+    const sw = $(feature);
+    sw.setAttribute("aria-checked", String(on));
+    // Without a security key, Touch ID or Windows Hello it can only be turned off.
+    sw.disabled = feature === "passkeys" && !ready && !on;
+    sw.onclick = async () => {
+      // Asked straight from the click, or the browser refuses to ask.
+      if (!on && !r.access && !(await api.permissions.request({ origins: PASSKEY_SITES }))) {
+        return say("Not turned on: the browser's access to websites was not given.");
+      }
+      const done = await ask({ type: "setFeature", feature, on: !on });
+      if (!done.ok) return say(done.error);
+      say("Reload any open page to apply this there.");
+      showSettings(status);
+    };
+  }
   $("passkeys-text").textContent = ready
     ? "Create and use passkeys kept in your vault."
     : "Set up a security key (or Touch ID or Windows Hello) in the Secret Vault app first.";
-  sw.onclick = async () => {
-    // Asked straight from the click, or the browser refuses to ask.
-    const done = on ? await api.permissions.remove(sites) : await api.permissions.request(sites);
-    if (done) say("Reload any open page to apply this there.");
-    passkeySetting(status);
-  };
+}
+const passkeySetting = showSettings;
+
+// Search the whole vault: titles and usernames only. A login from another
+// site is filled only after vaultd's own window.
+let searchTimer;
+$("search").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(search, 250);
+};
+async function search() {
+  const q = $("search").value.trim();
+  $("results").hidden = !q;
+  $("here").hidden = Boolean(q);
+  if (!q) return;
+  const r = await ask({ type: "search", query: q });
+  const found = $("found");
+  found.replaceChildren();
+  if (!r.ok) return found.append(el("p", { className: "empty", textContent: r.error }));
+  if (!r.items.length) return found.append(el("p", { className: "empty", textContent: "Nothing found." }));
+  for (const item of r.items) {
+    const fill = el("button", { className: "fill quiet", textContent: "Fill" });
+    fill.onclick = async () => {
+      say("If this login is for another site, confirm in the Secret Vault window.");
+      const res = await ask({ type: "fillAny", id: item.id });
+      if (res.ok) return window.close();
+      say(res.error);
+    };
+    found.append(el("section", { className: "item" }, el("div", { className: "top" }, badge(item), who(item), fill)));
+  }
 }
 
 // Generator: the style, its size, and a fresh password on every change.

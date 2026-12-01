@@ -108,6 +108,21 @@ pub struct CardPrompt {
     pub program: Option<String>,
 }
 
+/// A login to fill on another website, or whose password a page changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginPrompt {
+    /// The paired client's name. Not verified.
+    pub client_name: String,
+    /// Change its password (true), or fill it on another website (false).
+    pub update: bool,
+    /// The login's title and username.
+    pub item: String,
+    /// The page, as the browser reported it.
+    pub origin: String,
+    /// The connecting process's executable, as the OS reports it.
+    pub program: Option<String>,
+}
+
 /// A key use the user is asked to approve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsePrompt {
@@ -136,6 +151,8 @@ pub enum Prompt {
     Pair(PairPrompt),
     /// Release a card for filling.
     FillCard(CardPrompt),
+    /// Fill a login on another website, or change its password.
+    Login(LoginPrompt),
     /// Let an application read and store its passwords through the Secret
     /// Service.
     App(AppPrompt),
@@ -298,6 +315,17 @@ impl Approver for Helper {
                     .arg(&p.client_name)
                     .arg("--fill-card")
                     .arg(&p.card)
+                    .arg("--origin")
+                    .arg(&p.origin);
+                &p.program
+            }
+            Prompt::Login(p) => {
+                cmd.arg("--client")
+                    .arg(&p.client_name)
+                    .arg("--login")
+                    .arg(if p.update { "update" } else { "fill" })
+                    .arg("--item")
+                    .arg(&p.item)
                     .arg("--origin")
                     .arg(&p.origin);
                 &p.program

@@ -47,7 +47,32 @@ export function framesWithOrigin(frames, origin) {
   return frames.filter((f) => f.frameId !== 0 && originOf(f.url) === origin).map((f) => f.frameId);
 }
 
-/** The website access passkeys need; the user grants it or not. */
+/** The settings the user turns on: all need access to websites. */
+export const FEATURES = ["suggestions", "save", "passkeys"];
+
+/**
+ * A message from one of this extension's pages shown in a frame of a tab
+ * (the suggestion list or the save panel), not from the page around it.
+ */
+export function fromExtensionPage(sender, runtimeId, pageUrl) {
+  return sender.id === runtimeId && typeof sender.url === "string" && sender.url.startsWith(pageUrl) && Boolean(sender.tab);
+}
+
+/**
+ * The page origin of a message from the page helper content script, taken
+ * from the browser's sender data: the top frame of an https (or localhost)
+ * page. Null for anything else.
+ */
+export function fromPageHelper(sender, runtimeId) {
+  return passkeyOrigin(sender, runtimeId);
+}
+
+/** Whether a saved login (as the host returned it) already holds these. */
+export function sameLogin(saved, username, secret) {
+  return saved.username === username && saved.password === secret;
+}
+
+/** The website access passkeys and the page helper need; the user grants it or not. */
 export const PASSKEY_SITES = ["https://*/*", "http://localhost/*"];
 
 export const PASSKEY_REQUESTS = ["passkeyCreate", "passkeyGet"];

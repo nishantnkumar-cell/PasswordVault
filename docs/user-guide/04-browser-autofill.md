@@ -114,7 +114,7 @@ Three tabs run along the bottom:
 | --- | --- |
 | **This site** | The logins, passkeys, cards and addresses for the page you are on. |
 | **Generator** | Make a new password for a sign-up or change-password form. |
-| **Settings** | Turn on features that need access to all websites, such as passkeys. |
+| **Settings** | Turn on suggestions in pages, offers to save logins and passkeys. |
 
 ## Fill a login
 
@@ -144,6 +144,21 @@ Firefox's add-on settings.
 The username goes into the visible text field just before the first
 visible password field, and the password into that field. Forms split over
 two pages (username first, then password) need one fill per page.
+
+### Search your whole vault
+
+When the login you want is saved under another site (for example a shop that
+signs you in on its partner's address):
+
+1. On **This site**, type part of the login's name, username or address in
+   **Search your whole vault**. The list shows names and usernames only.
+2. Click **Fill** on the one you want.
+3. If it is saved for another website, a Secret Vault window opens: it names
+   the login, the page you are on and the program asking. Click **Allow** only
+   if you use this login on that page too. Only the username and password are
+   filled; one-time codes and notes stay in the vault.
+
+Clear the search box to see this site's logins again.
 
 ### Login forms inside another site's frame
 
@@ -188,6 +203,50 @@ Things to know:
 - On Linux and Windows alike, the approval window needs `vaultd` to run in
   your desktop session. A `vaultd` started with `--no-prompt` cannot fill
   cards; addresses still work.
+
+## Suggestions under sign-in fields
+
+Turn this on and your logins appear under a site's sign-in fields, so you
+don't need to open the popup.
+
+1. Open the popup, click **Settings** and turn on **Suggestions in pages**.
+   The first switch you turn on asks your browser for access to all
+   websites; allow it. Reload pages that were already open.
+2. On a sign-in page, click into the username or password field. If the
+   vault is open and has a login for this site, a small Secret Vault list
+   appears under the field with each login's name and username.
+3. Click one to fill it. Press Escape or click elsewhere to close the list.
+4. Don't want it on a site? Click **Not on this site** at the bottom of the
+   list. To get it back there, turn the setting off and on again.
+
+Nothing appears while the vault is locked, on plain `http` pages (except
+`localhost`) or for sites with no saved login. The list is the plugin's own
+page in a frame: the website can't read it.
+
+## Offers to save logins
+
+Turn this on and the plugin offers to save a login after you sign up or sign
+in, and to update a password you change.
+
+1. Open the popup, click **Settings** and turn on **Offer to save logins**.
+   Allow access to all websites if the browser asks. Reload open pages.
+2. Sign up or sign in on a site as usual. When the next page loads, a
+   *Save this login?* panel appears at the top right, with the name (from the
+   site), username and password (hidden; click **Show** to see it).
+3. Change the name or username if you like, then click **Save login**. The
+   login is saved for that site's address.
+   - **Not now** closes the panel.
+   - **Never for this site** stops offers on that site. Turn the setting off
+     and on again to undo it.
+4. If you already have a login with that username for the site and the
+   password is new, the panel says *Update the saved password?*. Click
+   **Update password**, then **Allow** in the Secret Vault window that opens.
+   The old password is kept in the login's history.
+
+Nothing is offered when the login is already saved exactly as typed, while
+the vault is locked, or on plain `http` pages (except `localhost`). Logins
+are never saved without you clicking **Save login**. The offer waits two
+minutes at most.
 
 ## Make a new password
 

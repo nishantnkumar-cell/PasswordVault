@@ -255,7 +255,7 @@ jobs:
           version=$(contrib/release/version.sh --build)
           mkdir -p target/packages
           zip=$PWD/target/packages/secret-vault-extension-$version.zip
-          (cd extension && zip -r "$zip" manifest.json background.js popup.html popup.css popup.js lib icons)
+          (cd extension && zip -r "$zip" manifest.json background.js popup.html popup.css popup.js suggest.html suggest.js save.html save.js panel.css lib icons)
           zip -j "$zip" LICENSE.md
           unzip -l "$zip" | grep -q " LICENSE.md$"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

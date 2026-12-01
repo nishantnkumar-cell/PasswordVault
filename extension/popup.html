@@ -43,10 +43,18 @@
     </header>
 
     <main id="tab-site" class="tab">
+      <input id="search" type="search" placeholder="Search your whole vault" aria-label="Search your whole vault" autocomplete="off">
+      <div id="results" hidden>
+        <h2>Found in your vault</h2>
+        <p class="muted small-print">A login saved for another site is filled here only after you allow it in the Secret Vault window.</p>
+        <div id="found" class="list"></div>
+      </div>
+      <div id="here">
       <h2>Logins for this site</h2>
       <div id="logins" class="list"></div>
       <div id="frames" hidden></div>
       <div id="forms"></div>
+      </div>
     </main>
 
     <main id="tab-generator" class="tab" hidden>
@@ -73,6 +81,14 @@
 
     <main id="tab-settings" class="tab" hidden>
       <div class="note good">Each of these is off to start with. While it is off, the plugin looks at a page only when you click it.</div>
+      <div class="setting">
+        <div><b>Suggestions in pages</b><span class="muted">Show your logins under sign-in fields.</span></div>
+        <button id="suggestions" role="switch" aria-checked="false" aria-label="Suggestions in pages"><span></span></button>
+      </div>
+      <div class="setting">
+        <div><b>Offer to save logins</b><span class="muted">Ask after you sign up or change a password.</span></div>
+        <button id="save" role="switch" aria-checked="false" aria-label="Offer to save logins"><span></span></button>
+      </div>
       <div class="setting">
         <div><b>Passkeys</b><span id="passkeys-text" class="muted">Create and use passkeys kept in your vault.</span></div>
         <button id="passkeys" role="switch" aria-checked="false" aria-label="Passkeys"><span></span></button>

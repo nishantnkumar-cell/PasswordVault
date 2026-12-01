@@ -13,10 +13,11 @@ use vault_ipc::{
 };
 
 use crate::approve::{
-    self, CardPrompt, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt,
+    self, CardPrompt, Field, LoginPrompt, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt,
+    Prompt,
 };
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, SaveLogin};
 
 pub type Shared = Arc<Mutex<Daemon>>;
 
@@ -77,6 +78,68 @@ fn card_by_prompt(
     });
     let answer = approver.approve(&prompt);
     lock().end_card_fill(id, item, answer)
+}
+
+/// Fill a login saved for another website once the user allows it.
+fn login_elsewhere_by_prompt(
+    daemon: &Shared,
+    token: Option<&ClientToken>,
+    id: ItemId,
+    origin: String,
+    pid: Option<u32>,
+) -> Response {
+    let lock = || daemon.lock().unwrap_or_else(|p| p.into_inner());
+    let begun = lock().begin_login_elsewhere(token, &id, &origin);
+    let (approver, client_name, item) = match begun {
+        Ok(x) => x,
+        Err(m) => return Response::Error(m),
+    };
+    let describe = if item.username.is_empty() {
+        format!("\u{201c}{}\u{201d}", item.title)
+    } else {
+        format!("\u{201c}{}\u{201d} ({})", item.title, item.username)
+    };
+    let prompt = Prompt::Login(LoginPrompt {
+        client_name: approve::clean_name(&client_name),
+        update: false,
+        item: approve::clean_name(&describe),
+        origin: origin.chars().filter(|c| !c.is_control()).collect(),
+        program: pid.and_then(approve::program_of),
+    });
+    let answer = approver.approve(&prompt);
+    lock().end_login_elsewhere(id, item, answer)
+}
+
+/// Save a login from a page; a changed password only once the user allows it.
+fn save_login_by_prompt(
+    daemon: &Shared,
+    token: Option<&ClientToken>,
+    (origin, title, username, secret): (String, String, String, vault_ipc::Secret),
+    pid: Option<u32>,
+) -> Response {
+    let lock = || daemon.lock().unwrap_or_else(|p| p.into_inner());
+    let begun = lock().begin_save_login(token, &origin, &title, &username, secret);
+    match begun {
+        Err(m) => Response::Error(m),
+        Ok(SaveLogin::Done(r)) => r,
+        Ok(SaveLogin::Ask {
+            approver,
+            client,
+            id,
+            item,
+            describe,
+        }) => {
+            let prompt = Prompt::Login(LoginPrompt {
+                client_name: approve::clean_name(&client),
+                update: true,
+                item: approve::clean_name(&describe),
+                origin: origin.chars().filter(|c| !c.is_control()).collect(),
+                program: pid.and_then(approve::program_of),
+            });
+            let answer = approver.approve(&prompt);
+            lock().end_save_login(id, item, answer)
+        }
+    }
 }
 
 /// Make or use a passkey once the user allows it, without holding the daemon
@@ -309,6 +372,20 @@ pub fn connection(mut s: impl Read + Write, daemon: &Shared, pid: Option<u32>) -
                 card_by_prompt(daemon, env.token.as_ref(), id, origin, pid)
             }
             Request::ImportAppPasswords => import_app_passwords(daemon, env.token.as_ref()),
+            Request::GetForFillElsewhere { id, origin } => {
+                login_elsewhere_by_prompt(daemon, env.token.as_ref(), id, origin, pid)
+            }
+            Request::SaveLogin {
+                origin,
+                title,
+                username,
+                password,
+            } => save_login_by_prompt(
+                daemon,
+                env.token.as_ref(),
+                (origin, title, username, password),
+                pid,
+            ),
             request @ (Request::PasskeyCreate { .. } | Request::PasskeyGet { .. }) => {
                 passkey_by_prompt(daemon, env.token.as_ref(), request, pid)
             }

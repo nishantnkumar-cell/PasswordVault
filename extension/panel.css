@@ -1,0 +1,45 @@
+:root {
+  --ground: #f6f7f9; --surface: #fff; --ink: #15171c; --text: #2e333d; --muted: #4f5665;
+  --line: #e8ebef; --line-strong: #c9ced6; --accent: #2c55d4; --accent-soft: #e8eefc; --good: #1f7a4d;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #15171c; --surface: #1f232b; --ink: #f2f4f7; --text: #d7dbe2; --muted: #a4abb8;
+    --line: #333a46; --line-strong: #454d5b; --accent: #7d9cf5; --accent-soft: #26304a; --good: #5cc28f;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--surface); color: var(--ink); font: 13px system-ui, sans-serif; }
+[hidden] { display: none !important; }
+button { font: 600 13px system-ui, sans-serif; color: var(--text); cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Suggestions */
+#list { display: flex; flex-direction: column; height: 100%; }
+#items { flex: 1; overflow: auto; }
+.pick { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); text-align: left; }
+.pick:hover, .pick:focus-visible { background: var(--accent-soft); }
+.badge { flex: none; width: 32px; height: 32px; border-radius: 9px; background: #e3e1f5; color: #3f3790; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+.who { flex: 1; min-width: 0; display: flex; flex-direction: column; font-weight: 400; }
+.who b, .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who span { color: var(--muted); }
+.go { color: var(--accent); font-weight: 700; }
+footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: var(--ground); border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+footer button { min-height: 28px; border: 0; background: transparent; color: var(--accent); font-size: 12px; }
+
+/* Save */
+#save { display: flex; flex-direction: column; gap: 12px; height: 100%; padding: 18px; background: var(--ground); }
+#save h1 { margin: 0; font-size: 17px; }
+#save p { margin: 0; color: var(--muted); }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { font-weight: 600; }
+.field input { min-height: 40px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); color: var(--ink); font: 14px system-ui, sans-serif; }
+.secret { display: flex; gap: 6px; }
+.secret input { flex: 1; min-width: 0; }
+.secret button { min-width: 60px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); }
+.primary { min-height: 42px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; margin-top: auto; }
+.row { display: flex; gap: 8px; }
+.row button { flex: 1; min-height: 40px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+#message { color: var(--muted); }
+#message:empty { display: none; }
