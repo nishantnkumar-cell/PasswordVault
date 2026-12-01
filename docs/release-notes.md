@@ -14,6 +14,16 @@ to work yet.
 
 ## Unreleased
 
+### `vault cloud` no longer says "synced" when the server was not reached
+
+- `vault cloud` printed `synced: 2 s ago` even while the sync helper could not
+  reach the server (for example on a device that was removed), because that
+  time is when the vault was merged with **this computer's copy**. The line
+  now says `merged here:`, like the desktop app's **Last merged here**, and
+  adds that only this computer's copy was used whenever the helper has a
+  problem. Folder sync (`vault sync`) still says `synced:`. Same on Linux,
+  Windows and macOS. See [chapter 15, troubleshooting](user-guide/15-cloud-sync.md#troubleshooting).
+
 ### Phone unlock library updated (RUSTSEC-2026-0626)
 
 - The library behind the encrypted tunnel to your phone when you unlock with a
