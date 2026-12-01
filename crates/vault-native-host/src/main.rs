@@ -50,6 +50,13 @@ enum HostRequest {
         password: Zeroizing<String>,
     },
     Lock,
+    /// Unlock with Touch ID, Windows Hello or (Linux) polkit while quick
+    /// unlock is open.
+    #[serde(rename = "quickUnlock")]
+    QuickUnlock,
+    /// Start the desktop app.
+    #[serde(rename = "openApp")]
+    OpenApp,
     Find {
         origin: String,
     },
@@ -88,7 +95,52 @@ enum HostRequest {
         length: Option<u16>,
         /// "random" (the default), "words" or "apple".
         style: Option<String>,
+        /// For "words": how many, 3 to 10.
+        words: Option<u8>,
     },
+}
+
+/// What quick unlock is called here, for the popup's button.
+const QUICK_UNLOCK_NAME: &str = if cfg!(target_os = "macos") {
+    "Touch ID"
+} else if cfg!(windows) {
+    "Windows Hello"
+} else {
+    "your login password or fingerprint"
+};
+
+/// Start the desktop app, which sits next to this program, on its own: it
+/// must outlive this host, which the browser ends after each message.
+fn open_app() -> Value {
+    let exe = std::env::current_exe().ok().and_then(|p| {
+        p.parent().map(|d| {
+            d.join(if cfg!(windows) {
+                "vault-gui.exe"
+            } else {
+                "vault-gui"
+            })
+        })
+    });
+    let Some(exe) = exe.filter(|p| p.is_file()) else {
+        return json!({ "ok": false, "error": "the Secret Vault app was not found next to the browser helper; open it yourself" });
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(windows)]
+    {
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0000_0008 | 0x0000_0200);
+    }
+    match cmd.spawn() {
+        Ok(_) => json!({ "ok": true }),
+        Err(e) => {
+            json!({ "ok": false, "error": format!("could not start the Secret Vault app: {e}") })
+        }
+    }
 }
 
 fn id(s: &str) -> Result<[u8; 16], String> {
@@ -104,6 +156,10 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             method: UnlockMethod::Password { password },
         },
         HostRequest::Lock => Request::Lock,
+        HostRequest::QuickUnlock => Request::Unlock {
+            method: UnlockMethod::Hello,
+        },
+        HostRequest::OpenApp => return open_app(),
         HostRequest::Find { origin } => Request::FindForOrigin { origin },
         HostRequest::Fill { id: i, origin } => match id(&i) {
             Ok(id) => Request::GetForFill { id, origin },
@@ -130,13 +186,30 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             Ok(r) => r,
             Err(e) => return json!({ "ok": false, "error": e }),
         },
-        HostRequest::Generate { length, style } => Request::GenerateStyled {
+        HostRequest::Generate {
+            length,
+            style,
+            words,
+        } => Request::GenerateStyled {
             style: match style.as_deref() {
                 None | Some("random") => PasswordStyle::Random(GenerateOptions {
-                    length: length.unwrap_or(24),
+                    length: length.unwrap_or(24).clamp(12, 64),
                     ..GenerateOptions::default()
                 }),
-                Some("words") => PasswordStyle::three_random_words(),
+                Some("words") => match PasswordStyle::three_random_words() {
+                    PasswordStyle::Words {
+                        separator,
+                        capitalize,
+                        number_and_symbol,
+                        ..
+                    } => PasswordStyle::Words {
+                        words: words.unwrap_or(3).clamp(3, 10),
+                        separator,
+                        capitalize,
+                        number_and_symbol,
+                    },
+                    other => other,
+                },
                 Some("apple") => PasswordStyle::Apple,
                 Some(_) => return json!({ "ok": false, "error": "unknown password style" }),
             },
@@ -153,6 +226,10 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             json!({
                 "ok": true, "paired": true, "initialized": s.initialized,
                 "unlocked": s.unlocked, "passkeysReady": s.passkeys_ready,
+                // Quick unlock can open the vault now (it is locked and
+                // within its time limit).
+                "quickUnlock": s.quick_unlock.until.is_some(),
+                "quickUnlockName": QUICK_UNLOCK_NAME,
             })
         }
         Response::Items(items) => json!({

@@ -16,7 +16,7 @@ import {
   passkeyOrigin,
   passkeyReply,
 } from "./lib/policy.js";
-import { fillInPage } from "./lib/fill.js";
+import { fillInPage, fillNewPassword } from "./lib/fill.js";
 
 const HOST = "dev.passwordvault.host";
 const api = globalThis.browser ?? globalThis.chrome;
@@ -112,6 +112,34 @@ async function handle(msg) {
       return host({ type: "unlock", password: msg.password });
     case "lock":
       return host({ type: "lock" });
+    case "quickUnlock":
+      return host({ type: "quickUnlock" });
+    case "openApp":
+      return host({ type: "openApp" });
+    case "site": {
+      // The page the popup is about, for its header, even when it cannot be filled.
+      const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+      return { ok: true, origin: originOf(tab?.url) };
+    }
+    case "copy": {
+      // A login's username or password for the clipboard: only for this site.
+      const { origin } = await activeTab();
+      const r = await host({ type: "fill", id: msg.id, origin });
+      if (!r.ok) return r;
+      return { ok: true, value: msg.field === "password" ? r.password : r.username };
+    }
+    case "fillNew": {
+      // A generated password into this page's new-password fields.
+      const { tab, origin } = await activeTab();
+      if (typeof msg.password !== "string" || !msg.password) return { ok: false, error: "nothing to fill" };
+      const results = await api.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: fillNewPassword,
+        args: [origin, msg.password],
+      });
+      const filled = results.reduce((n, r) => n + (r.result || 0), 0);
+      return filled ? { ok: true, filled } : { ok: false, error: "no password field to fill on this page" };
+    }
     case "list": {
       const { origin } = await activeTab();
       return { ...(await host({ type: "find", origin })), origin };
@@ -133,7 +161,8 @@ async function handle(msg) {
     case "generate":
       return host({
         type: "generate",
-        length: 24,
+        length: Number.isInteger(msg.length) ? msg.length : 24,
+        words: Number.isInteger(msg.words) ? msg.words : 3,
         style: ["random", "words", "apple"].includes(msg.style) ? msg.style : "random",
       });
     default:

@@ -42,3 +42,33 @@ export function fillInPage(expectedOrigin, username, password) {
   set(pw, password);
   return filled + 1;
 }
+
+/**
+ * Fill a generated password into the page's visible new-password fields: those
+ * marked autocomplete="new-password", or else every visible empty password
+ * field (a sign-up form's password and its confirmation). Returns how many.
+ */
+export function fillNewPassword(expectedOrigin, password) {
+  if (location.origin !== expectedOrigin) return 0;
+  const visible = (el) => {
+    if (el.disabled || el.readOnly) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      if (s.display === "none" || s.visibility === "hidden" || Number(s.opacity) < 0.1) return false;
+    }
+    return true;
+  };
+  const fields = [...document.querySelectorAll("input[type=password]")].filter(visible);
+  const marked = fields.filter((el) => (el.getAttribute("autocomplete") || "").includes("new-password"));
+  const targets = marked.length ? marked : fields.filter((el) => !el.value);
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  for (const el of targets) {
+    el.focus();
+    setter.call(el, password);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return targets.length;
+}

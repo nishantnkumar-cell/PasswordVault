@@ -86,20 +86,55 @@ again.
 
 1. Click the Secret Vault icon in the toolbar (pin it from the puzzle-piece
    menu if you do not see it).
-2. Click **Connect**.
+2. Click **Connect this browser**.
 3. `vaultd` opens a window asking whether to allow **"browser"** with
    **autofill** access, and names the program asking. Click **Allow**.
 
 No desktop available? Run `vault-native-host --pair --password` in a
 terminal and type your master password instead.
 
+## The popup at a glance
+
+Click the Secret Vault icon in the toolbar. What you see depends on the
+vault:
+
+- **Locked:** a red lock, *Secret Vault is locked*, and the site you are on.
+  Type your master password and click **Unlock**. When quick unlock is on and
+  still open, a button above it unlocks without typing: **Unlock with Touch
+  ID** on a Mac, **Unlock with Windows Hello** on Windows, and **Unlock with
+  your login password or fingerprint** on Linux (polkit). See
+  [Quick unlock](02-unlocking.md#quick-unlock-with-windows-hello-windows).
+- **Open:** a green lock at the top left, the site's name and *Unlocked*
+  (with *secure connection* on `https` pages). Click the green lock to lock
+  the vault. The button at the top right opens the Secret Vault app.
+
+Three tabs run along the bottom:
+
+| Tab | What it is for |
+| --- | --- |
+| **This site** | The logins, passkeys, cards and addresses for the page you are on. |
+| **Generator** | Make a new password for a sign-up or change-password form. |
+| **Settings** | Turn on features that need access to all websites, such as passkeys. |
+
 ## Fill a login
 
 1. Go to the site's login page.
-2. Click the Secret Vault icon. If the vault is locked, type your master
-   password and press **Unlock**.
-3. The popup shows the site's address at the top and the logins saved for
-   it. Click **Fill** next to the one you want.
+2. Click the Secret Vault icon, and unlock if it asks.
+3. On **This site**, each saved login is a card with the login's name and
+   username. Click **Fill** on the one you want.
+
+Each login card also has:
+
+- **Copy username** and **Copy password**, for forms the plugin can't fill.
+  The clipboard is cleared after 30 seconds while the popup stays open. If you
+  close the popup first, nothing clears it, so paste and copy something else.
+- For a login with a one-time code (TOTP): the current code, a ring showing
+  the seconds left, and **Copy code**. A new code appears when the old one
+  runs out.
+
+Passkeys saved for the site are listed too, as *Passkey* with the account.
+They are used through the site's own sign-in button (see
+[Passkeys](#passkeys)).
 
 **Shortcut:** press **Ctrl+Shift+L** on a login page. It fills straight
 away when exactly one login matches the site; otherwise open the popup and
@@ -124,8 +159,9 @@ of the tab you are on.
 
 ## Fill a card or an address
 
-On an `https` checkout or address form, the popup also lists **Cards** and
-**Addresses** (your identities). They appear only when the page has fields
+On an `https` checkout or address form, **This site** also lists your cards
+and addresses (identities) under *Fill a card or address*; cards say
+*asks first*. They appear only when the page has fields
 for them: a card number field for cards, a name or address field for
 addresses.
 
@@ -153,19 +189,25 @@ Things to know:
   your desktop session. A `vaultd` started with `--no-prompt` cannot fill
   cards; addresses still work.
 
-## One-time codes and generated passwords
+## Make a new password
 
-- **Code** next to a login copies its current one-time code to the
-  clipboard.
-- **Generate password** at the bottom copies a new password to the
-  clipboard, to paste into a sign-up or change-password form. The menu next
-  to it picks the style: **Random characters** (24 characters),
-  **Three random words** (the UK NCSC's advice, such as `CupFishBiscuit`) or
-  **Apple style** (such as `fokjyb-Xewpud-hamu4s`).
-  [Which to choose](03-items.md#password-generator). Then save the password
-  in the vault with `vault add` or the desktop app.
-
-The extension does not save new logins on its own.
+1. On a sign-up or change-password page, open the popup and click
+   **Generator** at the bottom.
+2. Pick a style. A new password appears straight away, with how strong it
+   is:
+   - **Random:** letters, digits and symbols. Drag the slider for 12 to 64
+     characters (24 to start with). Best when you never type it.
+   - **Words:** random words written together, such as `CupFishBiscuit`
+     (the UK NCSC's advice). Drag the slider for 3 to 10 words. Easy to
+     remember and type.
+   - **Apple style:** such as `fokjyb-Xewpud-hamu4s`. Easy to type on a
+     phone. [Which to choose](03-items.md#password-generator)
+3. Click **Fill the new password on this page**. It goes into the page's new
+   password fields (both the password and its confirmation on most sign-up
+   forms). Or click **Copy** and paste it yourself. **Another** makes a new
+   one.
+4. Once the site has accepted it, save the login in the vault with the
+   desktop app or `vault add`.
 
 ## Passkeys
 
@@ -177,8 +219,8 @@ This is new: keep another way into any account you try it with.
 
 A passkey is as safe as the vault that holds it, so Secret Vault keeps
 passkeys only once your vault is protected by more than the master password.
-Until then the extension shows *Passkeys are off* with a note, and has no
-**Turn on** button. What counts differs by system:
+Until then the **Passkeys** switch in the extension's **Settings** is greyed
+out, with a note saying what to set up. What counts differs by system:
 
 | System | What turns passkeys on |
 | --- | --- |
@@ -197,9 +239,13 @@ Then close and reopen the extension's popup.
 
 ### Turn passkeys on
 
-1. Open the extension. Next to *Passkeys are on/off*, click **Turn on**.
-2. Your browser asks to give the extension access to websites; allow it.
-3. Reload pages that were already open.
+1. Open the extension and click **Settings** at the bottom.
+2. Click the **Passkeys** switch. (It is greyed out, with a note, until a
+   security key, Touch ID or Windows Hello is set up.)
+3. Your browser asks to give the extension access to websites; allow it.
+4. Reload pages that were already open.
+
+To turn passkeys off, click the switch again.
 
 ### Create a passkey
 
@@ -247,15 +293,21 @@ yet.
 
 ## Lock
 
-Click **Lock** at the top of the popup. This locks the whole vault, for
-every program, not only the browser.
+Click the green lock at the top left of the popup. This locks the whole
+vault, for every program, not only the browser.
+
+## Open the Secret Vault app
+
+Click the button at the top right of the popup (a box with an arrow). The
+plugin starts the desktop app installed next to it. If it says the app was
+not found, open Secret Vault yourself: this happens when the browser helper
+and the app were installed in different places.
 
 ## Things to know
 
 - When you unlock from the popup, your master password passes through the
   browser. Unlocking with `vault unlock` or the desktop app keeps it out of
   the browser entirely.
-- Passkeys are not handled yet.
 - To stop the browser using the vault, remove the extension. See
   [Unpair a program](08-troubleshooting.md#unpair-a-program) to also
   invalidate its pairing.
