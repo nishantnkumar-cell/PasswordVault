@@ -232,6 +232,13 @@ pub fn print_sync_options() {
 }
 
 fn print_sync(s: &SyncInfo) {
+    print_sync_as(s, "synced:   ");
+}
+
+/// [`print_sync`] with another label for the time of the last merge. Cloud
+/// sync says "merged here": vaultd merges with this computer's copy of the
+/// server file, and whether the server was reached is the helper's line.
+fn print_sync_as(s: &SyncInfo, label: &str) {
     println!("sync:      {}", s.path);
     match s.last_sync {
         Some(t) => {
@@ -239,9 +246,9 @@ fn print_sync(s: &SyncInfo) {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
                 .saturating_sub(t);
-            println!("synced:    {ago} s ago");
+            println!("{label} {ago} s ago");
         }
-        None => println!("synced:    not yet (unlock to sync)"),
+        None => println!("{label} not yet (unlock to sync)"),
     }
     if let Some(e) = &s.error {
         println!("sync problem: {e}");
