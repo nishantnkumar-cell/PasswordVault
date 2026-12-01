@@ -626,3 +626,36 @@ fn phone_joins_cloud_sync_and_both_sides_merge() {
     assert!(phone.cloud_sync(j.access, None, false, None).is_err());
     assert!(m.get(None).is_ok());
 }
+
+/// A newer version may save kinds of item or key this one does not know, as
+/// passkeys will be (docs/passkeys.md). They stay out of sight and are kept
+/// byte for byte through saves and merges.
+#[test]
+fn an_item_of_an_unknown_kind_is_hidden_and_kept() {
+    let nv = new_vault();
+    let s = &nv.session;
+    let known = s.save_item(None, login("GitHub", "github.com")).unwrap();
+    let mut newer = ItemData::new(ItemKind::Note, "From a newer version").to_bytes();
+    newer[1] = 99; // The kind, after the schema tag.
+    assert!(ItemData::from_bytes(&newer).is_err());
+    let hidden = s.lock().new_item_id(&mut OsRandom).unwrap();
+    s.lock().put_item(&mut OsRandom, &hidden, &newer).unwrap();
+
+    let listed = |s: &VaultSession| s.items().into_iter().map(|i| i.id).collect::<Vec<_>>();
+    assert_eq!(listed(s), std::slice::from_ref(&known));
+
+    // Another device changes a known item; merging that copy keeps both.
+    let copy = LockedVault::new(s.to_bytes().unwrap()).unwrap();
+    let other = copy.unlock_password(PW.into(), 2).unwrap();
+    other
+        .save_item(Some(known.clone()), login("GitHub 2", "github.com"))
+        .unwrap();
+    s.merge(other.to_bytes().unwrap(), None).unwrap();
+
+    assert_eq!(listed(s), [known]);
+    assert_eq!(
+        s.lock().get_item(&hidden).unwrap().as_slice(),
+        newer.as_slice()
+    );
+    assert_eq!(s.lock().item_ids().count(), 2);
+}

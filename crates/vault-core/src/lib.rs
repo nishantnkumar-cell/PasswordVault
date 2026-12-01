@@ -18,6 +18,7 @@ pub mod identity;
 pub mod item;
 mod merge;
 pub mod origin;
+pub mod passkey;
 mod recovery;
 mod rng;
 mod secret;

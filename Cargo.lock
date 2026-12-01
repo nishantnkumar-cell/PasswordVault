@@ -7374,6 +7374,7 @@ dependencies = [
  "kem",
  "ml-dsa",
  "ml-kem",
+ "p256 0.14.0",
  "percent-encoding",
  "postcard",
  "proptest",
