@@ -18,10 +18,12 @@
     return !policy?.features().includes(feature) || policy.allowsFeature(feature);
   };
 
-  globalThis.addEventListener("message", async (event) => {
+  window.addEventListener("message", async (event) => {
     const m = event.data;
-    // Only this frame's own page, and only the top frame.
-    if (event.source !== globalThis || event.origin !== location.origin || globalThis !== globalThis.top) return;
+    // Only this frame's own page, and only the top frame. `window`, not
+    // `globalThis`: in a Firefox content script the global is a sandbox, so
+    // `event.source` (the page's window) never equals it.
+    if (event.source !== window || event.origin !== location.origin || window !== window.top) return;
     if (m?.channel !== CHANNEL || m.direction !== "ask" || !Object.hasOwn(FEATURES, m.type)) return;
     let reply = { fallback: true };
     if (allowed(FEATURES[m.type])) {
@@ -31,6 +33,6 @@
         // The extension was reloaded or removed: leave it to the browser.
       }
     }
-    globalThis.postMessage({ channel: CHANNEL, direction: "reply", id: m.id, reply }, location.origin);
+    window.postMessage({ channel: CHANNEL, direction: "reply", id: m.id, reply }, location.origin);
   });
 })();
