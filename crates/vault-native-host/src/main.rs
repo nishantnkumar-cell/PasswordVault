@@ -22,6 +22,8 @@ use vault_ipc::{
 };
 use zeroize::Zeroizing;
 
+mod passkey;
+
 const HOST_NAME: &str = "dev.passwordvault.host";
 /// Chrome's limit on a message from the host.
 const MAX_OUT: usize = 1 << 20;
@@ -72,6 +74,16 @@ enum HostRequest {
         id: String,
         origin: String,
     },
+    #[serde(rename = "passkeyCreate")]
+    PasskeyCreate {
+        origin: String,
+        options: passkey::Create,
+    },
+    #[serde(rename = "passkeyGet")]
+    PasskeyGet {
+        origin: String,
+        options: passkey::Get,
+    },
     Generate {
         length: Option<u16>,
         /// "random" (the default), "words" or "apple".
@@ -110,6 +122,14 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             Ok(id) => Request::CardForFill { id, origin },
             Err(e) => return json!({ "ok": false, "error": e }),
         },
+        HostRequest::PasskeyCreate { origin, options } => match passkey::create(origin, options) {
+            Ok(r) => r,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        },
+        HostRequest::PasskeyGet { origin, options } => match passkey::get(origin, options) {
+            Ok(r) => r,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        },
         HostRequest::Generate { length, style } => Request::GenerateStyled {
             style: match style.as_deref() {
                 None | Some("random") => PasswordStyle::Random(GenerateOptions {
@@ -122,7 +142,11 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             },
         },
     };
-    match call(request) {
+    let response = call(request);
+    if let Some(reply) = passkey::reply(&response) {
+        return reply;
+    }
+    match response {
         Response::Ok => json!({ "ok": true }),
         Response::Error(e) => json!({ "ok": false, "error": e }),
         Response::Status(s) => {

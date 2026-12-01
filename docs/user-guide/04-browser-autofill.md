@@ -167,6 +167,30 @@ Things to know:
 
 The extension does not save new logins on its own.
 
+## Passkeys
+
+A passkey replaces a website's password with a key kept in your vault. This is
+new: keep another way into any account you try it with.
+
+1. Open the extension and click **Turn on** next to *Passkeys are off*. Your
+   browser asks to give the extension access to websites; allow it. Reload
+   pages that were already open.
+2. Unlock the vault.
+3. On a website, choose to create a passkey (often under its security
+   settings). A Secret Vault window names the website and the account. Type
+   your master password to confirm it's you (some sites require it) and click
+   **Create**.
+4. To sign in later, use the site's passkey button, pick the account in the
+   Secret Vault window and click **Sign in**.
+
+**Use a security key or phone instead**, in that window, hands the request to
+your browser. So does a locked vault: unlock it first if you want to use a
+passkey from it. Saved passkeys are listed under **Passkeys** in the desktop
+app, where you can delete them. Delete the passkey on the website too.
+
+Passkeys sync with your vault. The phone apps keep them but can't use them
+yet.
+
 ## Lock
 
 Click **Lock** at the top of the popup. This locks the whole vault, for

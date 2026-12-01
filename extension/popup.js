@@ -1,3 +1,5 @@
+import { PASSKEY_SITES } from "./lib/policy.js";
+
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 const ask = (msg) => api.runtime.sendMessage(msg);
@@ -91,6 +93,21 @@ function offerFrames(item, origins) {
   box.hidden = false;
 }
 
+// Passkeys need access to websites, which the browser asks the user for.
+async function passkeys() {
+  const sites = { origins: PASSKEY_SITES };
+  const on = await api.permissions.contains(sites);
+  const [text, button] = $("passkeys").children;
+  text.textContent = on ? "Passkeys are on." : "Passkeys are off.";
+  button.textContent = on ? "Turn off" : "Turn on";
+  button.onclick = async () => {
+    // Asked straight from the click, or the browser refuses to ask.
+    const done = on ? await api.permissions.remove(sites) : await api.permissions.request(sites);
+    if (done) say("Reload any open page to apply this there.");
+    passkeys();
+  };
+}
+
 async function refresh() {
   say("");
   $("items").replaceChildren();
@@ -149,4 +166,5 @@ $("generate").onclick = async () => {
   say(generated[style]);
 };
 
+passkeys();
 refresh();

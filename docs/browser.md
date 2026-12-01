@@ -41,7 +41,9 @@ On an `https` page the popup also offers cards and addresses, but only when the 
 ## Limits
 
 - The master password typed into the popup passes through the extension and the host. Unlocking with `vault unlock` in a terminal avoids that.
-- Passkeys are not handled (post-v1).
+- Passkeys work once turned on in the popup, which grants access to websites
+  ([passkeys.md](passkeys.md)). Autofill-style passkey sign-in (conditional
+  mediation) is left to the browser.
 
 ## Tests
 

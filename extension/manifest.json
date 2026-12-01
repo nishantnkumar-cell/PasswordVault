@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "description": "Fills logins, cards and addresses from your local Secret Vault.",
   "permissions": ["nativeMessaging", "activeTab", "scripting", "webNavigation"],
-  "optional_host_permissions": ["https://*/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*"],
   "background": { "service_worker": "background.js", "scripts": ["background.js"], "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Secret Vault" },
   "commands": {

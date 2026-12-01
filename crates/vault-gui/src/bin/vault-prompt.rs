@@ -15,13 +15,24 @@ use vault_gui::prompt::{Prompt, Request};
 /// The window's width; its height follows the text.
 const WIDTH: f32 = 480.0;
 
-struct Window(Prompt, Rc<Cell<Option<bool>>>, f32, bool);
+struct Window(Prompt, Rc<Cell<Option<bool>>>, f32, bool, Rc<Cell<bool>>);
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         vault_gui::protect_window(frame, &mut self.3);
         if self.0.show(ui) {
+            // A passkey answer goes to vaultd on standard output, which only
+            // vaultd reads; exit status 3 means "somewhere else".
+            if self.0.answer == Some(true)
+                && let Some(out) = self.0.passkey_output()
+            {
+                use std::io::Write;
+                let mut stdout = std::io::stdout();
+                let _ = stdout.write_all(out.as_bytes());
+                let _ = stdout.flush();
+            }
             self.1.set(self.0.answer);
+            self.4.set(self.0.elsewhere);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Grow or shrink to the text, within the screen, and stay centered.
@@ -47,6 +58,8 @@ fn main() {
     });
     let answer = Rc::new(Cell::new(None));
     let a = answer.clone();
+    let elsewhere = Rc::new(Cell::new(false));
+    let other = elsewhere.clone();
     let title = request.title();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -62,11 +75,15 @@ fn main() {
     let r = eframe::run_native(
         "Secret Vault approval",
         options,
-        Box::new(move |_| Ok(Box::new(Window(Prompt::new(request), a, 0.0, false)))),
+        Box::new(move |_| Ok(Box::new(Window(Prompt::new(request), a, 0.0, false, other)))),
     );
     if let Err(e) = r {
         eprintln!("vault-prompt: {e}");
         std::process::exit(2);
     }
-    std::process::exit(if answer.get() == Some(true) { 0 } else { 1 })
+    std::process::exit(match (answer.get(), elsewhere.get()) {
+        (Some(true), _) => 0,
+        (_, true) => 3,
+        _ => 1,
+    })
 }

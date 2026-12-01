@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use vault_ipc::{
-    ClientScope, ClientToken, Envelope, ItemId, Request, Response, UnlockMethod, read_frame,
-    write_frame,
+    ClientScope, ClientToken, Envelope, ItemId, Request, Response, UnlockMethod, UserVerification,
+    read_frame, write_frame,
 };
 
-use crate::approve::{self, CardPrompt, PairPrompt, Prompt};
+use crate::approve::{
+    self, CardPrompt, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt,
+};
 
 use crate::daemon::Daemon;
 
@@ -75,6 +77,63 @@ fn card_by_prompt(
     });
     let answer = approver.approve(&prompt);
     lock().end_card_fill(id, item, answer)
+}
+
+/// Make or use a passkey once the user allows it, without holding the daemon
+/// lock while the window, or a presence check after it, is open.
+fn passkey_by_prompt(
+    daemon: &Shared,
+    token: Option<&ClientToken>,
+    request: Request,
+    pid: Option<u32>,
+) -> Response {
+    let lock = || daemon.lock().unwrap_or_else(|p| p.into_inner());
+    // Bound first: the window must open with the lock released.
+    let begun = lock().begin_passkey(token, &request);
+    let pending = match begun {
+        Ok(Ok(p)) => p,
+        Ok(Err(refusal)) => return Response::PasskeyRefused(refusal),
+        Err(m) => return Response::Error(m),
+    };
+    let wanted = pending.verification != UserVerification::Discouraged
+        && pending.ask() != PasskeyAsk::AlreadySaved;
+    // The operating system's check (Touch ID, Windows Hello, polkit) where it
+    // works; otherwise the window asks for the master password.
+    let presence = pending
+        .presence
+        .clone()
+        .filter(|p| wanted && p.check_available_for(pid).is_ok());
+    let field = match (wanted && presence.is_none(), pending.verification) {
+        (false, _) => Field::Hidden,
+        (true, UserVerification::Required) => Field::Required,
+        (true, _) => Field::Optional,
+    };
+    let prompt = PasskeyPrompt {
+        ask: pending.ask(),
+        website: pending.website.clone(),
+        // Never shortened: the end of a host name is the part that matters.
+        origin: pending.origin.chars().filter(|c| !c.is_control()).collect(),
+        accounts: pending
+            .accounts
+            .iter()
+            .map(|a| approve::clean_name(a))
+            .collect(),
+        field,
+        program: pid.and_then(approve::program_of),
+    };
+    let answer = match &pending.approver {
+        Some(a) => a.passkey(&prompt),
+        None => Err("no approval window".into()),
+    };
+    let mut present = false;
+    if matches!(answer, Ok(PasskeyAnswer::Allow { .. }))
+        && let Some(p) = presence
+    {
+        present = p
+            .verify_for("Confirm it's you to use a passkey", pid)
+            .is_ok();
+    }
+    lock().end_passkey(pending, answer, present)
 }
 
 /// Release `resp` only if the user allows this key use. Asks without
@@ -190,6 +249,9 @@ pub fn connection(mut s: impl Read + Write, daemon: &Shared, pid: Option<u32>) -
                 card_by_prompt(daemon, env.token.as_ref(), id, origin, pid)
             }
             Request::ImportAppPasswords => import_app_passwords(daemon, env.token.as_ref()),
+            request @ (Request::PasskeyCreate { .. } | Request::PasskeyGet { .. }) => {
+                passkey_by_prompt(daemon, env.token.as_ref(), request, pid)
+            }
             Request::Unlock {
                 method: UnlockMethod::Hello,
             } => quick_unlock_by_prompt(daemon, env.token.as_ref(), pid),

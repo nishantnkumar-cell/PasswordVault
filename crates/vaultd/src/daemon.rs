@@ -17,16 +17,16 @@ use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
     ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo,
-    StatusInfo, SyncInfo, UnlockMethod,
+    ItemSummary, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response,
+    Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
-use crate::approve::{Approver, PairPrompt};
+use crate::approve::{Approver, PairPrompt, PasskeyAnswer};
 use crate::hw::Hardware;
 use crate::store::Store;
 use crate::sync::Folder;
-use crate::{pgp, ssh};
+use crate::{passkeys, pgp, ssh};
 use vault_core::identity::Identity;
 
 /// Relying party ID for FIDO2 credentials created by this daemon.
@@ -1045,6 +1045,137 @@ impl Daemon {
         }
     }
 
+    /// Check a passkey request and decide what to ask the user. Finish with
+    /// [`Self::end_passkey`], whatever the answer, unless this returns a
+    /// refusal. The window is shown without holding the daemon lock.
+    pub fn begin_passkey(
+        &mut self,
+        token: Option<&ClientToken>,
+        request: &Request,
+    ) -> R<Result<passkeys::Pending, PasskeyRefusal>> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        let (name, _) = self
+            .store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        self.last_activity = Instant::now();
+        self.vault()?;
+        let mut saved = Vec::new();
+        for (id, _) in self.all_ids()? {
+            // Trashed and unreadable items are never offered.
+            if let Ok(item) = self.item(&id)
+                && let Some(KeyData::Passkey(key)) = &item.key
+            {
+                saved.push(passkeys::Saved {
+                    id,
+                    account: item.username.clone(),
+                    key: key.clone(),
+                });
+            }
+        }
+        let mut pending = match passkeys::prepare(request, saved)? {
+            Ok(p) => p,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        pending.approver = Some(self.claim_prompt(
+            "passkeys need vaultd's confirmation window, which this daemon cannot show",
+        )?);
+        pending.presence = self.hw.presence.clone();
+        pending.client = name;
+        Ok(Ok(pending))
+    }
+
+    /// Finish [`Self::begin_passkey`]: make or use the passkey if the user
+    /// allowed it. `present` says the operating system checked who they are.
+    pub fn end_passkey(
+        &mut self,
+        pending: passkeys::Pending,
+        answer: Result<PasskeyAnswer, String>,
+        present: bool,
+    ) -> Response {
+        // Only a refusal holds off the next window.
+        self.finish_prompt(&match &answer {
+            Ok(PasskeyAnswer::Deny) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(m) => Err(m.clone()),
+        });
+        let client = pending.client.clone();
+        let event = if pending.creates() {
+            "passkey-create"
+        } else {
+            "passkey-sign-in"
+        };
+        let result = self.answer_passkey(pending, answer, present);
+        let done = matches!(
+            result,
+            Ok(Response::PasskeyMade { .. } | Response::PasskeySigned { .. })
+        );
+        if done || result.is_err() {
+            self.store.log_activity(event, &client, done);
+        }
+        result.unwrap_or_else(Response::Error)
+    }
+
+    fn answer_passkey(
+        &mut self,
+        pending: passkeys::Pending,
+        answer: Result<PasskeyAnswer, String>,
+        present: bool,
+    ) -> R<Response> {
+        let refused = |r| Ok(Response::PasskeyRefused(r));
+        let answer = answer.map_err(|m| format!("could not show the confirmation window: {m}"))?;
+        let (account, typed) = match answer {
+            PasskeyAnswer::Allow { account, typed } => (account, typed),
+            PasskeyAnswer::Elsewhere => return refused(PasskeyRefusal::Elsewhere),
+            PasskeyAnswer::Deny => return refused(PasskeyRefusal::Declined),
+        };
+        if pending.already_saved() {
+            return refused(PasskeyRefusal::AlreadySaved);
+        }
+        if self.vault.is_none() {
+            return Err("the vault was locked while you were asked".into());
+        }
+        let mut verified = present;
+        if let Some(typed) = typed {
+            // A wrong one is refused and counts towards the back-off.
+            self.prove(&UnlockMethod::Password { password: typed })?;
+            verified = true;
+        }
+        if pending.verification == UserVerification::Required && !verified {
+            return Err("this website requires your master password or a presence check".into());
+        }
+        // Verification the website did not want checked is not claimed.
+        let verified = verified && pending.verification != UserVerification::Discouraged;
+        match pending.finish(account, verified)? {
+            passkeys::Outcome::Store { item, response } => {
+                let t = now();
+                let mut item = *item;
+                item.created = t;
+                item.modified = t;
+                let rng = &mut OsRandom;
+                let v = self.vault()?;
+                let id = v.new_item_id(rng).map_err(e)?;
+                v.put_item(rng, &id, &item.to_bytes()).map_err(e)?;
+                // Saved before the website hears of it, so it never
+                // registers a key that was lost.
+                self.save()?;
+                Ok(*response)
+            }
+            passkeys::Outcome::Sign {
+                id,
+                client_data_json,
+            } => {
+                // Read again: it may have been deleted while the window was
+                // open.
+                let item = self.item(&id)?;
+                let Some(KeyData::Passkey(key)) = &item.key else {
+                    return Err("that passkey is no longer in the vault".into());
+                };
+                passkeys::sign(key, client_data_json, verified)
+            }
+        }
+    }
+
     /// Handle one request. If it used a key that needs approval, the
     /// response must not be released until [`Self::take_pending_use`] has
     /// been asked and the user allowed it.
@@ -1107,6 +1238,8 @@ impl Daemon {
                     | Request::FormItems { .. }
                     | Request::IdentityForFill { .. }
                     | Request::CardForFill { .. }
+                    | Request::PasskeyCreate { .. }
+                    | Request::PasskeyGet { .. }
                     | Request::Generate { .. }
                     | Request::GenerateStyled { .. }
             )
@@ -2279,6 +2412,9 @@ impl Daemon {
             }
             Request::CardForFill { .. } => {
                 Err("filling a card goes through the server's confirmation prompt".into())
+            }
+            Request::PasskeyCreate { .. } | Request::PasskeyGet { .. } => {
+                Err("passkeys go through the server's confirmation window".into())
             }
             Request::GetForFill { id, origin } => Ok(Response::Item {
                 item: without_key(self.fillable(&id, &origin)?),

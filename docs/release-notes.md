@@ -14,6 +14,15 @@ to work yet.
 
 ## Unreleased
 
+### Passkeys in the browser (being tested)
+
+- The browser extension can **create and use passkeys** kept in your vault.
+  Turn them on at the bottom of its popup; your browser asks to give it access
+  to websites. vaultd asks in its own window before every use.
+- Passkeys are items of their own, listed under **Passkeys** in the desktop
+  app. Earlier versions, and the phone apps for now, leave them out of their
+  lists and keep them.
+
 ### Licence notices come with the downloads
 
 - **Each desktop download now includes `THIRD-PARTY-NOTICES.txt`**: the

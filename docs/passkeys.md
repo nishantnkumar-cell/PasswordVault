@@ -3,9 +3,9 @@
 Keeping websites' passkeys in the vault, so they sync with it and can be used
 from the browser extension and the phone apps.
 
-> **Not available yet.** This page is the design. So far only the signing and
-> website-checking code (`vault_core::passkey`) exists; nothing stores or
-> offers a passkey.
+> **New and being tested.** On computers the browser extension can make and
+> use passkeys (build order steps 1 to 3). The phone apps keep passkey items
+> but do not show or use them yet.
 
 This is not the [phone passkey that unlocks the
 vault](user-guide/02-unlocking.md): that one is a credential the vault uses.
@@ -72,9 +72,12 @@ browser grants access to all sites.
   page.
 - A page or frame whose Permissions-Policy forbids passkeys keeps them
   forbidden.
-- Anything the vault does not handle (cancel, another algorithm, "use my
-  security key instead", a locked or unreachable vault the user declines to
-  unlock) goes to the browser's own implementation.
+- Anything the vault does not handle (another algorithm, "use a security key
+  or phone instead", a locked or unreachable vault) goes to the browser's own
+  implementation. Cancel in the vault's window fails the website's request, as
+  cancelling the browser's would.
+- Firefox does not tell extensions a page's Permissions-Policy, so there a
+  top page that forbids passkeys for itself is not detected.
 - A site's "this device only" or security-key request goes to the browser
   untouched.
 
