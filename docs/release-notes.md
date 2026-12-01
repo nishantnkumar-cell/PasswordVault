@@ -14,6 +14,14 @@ to work yet.
 
 ## Unreleased
 
+### Linux: the approval window no longer crashes
+
+- On computers whose graphics driver calls `mincore`, the window that asks you
+  to approve a browser, a card, a key or a passkey was killed as it opened
+  ("the approval window failed (signal: 31 (SIGSYS))"). The user service now
+  allows that call. Reinstall the service file, or see
+  [troubleshooting](user-guide/08-troubleshooting.md#the-approval-window-fails-with-sigsys).
+
 ### Passkeys in the browser (being tested)
 
 - The browser extension can **create and use passkeys** kept in your vault.

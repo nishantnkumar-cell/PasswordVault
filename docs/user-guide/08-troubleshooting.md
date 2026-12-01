@@ -128,6 +128,23 @@ service, check it with `systemctl status vaultd@$USER` and start it with
 `sudo vault-setup-user enable $USER`; programs find its socket by
 themselves unless `VAULT_SOCKET` points somewhere else.
 
+### The approval window fails with SIGSYS
+
+"Could not show the approval prompt: the approval window failed (signal: 31
+(SIGSYS))": the service's security filter killed the window, because your
+graphics driver uses a system call it did not allow. `journalctl -k | grep
+type=1326` shows the number; 27 is `mincore`. Service files from this version
+allow it. For an older one, create
+`~/.config/systemd/user/vaultd.service.d/10-approval-window.conf` with:
+
+```ini
+[Service]
+SystemCallFilter=mincore
+```
+
+Then run `systemctl --user daemon-reload` and `systemctl --user restart
+vaultd`, and unlock again.
+
 **Quick unlock on Linux says "no password dialog could be shown"**
 Your desktop's polkit agent is not running, or you are signed in over SSH,
 where there is no desktop to ask in. Unlock with your master password. On

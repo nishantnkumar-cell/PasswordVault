@@ -28,7 +28,9 @@ RestrictRealtime=yes
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# mincore: some graphics drivers (Mesa) call it while the approval window
+# draws, and without it the kernel kills the window.
+SystemCallFilter=@system-service mincore
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectKernelTunables=yes
