@@ -1,4 +1,5 @@
-// The page script and bridge together, in a pretend page: what reaches the
+// The page script and bridge together, in a pretend page (the bridge in a
+// sandbox of its own, as in Firefox): what reaches the
 // background script, what the website gets back, and when the browser's own
 // passkeys are used instead.
 
@@ -38,7 +39,6 @@ function page({ answer, policy } = {}) {
     DOMException,
     ArrayBuffer,
     Uint8Array,
-    browser: { runtime: { sendMessage: async (m) => (sent.push(structuredClone(m)), answer(m)) } },
     addEventListener: (_, f) => listeners.push(f),
     postMessage: (data, to) => {
       assert.equal(to, origin);
@@ -48,7 +48,16 @@ function page({ answer, policy } = {}) {
   const context = vm.createContext(window);
   window.self = vm.runInContext("globalThis", context);
   window.self.top = window.self;
-  vm.runInContext(source("passkey-bridge.js"), context);
+  window.self.window = window.self;
+  // The bridge runs as Firefox runs content scripts: in a sandbox of its own,
+  // whose global is not the page's window.
+  const sandbox = vm.createContext({
+    window: window.self,
+    location: window.location,
+    document: window.document,
+    browser: { runtime: { sendMessage: async (m) => (sent.push(structuredClone(m)), answer(m)) } },
+  });
+  vm.runInContext(source("passkey-bridge.js"), sandbox);
   vm.runInContext(source("passkey-page.js"), context);
   return { window, sent, browserCalls, credentials: window.navigator.credentials };
 }
