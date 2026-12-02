@@ -36,6 +36,14 @@ pub enum Ask {
     Pair { autofill: bool },
     /// Fill the described card into a page on `origin`.
     FillCard { card: String, origin: String },
+    /// Fill a login saved for another website into a page on `origin`
+    /// (`update` false), or change a login's password to one a page on
+    /// `origin` sent (`update` true). `item` describes the login.
+    Login {
+        update: bool,
+        item: String,
+        origin: String,
+    },
     /// Use the key titled `key`, for `purpose`.
     Use { key: String, purpose: String },
     /// Let the program read and store app passwords through the Secret
@@ -144,6 +152,8 @@ impl Request {
         let mut use_key = false;
         let mut app = false;
         let mut command = None;
+        let mut login = None;
+        let mut item = None;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -151,6 +161,8 @@ impl Request {
                 "--client" => client = Some(val()?),
                 "--scope" => scope = Some(val()?),
                 "--fill-card" => card = Some(val()?),
+                "--login" => login = Some(val()?),
+                "--item" => item = Some(val()?),
                 "--origin" => origin = Some(val()?),
                 "--program" => program = Some(val()?),
                 "--use" => use_key = true,
@@ -193,6 +205,28 @@ impl Request {
         if key.is_some() || purpose.is_some() {
             return Err("--key and --purpose need --use".into());
         }
+        if let Some(login) = login {
+            if scope.is_some() || card.is_some() {
+                return Err("--login takes --client, --item, --origin and --program".into());
+            }
+            let update = match login.as_str() {
+                "fill" => false,
+                "update" => true,
+                _ => return Err("--login is fill or update".into()),
+            };
+            return Ok(Request {
+                client: client.ok_or("--client is required")?,
+                ask: Ask::Login {
+                    update,
+                    item: item.ok_or("--item is required")?,
+                    origin: origin.ok_or("--origin is required")?,
+                },
+                program,
+            });
+        }
+        if item.is_some() {
+            return Err("--item needs --login".into());
+        }
         let ask = match (scope.as_deref(), card, origin) {
             (Some("autofill"), None, None) => Ask::Pair { autofill: true },
             (Some("full"), None, None) => Ask::Pair { autofill: false },
@@ -214,6 +248,8 @@ impl Request {
         match self.ask {
             Ask::Pair { .. } => "Secret Vault: approve pairing",
             Ask::FillCard { .. } => "Secret Vault: fill a card?",
+            Ask::Login { update: false, .. } => "Secret Vault: fill a login?",
+            Ask::Login { update: true, .. } => "Secret Vault: update a password?",
             Ask::Use { .. } => "Secret Vault: approve key use",
             Ask::App { .. } => "Secret Vault: approve app passwords",
             Ask::Passkey { .. } => "Secret Vault: passkey",
@@ -316,6 +352,14 @@ impl Prompt {
                     format!("Allow \u{201c}{}\u{201d} to use your vault?", r.client)
                 }
                 Ask::FillCard { card, .. } => format!("Fill {card}?"),
+                Ask::Login {
+                    update: false,
+                    item,
+                    ..
+                } => format!("Fill {item} here?"),
+                Ask::Login {
+                    update: true, item, ..
+                } => format!("Update the password of {item}?"),
                 Ask::Use { key, .. } => format!("Use the key \u{201c}{key}\u{201d}?"),
                 Ask::App { .. } => "Let this program use its saved app passwords?".into(),
                 Ask::Passkey { kind, website, .. } => match kind {
@@ -344,6 +388,26 @@ impl Prompt {
                         })
                         .color(theme::TEXT),
                     );
+                }
+                Ask::Login { update, origin, .. } => {
+                    wrap(
+                        ui,
+                        RichText::new(if *update {
+                            format!(
+                                "\u{201c}{}\u{201d} asked to save a new password for this \
+                                 login, sent by a page on:",
+                                r.client
+                            )
+                        } else {
+                            format!(
+                                "\u{201c}{}\u{201d} asked to fill this login, which is saved \
+                                 for another website, into a page on:",
+                                r.client
+                            )
+                        })
+                        .color(theme::TEXT),
+                    );
+                    wrap(ui, RichText::new(origin).monospace().color(theme::INK));
                 }
                 Ask::FillCard { origin, .. } => {
                     wrap(
@@ -472,6 +536,12 @@ impl Prompt {
                     Ask::FillCard { .. } => {
                         "If you didn't just ask to fill a card on this site, choose Deny."
                     }
+                    Ask::Login { update: false, .. } => {
+                        "Fill it only if you use this login on that website too."
+                    }
+                    Ask::Login { update: true, .. } => {
+                        "If you didn't just change this password on that website, choose Deny."
+                    }
                     Ask::Use { .. } => "If you didn't just start this, choose Deny.",
                     Ask::App { .. } => {
                         "Allowing one program allows every copy of it: for python3 or \
@@ -554,6 +624,27 @@ mod tests {
         assert!(!allow_ready(Some(Duration::ZERO)));
         assert!(!allow_ready(Some(ALLOW_DELAY - Duration::from_millis(1))));
         assert!(allow_ready(Some(ALLOW_DELAY)));
+    }
+
+    #[test]
+    fn parses_login_windows() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let r = Request::from_args(&args(
+            "--client browser --login update --item Shop --origin https://shop.example",
+        ))
+        .unwrap();
+        assert_eq!(r.client, "browser");
+        assert_eq!(
+            r.ask,
+            Ask::Login {
+                update: true,
+                item: "Shop".into(),
+                origin: "https://shop.example".into(),
+            }
+        );
+        assert!(Request::from_args(&args("--client b --login other --item x --origin o")).is_err());
+        assert!(Request::from_args(&args("--client b --login fill --item x")).is_err());
+        assert!(Request::from_args(&args("--client b --scope full --item x")).is_err());
     }
 
     #[test]

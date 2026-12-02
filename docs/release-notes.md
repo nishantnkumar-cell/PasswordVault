@@ -40,6 +40,34 @@ to work yet.
   allows that call. Reinstall the service file, or see
   [troubleshooting](user-guide/08-troubleshooting.md#the-approval-window-fails-with-sigsys).
 
+### A new browser plugin popup
+
+- **Three tabs:** *This site* (logins, passkeys, cards and addresses for the
+  page), *Generator* and *Settings*.
+- **Each login is a card** with **Fill**, **Copy username**, **Copy
+  password** and, for a login with a one-time code, the live code with a
+  countdown and **Copy code**. Copied secrets are cleared after 30 seconds
+  while the popup stays open.
+- **Locked screen** with the master password, and an **Unlock with Touch ID**
+  (macOS), **Windows Hello** (Windows) or **login password or fingerprint**
+  (Linux) button while quick unlock is open.
+- **Generator:** pick Random (12 to 64 characters), Words (3 to 10) or Apple
+  style, see how strong it is, and **Fill the new password on this page**.
+- **Search your whole vault** from the popup (names and usernames only). A
+  login saved for another website is filled only after you allow it in the
+  Secret Vault window, and only its username and password.
+- **Suggestions under sign-in fields** (Settings, off to start with): your
+  logins for the site appear under the field you click; choose one to fill,
+  or **Not on this site**.
+- **Offers to save logins** (Settings, off to start with): after you sign up
+  or sign in, *Save this login?* appears on the next page. A changed password
+  for a saved username is updated only after you allow it in the Secret Vault
+  window.
+- **Settings** holds these switches and the Passkeys switch (it moved from the
+  bottom of the popup); the first one you turn on asks for access to all
+  websites, and turning the last one off gives it back. The green lock at the
+  top locks the vault; the button beside it opens the desktop app.
+
 ### Passkeys in the browser (being tested)
 
 - The browser extension can **create and use passkeys** kept in your vault.

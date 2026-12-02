@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Save this login?</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <form id="save">
+    <h1 id="heading">Save this login?</h1>
+    <p id="intro"></p>
+    <div class="field" id="name-box">
+      <label for="name">Name</label>
+      <input id="name" type="text" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="user">Username</label>
+      <input id="user" type="text" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="secret">Password</label>
+      <div class="secret">
+        <input id="secret" type="password" readonly>
+        <button id="show" type="button">Show</button>
+      </div>
+    </div>
+    <p id="message" role="status"></p>
+    <button id="go" class="primary" type="submit">Save login</button>
+    <div class="row">
+      <button id="later" type="button">Not now</button>
+      <button id="never" type="button">Never for this site</button>
+    </div>
+  </form>
+  <script src="save.js"></script>
+</body>
+</html>

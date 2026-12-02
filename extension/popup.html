@@ -1,32 +1,115 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><span id="origin"></span><button id="lock" hidden>Lock</button></header>
-  <div id="connect" hidden>
-    <p>Connect this browser to your vault. vaultd will open a window asking you to allow it.</p>
-    <button id="pair">Connect</button>
-  </div>
-  <form id="unlock" hidden>
-    <input id="password" type="password" placeholder="Vault password" autocomplete="off" autofocus>
-    <button type="submit">Unlock</button>
-  </form>
-  <ul id="items"></ul>
-  <div id="forms"></div>
-  <div id="frames" hidden></div>
-  <p id="message"></p>
-  <div id="passkeys"><span></span><button type="button"></button></div>
-  <footer>
-    <select id="style" aria-label="Password style">
-      <option value="random">Random characters</option>
-      <option value="words">Three random words</option>
-      <option value="apple">Apple style (abcdef-ghijkl-mnopqr)</option>
-    </select>
-    <button id="generate">Generate password</button>
-  </footer>
+  <!-- Shown while the vault cannot be reached, has no vault, or this browser is not connected. -->
+  <section id="setup" class="center" hidden>
+    <img src="icons/icon-128.png" alt="" width="72" height="72">
+    <h1>Secret Vault</h1>
+    <p id="setup-text"></p>
+    <button id="pair" class="primary" hidden>Connect this browser</button>
+  </section>
+
+  <section id="locked" class="center" hidden>
+    <div class="tile locked" role="img" aria-label="Vault locked">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a4.5 4.5 0 0 0-2.2 8.4L8.6 19h6.8l-1.2-5.6A4.5 4.5 0 0 0 12 5Z"/></svg>
+    </div>
+    <h1>Secret Vault is locked</h1>
+    <p id="locked-site"></p>
+    <button id="quick" class="primary" hidden></button>
+    <div id="or" class="or" hidden><span></span>or<span></span></div>
+    <form id="unlock">
+      <label for="password">Master password</label>
+      <input id="password" type="password" autocomplete="off">
+      <button type="submit" class="secondary">Unlock</button>
+    </form>
+  </section>
+
+  <section id="open" hidden>
+    <header>
+      <button id="lock" class="tile open" aria-label="Lock the vault" title="Lock the vault">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a4.5 4.5 0 0 0-2.2 8.4L8.6 19h6.8l-1.2-5.6A4.5 4.5 0 0 0 12 5Z"/></svg>
+      </button>
+      <div class="where">
+        <span id="site"></span>
+        <span id="site-state" class="ok">Unlocked</span>
+      </div>
+      <button id="app" class="icon" aria-label="Open the Secret Vault app" title="Open the Secret Vault app">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+      </button>
+    </header>
+
+    <main id="tab-site" class="tab">
+      <input id="search" type="search" placeholder="Search your whole vault" aria-label="Search your whole vault" autocomplete="off">
+      <div id="results" hidden>
+        <h2>Found in your vault</h2>
+        <p class="muted small-print">A login saved for another site is filled here only after you allow it in the Secret Vault window.</p>
+        <div id="found" class="list"></div>
+      </div>
+      <div id="here">
+      <h2>Logins for this site</h2>
+      <div id="logins" class="list"></div>
+      <div id="frames" hidden></div>
+      <div id="forms"></div>
+      </div>
+    </main>
+
+    <main id="tab-generator" class="tab" hidden>
+      <div class="card">
+        <output id="sample"></output>
+        <div class="strength"><span id="meter" aria-hidden="true"></span><b id="strength"></b></div>
+      </div>
+      <div class="segments" role="group" aria-label="Style">
+        <button type="button" data-style="random" aria-pressed="true">Random</button>
+        <button type="button" data-style="words" aria-pressed="false">Words</button>
+        <button type="button" data-style="apple" aria-pressed="false">Apple style</button>
+      </div>
+      <div id="size-box" class="field">
+        <label for="size" id="size-label"></label>
+        <input id="size" type="range">
+      </div>
+      <p id="hint" class="muted"></p>
+      <button id="fill-new" class="primary">Fill the new password on this page</button>
+      <div class="row">
+        <button id="copy-new" class="secondary">Copy</button>
+        <button id="another" class="secondary">Another</button>
+      </div>
+    </main>
+
+    <main id="tab-settings" class="tab" hidden>
+      <div class="note good">Each of these is off to start with. While it is off, the plugin looks at a page only when you click it.</div>
+      <div class="setting">
+        <div><b>Suggestions in pages</b><span class="muted">Show your logins under sign-in fields.</span></div>
+        <button id="suggestions" role="switch" aria-checked="false" aria-label="Suggestions in pages"><span></span></button>
+      </div>
+      <div class="setting">
+        <div><b>Offer to save logins</b><span class="muted">Ask after you sign up or change a password.</span></div>
+        <button id="save" role="switch" aria-checked="false" aria-label="Offer to save logins"><span></span></button>
+      </div>
+      <div class="setting">
+        <div><b>Passkeys</b><span id="passkeys-text" class="muted">Create and use passkeys kept in your vault.</span></div>
+        <button id="passkeys" role="switch" aria-checked="false" aria-label="Passkeys"><span></span></button>
+      </div>
+      <div class="note warn">Turning one on asks your browser for access to all websites.</div>
+    </main>
+
+    <nav aria-label="Popup sections">
+      <button data-tab="site" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>This site
+      </button>
+      <button data-tab="generator">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>Generator
+      </button>
+      <button data-tab="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>Settings
+      </button>
+    </nav>
+  </section>
+
+  <p id="message" role="status"></p>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

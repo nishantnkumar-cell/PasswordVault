@@ -199,6 +199,24 @@ fn kind(f: &Factor) -> &'static str {
     }
 }
 
+/// At most this many logins answer a search.
+const SEARCH_LIMIT: usize = 50;
+
+/// What [`Daemon::begin_save_login`] did.
+pub enum SaveLogin {
+    /// Saved, or nothing to save.
+    Done(Response),
+    /// A new password for a saved login: ask before changing it.
+    Ask {
+        approver: Arc<dyn Approver>,
+        client: String,
+        id: ItemId,
+        item: ItemData,
+        /// Title and username, for the window.
+        describe: String,
+    },
+}
+
 /// Why a passkey request is refused before any security key, Touch ID or
 /// Windows Hello is set up. The extension matches "set up".
 pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, Touch ID or \
@@ -1057,6 +1075,145 @@ impl Daemon {
         }
     }
 
+    /// Check a request to fill a login saved for another website, and claim
+    /// the window to ask in. Finish with [`Self::end_login_elsewhere`].
+    pub fn begin_login_elsewhere(
+        &mut self,
+        token: Option<&ClientToken>,
+        id: &ItemId,
+        origin: &str,
+    ) -> R<(Arc<dyn Approver>, String, ItemData)> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        let (name, _) = self
+            .store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        self.last_activity = Instant::now();
+        https_page(
+            origin,
+            "logins from other websites are filled only on https pages",
+        )?;
+        let item = self.item(id)?;
+        if item.kind != ItemKind::Login {
+            return Err("that item is not a login".into());
+        }
+        let a = self.claim_prompt(
+            "filling a login on another website needs vaultd's confirmation window, which \
+             this daemon cannot show",
+        )?;
+        // Only what a login form needs.
+        let mut out = ItemData::new(ItemKind::Login, item.title.clone());
+        out.username = item.username.clone();
+        out.password = item.password.clone();
+        Ok((a, name, out))
+    }
+
+    /// Finish [`Self::begin_login_elsewhere`]: release it if approved.
+    pub fn end_login_elsewhere(
+        &mut self,
+        id: ItemId,
+        item: ItemData,
+        answer: Result<bool, String>,
+    ) -> Response {
+        self.finish_prompt(&answer);
+        match answer {
+            Ok(true) if self.vault.is_some() => Response::Item { id, item },
+            Ok(true) => Response::Error("the vault was locked while you were asked".into()),
+            Ok(false) => Response::Error("filling the login was declined".into()),
+            Err(m) => Response::Error(format!("could not show the confirmation window: {m}")),
+        }
+    }
+
+    /// Save a login a page signed up with or changed a password on. A new
+    /// one is added at once; a changed password needs the user's yes, so
+    /// this then claims the window. Finish that with [`Self::end_save_login`].
+    pub fn begin_save_login(
+        &mut self,
+        token: Option<&ClientToken>,
+        origin: &str,
+        title: &str,
+        username: &str,
+        secret: Secret,
+    ) -> R<SaveLogin> {
+        let t = token.ok_or("this client is not paired; run `vault pair`")?;
+        let (name, _) = self
+            .store
+            .client(t)
+            .ok_or("unknown client token; pair again")?;
+        self.last_activity = Instant::now();
+        https_page(origin, "logins are saved only from https pages")?;
+        if secret.is_empty() {
+            return Err("there is no password to save".into());
+        }
+        let saved: Vec<(ItemId, ItemData)> = self.items_where(|it| {
+            it.kind == ItemKind::Login
+                && it.username == username
+                && it.urls.iter().any(|u| may_fill(u, origin))
+        })?;
+        if saved.iter().any(|(_, it)| it.password == *secret) {
+            return Ok(SaveLogin::Done(Response::Ok));
+        }
+        if let Some((id, old)) = saved.into_iter().next() {
+            let a = self.claim_prompt(
+                "changing a saved password needs vaultd's confirmation window, which this \
+                 daemon cannot show",
+            )?;
+            let describe = if old.username.is_empty() {
+                format!("\u{201c}{}\u{201d}", old.title)
+            } else {
+                format!("\u{201c}{}\u{201d} ({})", old.title, old.username)
+            };
+            let mut new = old;
+            new.password = secret.to_string();
+            return Ok(SaveLogin::Ask {
+                approver: a,
+                client: name,
+                id,
+                item: new,
+                describe,
+            });
+        }
+        let title = title.trim();
+        let host = origin.split_once("://").map_or(origin, |(_, h)| h);
+        let mut item = ItemData::new(
+            ItemKind::Login,
+            if title.is_empty() { host } else { title }
+                .chars()
+                .take(100)
+                .collect::<String>(),
+        );
+        item.username = username.to_owned();
+        item.password = secret.to_string();
+        item.urls = vec![vault_core::item::UrlEntry {
+            url: origin.to_owned(),
+            mode: vault_core::origin::MatchMode::Origin,
+            // Only `localhost` gets this far over plain http.
+            allow_http: origin.starts_with("http://"),
+        }];
+        let id = self.put_item(None, item)?;
+        Ok(SaveLogin::Done(Response::ItemSaved { id }))
+    }
+
+    /// Finish [`Self::begin_save_login`]'s question: change the password if
+    /// the user said yes.
+    pub fn end_save_login(
+        &mut self,
+        id: ItemId,
+        item: ItemData,
+        answer: Result<bool, String>,
+    ) -> Response {
+        self.finish_prompt(&answer);
+        match answer {
+            Ok(true) if self.vault.is_some() => match self.put_item(Some(id), item) {
+                Ok(id) => Response::ItemSaved { id },
+                Err(m) => Response::Error(m),
+            },
+            Ok(true) => Response::Error("the vault was locked while you were asked".into()),
+            Ok(false) => Response::Error("the password was not changed".into()),
+            Err(m) => Response::Error(format!("could not show the confirmation window: {m}")),
+        }
+    }
+
     /// The factors of the vault's slots, from the header while locked.
     fn slot_factors(&self) -> Vec<Factor> {
         match &self.vault {
@@ -1364,6 +1521,9 @@ impl Daemon {
                     | Request::FormItems { .. }
                     | Request::IdentityForFill { .. }
                     | Request::CardForFill { .. }
+                    | Request::SearchForFill { .. }
+                    | Request::GetForFillElsewhere { .. }
+                    | Request::SaveLogin { .. }
                     | Request::PasskeyCreate { .. }
                     | Request::PasskeyGet { .. }
                     | Request::Generate { .. }
@@ -2540,6 +2700,23 @@ impl Daemon {
             Request::CardForFill { .. } => {
                 Err("filling a card goes through the server's confirmation prompt".into())
             }
+            Request::SearchForFill { query } => {
+                let q = query.trim().to_lowercase();
+                if q.is_empty() {
+                    return Err("type something to search for".into());
+                }
+                let mut found = self.summaries(|it| {
+                    it.kind == ItemKind::Login
+                        && (it.title.to_lowercase().contains(&q)
+                            || it.username.to_lowercase().contains(&q)
+                            || it.urls.iter().any(|u| u.url.to_lowercase().contains(&q)))
+                })?;
+                found.truncate(SEARCH_LIMIT);
+                Ok(Response::Items(found))
+            }
+            Request::GetForFillElsewhere { .. } | Request::SaveLogin { .. } => {
+                Err("this goes through the server's confirmation window".into())
+            }
             Request::PasskeyCreate { .. } | Request::PasskeyGet { .. } => {
                 Err("passkeys go through the server's confirmation window".into())
             }
@@ -2837,6 +3014,18 @@ fn totp(item: &ItemData) -> R<Response> {
 
 /// Cards and identities are not bound to sites, so they are filled only into
 /// `https` pages (and the extension fills only the top frame).
+/// An `https` page, or a `localhost` one (for testing on this computer).
+fn https_page(origin: &str, refusal: &str) -> R<()> {
+    let local = origin
+        .strip_prefix("http://localhost")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+    if local || (origin.starts_with("https://") && origin.len() > "https://".len()) {
+        Ok(())
+    } else {
+        Err(refusal.into())
+    }
+}
+
 fn form_origin(origin: &str) -> R<()> {
     if origin.starts_with("https://") && origin.len() > "https://".len() {
         Ok(())

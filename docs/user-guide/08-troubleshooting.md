@@ -132,12 +132,14 @@ themselves unless `VAULT_SOCKET` points somewhere else.
 
 That prompt is your browser's own, not Secret Vault's. Open the extension:
 
-- *Passkeys are off* with a note: set up a security key, Touch ID or Windows
-  Hello first ([Passkeys](04-browser-autofill.md#passkeys)), then click
-  **Turn on**.
-- *Passkeys are off* with **Turn on**: click it and allow access to websites,
-  then reload the page.
-- *Passkeys are on*: reload the page. Pages opened before you turned them on
+Click **Settings** at the bottom.
+
+- The **Passkeys** switch is greyed out with a note: set up a security key,
+  Touch ID or Windows Hello first ([Passkeys](04-browser-autofill.md#passkeys)),
+  then turn the switch on.
+- The switch is off: turn it on and allow access to websites, then reload
+  the page.
+- The switch is on: reload the page. Pages opened before you turned them on
   don't use Secret Vault yet. In Firefox, a temporary add-on loaded from
   `about:debugging` goes away when Firefox closes; load it again.
 

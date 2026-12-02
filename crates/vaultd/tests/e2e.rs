@@ -2252,3 +2252,163 @@ fn a_family_shares_a_collection() {
     assert_eq!(collections(&mut a)[0].items, 0);
     assert_eq!(titles(&mut a), ["Alex only", "New wifi password"]);
 }
+
+/// Says yes or no to every approval window, and keeps what it was asked.
+#[derive(Default)]
+struct Answers {
+    yes: Mutex<Vec<bool>>,
+    asked: Mutex<Vec<Prompt>>,
+}
+
+impl Approver for Answers {
+    fn approve(&self, p: &Prompt) -> Result<bool, String> {
+        self.asked.lock().unwrap().push(p.clone());
+        self.yes
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| "no window was expected".into())
+    }
+}
+
+/// The browser searches the whole vault (titles and usernames only), fills a
+/// login from another site only after the window, and saves new logins; a
+/// changed password waits for the window too.
+#[test]
+fn the_browser_searches_fills_elsewhere_and_saves_logins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d) = start_daemon(dir.path(), server::current_user(), Duration::from_secs(600));
+    let window = Arc::new(Answers::default());
+    d.lock().unwrap().set_approver(window.clone());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    let mut browser = C::new(&sock);
+    let Response::Paired { token } = browser.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Autofill,
+        method: Some(pw()),
+    }) else {
+        panic!("expected Paired")
+    };
+    browser.token = Some(token);
+    let Response::ItemSaved { id: shop } = owner.ok(Request::PutItem {
+        id: None,
+        item: login("Shop", "https://shop.example"),
+    }) else {
+        panic!("expected ItemSaved")
+    };
+
+    // Search: summaries only, any case, by title, username or address.
+    for q in ["SHOP", "test-user", "shop.example"] {
+        let Response::Items(found) = browser.ok(Request::SearchForFill { query: q.into() }) else {
+            panic!("expected Items")
+        };
+        assert_eq!(found.len(), 1, "{q}");
+        assert_eq!(found[0].title, "Shop");
+    }
+    let Response::Items(none) = browser.ok(Request::SearchForFill {
+        query: "bank".into(),
+    }) else {
+        panic!("expected Items")
+    };
+    assert!(none.is_empty());
+    assert!(
+        browser
+            .err(Request::SearchForFill { query: " ".into() })
+            .contains("type")
+    );
+
+    // Another site: only through the window, and only the username and password.
+    window.yes.lock().unwrap().push(true);
+    let Response::Item { item, .. } = browser.ok(Request::GetForFillElsewhere {
+        id: shop,
+        origin: "https://shop-partner.example".into(),
+    }) else {
+        panic!("expected Item")
+    };
+    assert_eq!(item.username, "test-user");
+    assert_eq!(item.password.len(), 18);
+    assert!(item.totp.is_none() && item.urls.is_empty());
+    match window.asked.lock().unwrap().pop().unwrap() {
+        Prompt::Login(p) => {
+            assert!(!p.update);
+            assert_eq!(p.origin, "https://shop-partner.example");
+            assert!(p.item.contains("Shop") && p.item.contains("test-user"));
+        }
+        other => panic!("unexpected window {other:?}"),
+    }
+    assert!(
+        browser
+            .err(Request::GetForFillElsewhere {
+                id: shop,
+                origin: "http://shop-partner.example".into(),
+            })
+            .contains("https")
+    );
+
+    // Saving: a new login is added at once for the page's own address.
+    let new_secret = "n".repeat(20);
+    let save = |username: &str, secret: &str| Request::SaveLogin {
+        origin: "https://new.example".into(),
+        title: "New site".into(),
+        username: username.into(),
+        password: s(secret),
+    };
+    assert!(matches!(
+        browser.ok(save("alex@example.com", &new_secret)),
+        Response::ItemSaved { .. }
+    ));
+    // The same again: nothing to do, and no window.
+    assert!(matches!(
+        browser.ok(save("alex@example.com", &new_secret)),
+        Response::Ok
+    ));
+    let Response::Items(found) = browser.ok(Request::FindForOrigin {
+        origin: "https://new.example".into(),
+    }) else {
+        panic!("expected Items")
+    };
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "New site");
+    let new_id = found[0].id;
+
+    // A changed password waits for the window.
+    let changed = "c".repeat(20);
+    window.yes.lock().unwrap().push(true);
+    assert!(matches!(
+        browser.ok(save("alex@example.com", &changed)),
+        Response::ItemSaved { .. }
+    ));
+    match window.asked.lock().unwrap().pop().unwrap() {
+        Prompt::Login(p) => assert!(p.update && p.item.contains("New site")),
+        other => panic!("unexpected window {other:?}"),
+    }
+    let Response::Item { item, .. } = owner.ok(Request::GetItem { id: new_id }) else {
+        panic!("expected Item")
+    };
+    assert_eq!(item.password, changed);
+
+    // Plain http pages are refused.
+    assert!(
+        browser
+            .err(Request::SaveLogin {
+                origin: "http://new.example".into(),
+                title: String::new(),
+                username: "alex@example.com".into(),
+                password: s(&changed),
+            })
+            .contains("https")
+    );
+
+    // Said no: the password stays.
+    window.yes.lock().unwrap().push(false);
+    assert!(
+        browser
+            .err(save("alex@example.com", &"d".repeat(20)))
+            .contains("not changed")
+    );
+    let Response::Item { item, .. } = owner.ok(Request::GetItem { id: new_id }) else {
+        panic!("expected Item")
+    };
+    assert_eq!(item.password, changed);
+}
