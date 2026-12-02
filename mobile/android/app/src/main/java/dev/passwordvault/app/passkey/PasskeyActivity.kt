@@ -1,0 +1,217 @@
+package dev.passwordvault.app.passkey
+
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CreatePublicKeyCredentialRequest
+import androidx.credentials.CreatePublicKeyCredentialResponse
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.credentials.provider.CallingAppInfo
+import androidx.credentials.provider.PendingIntentHandler
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.passwordvault.app.VaultApp
+import dev.passwordvault.app.data.VaultState
+import dev.passwordvault.app.ui.theme.VaultTheme
+import dev.passwordvault.app.ui.unlock.UnlockScreen
+import kotlinx.coroutines.launch
+
+/**
+ * Asks the user, then makes a passkey or signs in with one, for Android's
+ * Credential Manager. Unlocking here (fingerprint or master password) is the
+ * check that the user is who they say, so the website is told so.
+ */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+class PasskeyActivity : FragmentActivity() {
+    private val vault get() = (application as VaultApp).vault
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        val wasOpen = vault.isUnlocked
+        setContent {
+            VaultTheme(dynamicColor = vault.settings.dynamicColor) {
+                val state by vault.state.collectAsStateWithLifecycle()
+                if (state is VaultState.Locked) {
+                    UnlockScreen(vault, state as VaultState.Locked)
+                } else {
+                    when (intent.action) {
+                        ACTION_UNLOCK -> LaunchedEffect(Unit) { answerUnlock() }
+                        ACTION_CREATE -> Create(verified = !wasOpen)
+                        ACTION_GET -> LaunchedEffect(Unit) { answerGet(verified = !wasOpen) }
+                        else -> LaunchedEffect(Unit) { cancel() }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- unlock, then list the passkeys -------------------------------------
+
+    private fun answerUnlock() {
+        val request = PendingIntentHandler.retrieveBeginGetCredentialRequest(intent) ?: return cancel()
+        val result = Intent()
+        PendingIntentHandler.setBeginGetCredentialResponse(result, PasskeyProviderService.entries(this, vault, request))
+        setResult(RESULT_OK, result)
+        finish()
+    }
+
+    // ---- sign in ---------------------------------------------------------------
+
+    private fun answerGet(verified: Boolean) {
+        val request = PendingIntentHandler.retrieveProviderGetCredentialRequest(intent) ?: return cancel()
+        val item = intent.getStringExtra(EXTRA_ITEM) ?: return cancel()
+        val option = request.credentialOptions.filterIsInstance<GetPublicKeyCredentialOption>().firstOrNull() ?: return cancel()
+        try {
+            val origin = originOf(request.callingAppInfo, option.requestData.getString(ORIGIN_KEY))
+            val get = WebAuthn.parseGet(option.requestJson, WebAuthn.hostOf(origin))
+            require(WebAuthn.mayUse(origin, get.rpId)) { "This page may not use passkeys for ${get.rpId}." }
+            val given = option.clientDataHash.takeIf { request.callingAppInfo.isOriginPopulated() }
+            val clientData = clientDataFor(given, "webauthn.get", get.challenge, origin)
+            val hash = given ?: WebAuthn.sha256(clientData)
+            val signed = vault.signPasskey(item, get.rpId, hash, verified)
+            val json = WebAuthn.assertionJson(signed.credentialId, clientData, signed.authenticatorData, signed.signature, signed.userHandle)
+            val result = Intent()
+            PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PublicKeyCredential(json)))
+            setResult(RESULT_OK, result)
+            finish()
+        } catch (e: Exception) {
+            val result = Intent()
+            PendingIntentHandler.setGetCredentialException(result, androidx.credentials.exceptions.GetCredentialUnknownException(e.message))
+            setResult(RESULT_OK, result)
+            finish()
+        }
+    }
+
+    // ---- make a passkey --------------------------------------------------------
+
+    @Composable
+    private fun Create(verified: Boolean) {
+        val request = remember { PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent) }
+        val call = request?.callingRequest as? CreatePublicKeyCredentialRequest
+        val scope = rememberCoroutineScope()
+        var error by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        val parsed = remember {
+            runCatching {
+                val origin = originOf(request!!.callingAppInfo, call!!.origin)
+                origin to WebAuthn.parseCreate(call.requestJson, WebAuthn.hostOf(origin))
+            }
+        }
+        if (call == null || parsed.isFailure) {
+            LaunchedEffect(Unit) { cancel() }
+            return
+        }
+        val (origin, create) = parsed.getOrThrow()
+        Surface(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.fillMaxSize().padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Save a passkey for ${create.rpId}?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text(
+                    (if (create.userName.isNotEmpty()) "For ${create.userName}. " else "") + "It is kept in your vault and syncs with it.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val given = call.clientDataHash.takeIf { request!!.callingAppInfo.isOriginPopulated() }
+                            runCatching { make(origin, create, given, verified) }
+                                .onFailure { error = it.message; busy = false }
+                        }
+                    },
+                ) { Text("Save passkey") }
+                TextButton(onClick = ::cancel) { Text("Cancel") }
+            }
+        }
+    }
+
+    private suspend fun make(origin: String, create: WebAuthn.Create, clientDataHash: ByteArray?, verified: Boolean) {
+        require(create.es256) { "This website asks for a kind of passkey Secret Vault can't make." }
+        require(WebAuthn.mayUse(origin, create.rpId)) { "This page may not make passkeys for ${create.rpId}." }
+        val clientData = clientDataFor(clientDataHash, "webauthn.create", create.challenge, origin)
+        // The hash the website checks: the browser's, or that of the JSON built here.
+        val made = vault.createPasskey(create.rpId, create.userHandle, create.userName, create.displayName, create.exclude, verified)
+        val json = WebAuthn.registrationJson(made.credentialId, clientData, made.attestationObject, made.authenticatorData, made.publicKey)
+        val result = Intent()
+        PendingIntentHandler.setCreateCredentialResponse(result, CreatePublicKeyCredentialResponse(json))
+        setResult(RESULT_OK, result)
+        finish()
+    }
+
+    // ---- helpers ---------------------------------------------------------------
+
+    /**
+     * The caller's origin: the web page's, as a browser reports it, or the
+     * app's own (`android:apk-key-hash:` and its signing certificate's SHA-256).
+     */
+    private fun originOf(app: CallingAppInfo, reported: String?): String {
+        // Only a browser Android allows to name a page's origin gets here with one.
+        if (app.isOriginPopulated() && !reported.isNullOrEmpty()) return reported.trimEnd('/')
+        val cert = app.signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
+            ?: throw IllegalStateException("The app asking has no signature.")
+        return "android:apk-key-hash:" + WebAuthn.b64(WebAuthn.sha256(cert))
+    }
+
+    /**
+     * A browser builds `clientDataJSON` itself and passes only its hash; the
+     * response's copy is then a stand-in the browser replaces. For an app,
+     * build it here.
+     */
+    private fun clientDataFor(hash: ByteArray?, type: String, challenge: ByteArray, origin: String): ByteArray =
+        if (hash != null) "{}".toByteArray() else WebAuthn.clientData(type, challenge, origin)
+
+    private fun cancel() {
+        setResult(RESULT_CANCELED)
+        finish()
+    }
+
+    companion object {
+        const val ACTION_CREATE = "dev.passwordvault.app.passkey.CREATE"
+        const val ACTION_GET = "dev.passwordvault.app.passkey.GET"
+        const val ACTION_UNLOCK = "dev.passwordvault.app.passkey.UNLOCK"
+        const val EXTRA_ITEM = "item"
+        /** Where a browser's `GetPublicKeyCredentialOption` carries the page's origin. */
+        private const val ORIGIN_KEY = "androidx.credentials.BUNDLE_KEY_REQUEST_ORIGIN"
+    }
+}

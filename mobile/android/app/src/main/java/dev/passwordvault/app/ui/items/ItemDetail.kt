@@ -137,7 +137,8 @@ fun ItemDetailPane(
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") }
             }
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { editing = true }) { Text("Edit") }
+            // A website makes its passkey: it is shown and deleted, never edited.
+            if (item.kind != Kind.PASSKEY) OutlinedButton(onClick = { editing = true }) { Text("Edit") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "More options") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -166,9 +167,10 @@ fun ItemDetailPane(
             Kind.CARD -> CardFields(item, copy)
             Kind.IDENTITY -> IdentityFields(item, copy)
             Kind.NOTE -> {}
+            Kind.PASSKEY -> PasskeyFields(item, copy)
         }
 
-        item.key?.let { k ->
+        item.key?.takeIf { item.kind != Kind.PASSKEY }?.let { k ->
             SectionLabel("Key")
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest, modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -257,6 +259,25 @@ fun ToggleShow(shown: Boolean, onClick: () -> Unit) {
         Icon(
             if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
             contentDescription = if (shown) "Hide" else "Show",
+        )
+    }
+}
+
+@Composable
+private fun PasskeyFields(item: ItemDetail, copy: (String, String, Boolean) -> Unit) {
+    val site = item.urls.firstOrNull()?.url?.removePrefix("https://")
+    val rows = listOfNotNull(item.username.takeIf { it.isNotEmpty() }?.let { "Account" to it }, site?.let { "Website" to it })
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        rows.forEachIndexed { i, (label, value) ->
+            FieldRow(label, segmentShape(i, rows.size), actions = {
+                CopyButton("Copy ${label.lowercase()}") { copy(label, value, false) }
+            }) { Text(value, style = MaterialTheme.typography.bodyLarge) }
+        }
+        Text(
+            "Sign in with it on that website or app: choose to sign in with a passkey, then Secret Vault. " +
+                "If you delete it here, remove it in the website's security settings too.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
         )
     }
 }

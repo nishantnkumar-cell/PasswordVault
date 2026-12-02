@@ -7513,8 +7513,10 @@ name = "vault-mobile"
 version = "0.2.0"
 dependencies = [
  "getrandom 0.4.3",
+ "p256 0.14.0",
  "pgp",
  "rand 0.8.8",
+ "sha2 0.11.1",
  "ssh-key",
  "thiserror 2.0.21",
  "uniffi",

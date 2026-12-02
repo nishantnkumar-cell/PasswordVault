@@ -23,6 +23,9 @@ import uniffi.vault_mobile.ItemEdit
 import uniffi.vault_mobile.ItemSummary
 import uniffi.vault_mobile.LockedVault
 import uniffi.vault_mobile.MobileException
+import uniffi.vault_mobile.PasskeyIdentity
+import uniffi.vault_mobile.PasskeyMade
+import uniffi.vault_mobile.PasskeySigned
 import uniffi.vault_mobile.SlotInfo
 import uniffi.vault_mobile.TotpCode
 import uniffi.vault_mobile.VaultSession
@@ -257,6 +260,35 @@ class VaultRepository(private val context: Context) {
             persist(s)
             id
         }
+    }
+
+    // ---- passkeys (the credential provider) ------------------------------------
+
+    fun passkeysFor(rpId: String, allow: List<ByteArray>): List<PasskeyIdentity> =
+        runCatching { session?.passkeysFor(rpId, allow) }.getOrNull().orEmpty()
+
+    /** Make and save a passkey before the website is answered. */
+    suspend fun createPasskey(
+        rpId: String,
+        userHandle: ByteArray,
+        userName: String,
+        displayName: String,
+        exclude: List<ByteArray>,
+        verified: Boolean,
+    ): PasskeyMade =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val s = session ?: throw IllegalStateException("locked")
+                mergeFolder(s, null)
+                val made = s.passkeyCreate(rpId, userHandle, userName, displayName, exclude, verified)
+                persist(s)
+                made
+            }
+        }
+
+    fun signPasskey(itemId: String, rpId: String, clientDataHash: ByteArray, verified: Boolean): PasskeySigned {
+        val s = session ?: throw IllegalStateException("locked")
+        return s.passkeySign(itemId, rpId, clientDataHash, verified)
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {

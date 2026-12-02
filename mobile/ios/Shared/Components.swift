@@ -138,6 +138,7 @@ extension Kind {
         case .note: return "Secure note"
         case .card: return "Card"
         case .identity: return "Identity"
+        case .passkey: return "Passkey"
         }
     }
 
@@ -147,6 +148,7 @@ extension Kind {
         case .note: return "note.text"
         case .card: return "creditcard"
         case .identity: return "person.text.rectangle"
+        case .passkey: return "person.badge.key"
         }
     }
 }

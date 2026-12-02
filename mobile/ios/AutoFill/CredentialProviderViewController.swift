@@ -33,6 +33,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: user, password: password))
         case let .code(code):
             extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+        case let .passkeyAssertion(credential):
+            extensionContext.completeAssertionRequest(using: credential)
+        case let .passkeyRegistration(credential):
+            extensionContext.completeRegistrationRequest(using: credential)
         case .cancel:
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue))
         }
@@ -42,6 +46,32 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         show(.passwords(pages: serviceIdentifiers.map(\.identifier)))
+    }
+
+    /// A website asks to sign in with a passkey (and perhaps a password).
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
+                                        requestParameters: ASPasskeyCredentialRequestParameters) {
+        show(.passkeys(request: PasskeyRequest(
+            rpId: requestParameters.relyingPartyIdentifier,
+            clientDataHash: requestParameters.clientDataHash,
+            allow: requestParameters.allowedCredentials,
+            itemId: nil)))
+    }
+
+    /// A website asks to make a passkey.
+    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        guard let r = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = r.credentialIdentity as? ASPasskeyCredentialIdentity,
+              r.supportedAlgorithms.contains(ASCOSEAlgorithmIdentifier.ES256) else {
+            finish(.cancel)
+            return
+        }
+        show(.newPasskey(NewPasskey(
+            rpId: identity.relyingPartyIdentifier,
+            userName: identity.userName,
+            userHandle: identity.userHandle,
+            clientDataHash: r.clientDataHash,
+            exclude: r.excludedCredentials?.map(\.credentialID) ?? [])))
     }
 
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -59,6 +89,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             finish(.cancel)
             return
         }
+        if let r = credentialRequest as? ASPasskeyCredentialRequest,
+           let identity = r.credentialIdentity as? ASPasskeyCredentialIdentity {
+            // A passkey picked from the QuickType bar or the system sheet.
+            show(.passkeys(request: PasskeyRequest(
+                rpId: identity.relyingPartyIdentifier, clientDataHash: r.clientDataHash,
+                allow: [identity.credentialID], itemId: id)))
+            return
+        }
         show(credentialRequest.type == .oneTimeCode ? .recordCode(id) : .record(id))
     }
 }
@@ -71,11 +109,34 @@ enum AutoFillMode {
     /// Fill this login, picked from the QuickType bar.
     case record(String)
     case recordCode(String)
+    /// Sign in to a website with one of its passkeys.
+    case passkeys(request: PasskeyRequest)
+    /// Make a passkey for a website.
+    case newPasskey(NewPasskey)
+}
+
+struct PasskeyRequest {
+    let rpId: String
+    let clientDataHash: Data
+    /// Credentials the website accepts; empty for any.
+    let allow: [Data]
+    /// Already picked (from iOS's suggestion).
+    let itemId: String?
+}
+
+struct NewPasskey {
+    let rpId: String
+    let userName: String
+    let userHandle: Data
+    let clientDataHash: Data
+    let exclude: [Data]
 }
 
 enum AutoFillResult {
     case password(user: String, password: String)
     case code(String)
+    case passkeyAssertion(ASPasskeyAssertionCredential)
+    case passkeyRegistration(ASPasskeyRegistrationCredential)
     case cancel
 }
 
@@ -103,12 +164,28 @@ struct AutoFillView: View {
 
     private var site: String? { pages.lazy.compactMap { hostOf(url: $0) }.first }
 
+    private var passkeySite: String? {
+        switch mode {
+        case let .passkeys(r): return r.rpId
+        case let .newPasskey(n): return n.rpId
+        default: return nil
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if vault.isUnlocked { picker } else { locked }
+                if !vault.isUnlocked {
+                    locked
+                } else if case let .passkeys(request) = mode {
+                    passkeyPicker(request)
+                } else if case let .newPasskey(new) = mode {
+                    passkeyMaker(new)
+                } else {
+                    picker
+                }
             }
-            .navigationTitle(site ?? "Secret Vault")
+            .navigationTitle(passkeySite ?? site ?? "Secret Vault")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -175,6 +252,8 @@ struct AutoFillView: View {
     /// QuickType suggestions name one item: fill it without showing the list.
     private func fillRecordIfAsked() {
         switch mode {
+        case let .passkeys(r) where r.itemId != nil:
+            signIn(r, with: r.itemId!)
         case let .record(id):
             if let item = vault.item(id) { finish(.password(user: item.username, password: item.password)) } else { finish(.cancel) }
         case let .recordCode(id):
@@ -229,6 +308,72 @@ struct AutoFillView: View {
             Button("Fill Anyway", role: .destructive) { if let m = mismatch { pick(m) } }
         } message: {
             Text("Phishing sites copy real ones. Only fill if you're sure this is the right place.")
+        }
+    }
+
+    // MARK: Passkeys
+
+    private func passkeyPicker(_ r: PasskeyRequest) -> some View {
+        let found = vault.passkeys(for: r.rpId, allow: r.allow)
+        return List {
+            Section {
+                if found.isEmpty {
+                    Text("No passkey for \(r.rpId) is saved in Secret Vault.").foregroundStyle(.secondary)
+                }
+                ForEach(found, id: \.itemId) { p in
+                    Button { signIn(r, with: p.itemId) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.badge.key").font(.title2).foregroundStyle(Palette.accent).frame(width: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.userName.isEmpty ? "Passkey" : p.userName).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                Text(p.rpId).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                if !found.isEmpty { Text("Sign in to \(r.rpId) with") }
+            } footer: {
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+        }
+    }
+
+    private func passkeyMaker(_ n: NewPasskey) -> some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "person.badge.key").font(.system(size: 56)).foregroundStyle(Palette.accent)
+            Text("Save a passkey for \(n.rpId)?").font(.title3.bold()).multilineTextAlignment(.center)
+            Text(n.userName.isEmpty ? "It is kept in your vault and syncs with it." : "For \(n.userName). It is kept in your vault and syncs with it.")
+                .multilineTextAlignment(.center).foregroundStyle(Palette.muted).padding(.horizontal, 32)
+            Button { create(n) } label: { Text("Save Passkey").font(.headline).padding(.horizontal, 8) }
+                .buttonStyle(.glassProminent).controlSize(.large)
+            if let error { Text(error).foregroundStyle(.red).multilineTextAlignment(.center).padding(.horizontal, 32) }
+            Spacer()
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func signIn(_ r: PasskeyRequest, with itemId: String) {
+        do {
+            let s = try vault.signPasskey(itemId: itemId, rpId: r.rpId, clientDataHash: r.clientDataHash)
+            finish(.passkeyAssertion(ASPasskeyAssertionCredential(
+                userHandle: s.userHandle, relyingParty: r.rpId, signature: s.signature,
+                clientDataHash: r.clientDataHash, authenticatorData: s.authenticatorData, credentialID: s.credentialId)))
+        } catch {
+            self.error = describe(error)
+        }
+    }
+
+    private func create(_ n: NewPasskey) {
+        do {
+            let made = try vault.createPasskey(rpId: n.rpId, userHandle: n.userHandle, userName: n.userName, exclude: n.exclude)
+            finish(.passkeyRegistration(ASPasskeyRegistrationCredential(
+                relyingParty: n.rpId, clientDataHash: n.clientDataHash,
+                credentialID: made.credentialId, attestationObject: made.attestationObject)))
+        } catch {
+            self.error = describe(error)
         }
     }
 

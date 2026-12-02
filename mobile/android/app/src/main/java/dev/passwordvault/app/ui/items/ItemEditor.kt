@@ -233,7 +233,7 @@ fun ItemEditor(
                     Field("Country", person.country, { person = person.copy(country = it) }, modifier = Modifier.weight(1f))
                 }
             }
-            Kind.NOTE -> {}
+            Kind.NOTE, Kind.PASSKEY -> {}
         }
 
         SectionLabel("More fields")

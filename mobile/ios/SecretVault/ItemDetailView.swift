@@ -41,6 +41,7 @@ struct ItemDetailView: View {
             case .card: cardSection(item)
             case .identity: identitySection(item)
             case .note: EmptyView()
+            case .passkey: passkeySection(item)
             }
 
             if let key = vault.keyPublic(id) {
@@ -67,7 +68,9 @@ struct ItemDetailView: View {
         .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { Button("Edit") { editing = true } }
+            if item.kind != .passkey {
+                ToolbarItem(placement: .primaryAction) { Button("Edit") { editing = true } }
+            }
             ToolbarItem(placement: .secondaryAction) {
                 Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
             }
@@ -133,6 +136,18 @@ struct ItemDetailView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// A passkey: the website made it; it is shown and deleted, never edited.
+    @ViewBuilder private func passkeySection(_ item: ItemDetail) -> some View {
+        Section {
+            if !item.username.isEmpty { FieldRow(label: "Account", value: item.username, secret: false, copy: copy) }
+            if let site = item.urls.first.flatMap({ hostOf(url: $0.url) }) {
+                FieldRow(label: "Website", value: site, secret: false, copy: copy)
+            }
+        } footer: {
+            Text("Sign in with it on that website: choose Passkey or Sign in with a passkey, then Secret Vault. If you delete it here, remove it in the website's security settings too.")
         }
     }
 

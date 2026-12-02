@@ -234,6 +234,28 @@ final class VaultModel {
         return id
     }
 
+    // MARK: Passkeys (the AutoFill extension, iOS's passkey sheets)
+
+    func passkeys(for rpId: String, allow: [Data]) -> [PasskeyIdentity] {
+        (try? session?.passkeysFor(rpId: rpId, allow: allow)) ?? []
+    }
+
+    /// Make and save a passkey before the website is answered.
+    func createPasskey(rpId: String, userHandle: Data, userName: String, exclude: [Data]) throws -> PasskeyMade {
+        guard let s = session else { throw MobileError.Invalid(message: "The vault is locked.") }
+        mergeFolder(s, password: nil)
+        let made = try s.passkeyCreate(rpId: rpId, userHandle: userHandle, userName: userName,
+                                       userDisplayName: userName, exclude: exclude, userVerified: true)
+        try persist(s)
+        refreshSuggestions()
+        return made
+    }
+
+    func signPasskey(itemId: String, rpId: String, clientDataHash: Data) throws -> PasskeySigned {
+        guard let s = session else { throw MobileError.Invalid(message: "The vault is locked.") }
+        return try s.passkeySign(itemIdHex: itemId, rpId: rpId, clientDataHash: clientDataHash, userVerified: true)
+    }
+
     func delete(id: String) throws {
         guard let s = session else { return }
         mergeFolder(s, password: nil)
@@ -483,11 +505,12 @@ final class VaultModel {
         if Prefs.keyboardSuggestions { publishIdentities() }
     }
 
-    /// Tell iOS which sites have logins so the QuickType bar can offer them.
-    /// Usernames and sites only; passwords stay in the vault.
+    /// Tell iOS which sites have logins and passkeys so the QuickType bar and
+    /// passkey sheets can offer them. Usernames, sites and passkey IDs only;
+    /// passwords and keys stay in the vault.
     private func publishIdentities() {
         guard let s = session else { return }
-        var ids: [ASPasswordCredentialIdentity] = []
+        var ids: [any ASCredentialIdentity] = []
         for summary in items where summary.kind == .login {
             guard let detail = try? s.item(id: summary.id) else { continue }
             for u in detail.urls {
@@ -495,6 +518,11 @@ final class VaultModel {
                 let service = ASCredentialServiceIdentifier(identifier: host, type: .domain)
                 ids.append(ASPasswordCredentialIdentity(serviceIdentifier: service, user: detail.username, recordIdentifier: summary.id))
             }
+        }
+        for p in s.passkeyIdentities() {
+            ids.append(ASPasskeyCredentialIdentity(
+                relyingPartyIdentifier: p.rpId, userName: p.userName,
+                credentialID: p.credentialId, userHandle: p.userHandle, recordIdentifier: p.itemId))
         }
         ASCredentialIdentityStore.shared.getState { state in
             guard state.isEnabled else { return }

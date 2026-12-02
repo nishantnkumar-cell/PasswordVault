@@ -37,3 +37,5 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 rand = "0.8.6"
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+sha2 = { version = "=0.11.1", default-features = false }

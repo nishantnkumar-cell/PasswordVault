@@ -14,6 +14,17 @@ to work yet.
 
 ## Unreleased
 
+### Passkeys on phones and tablets
+
+- **iPhone and iPad (iOS 17 or later) and Android (14 or later)** can save
+  and use passkeys kept in your vault, through the system's own passkey
+  sheets: choose **Secret Vault** when a website or app makes or asks for a
+  passkey. They sync with the vault, so passkeys made with the browser plugin
+  work on the phone and the other way round.
+- The apps now list passkeys (filter **Passkeys**) with their account and
+  website, and can delete them. Passkeys can't be edited.
+- How to: [Passkeys on the phone](user-guide/14-phone-apps.md#passkeys-on-the-phone).
+
 ### `vault cloud` no longer says "synced" when the server was not reached
 
 - `vault cloud` printed `synced: 2 s ago` even while the sync helper could not

@@ -660,28 +660,135 @@ fn an_item_of_an_unknown_kind_is_hidden_and_kept() {
     assert_eq!(s.lock().item_ids().count(), 2);
 }
 
-/// The phone apps cannot show or use passkeys yet, so they hide them, and a
-/// merge keeps them.
+/// Passkeys are listed as their own kind, can't be edited, and a merge keeps
+/// them.
 #[test]
-fn a_passkey_item_is_hidden_and_kept() {
+fn a_passkey_item_is_listed_not_edited_and_kept() {
     let nv = new_vault();
     let s = &nv.session;
     let known = s.save_item(None, login("GitHub", "github.com")).unwrap();
-    let made =
-        vault_core::passkey::create(&mut OsRandom, "example.com", b"handle", "Alex", true).unwrap();
-    let item = ItemData::for_passkey(made.passkey, "alex@example.com");
-    let id = s.lock().new_item_id(&mut OsRandom).unwrap();
-    s.lock()
-        .put_item(&mut OsRandom, &id, &item.to_bytes())
+    let made = s
+        .passkey_create(
+            "example.com".into(),
+            b"handle".to_vec(),
+            "alex@example.com".into(),
+            "Alex".into(),
+            vec![],
+            true,
+        )
         .unwrap();
+    let list = s.items();
+    assert_eq!(list.len(), 2);
+    let pk = list.iter().find(|i| i.id == made.item_id).unwrap();
+    assert_eq!(
+        (pk.kind, pk.subtitle.as_str()),
+        (Kind::Passkey, "alex@example.com")
+    );
+    assert!(
+        s.save_item(Some(made.item_id.clone()), login("x", "example.com"))
+            .is_err()
+    );
+    let mut typed = login("x", "example.com");
+    typed.kind = Kind::Passkey;
+    assert!(s.save_item(None, typed).is_err());
 
-    let ids: Vec<String> = s.items().into_iter().map(|i| i.id).collect();
-    assert_eq!(ids, std::slice::from_ref(&known));
-    assert!(s.item(hex(&id)).is_err());
-
+    // Another device changes a known item; merging that copy keeps both.
     let copy = LockedVault::new(s.to_bytes().unwrap()).unwrap();
     let other = copy.unlock_password(PW.into(), 2).unwrap();
-    other.delete_item(known).unwrap();
+    other
+        .save_item(Some(known.clone()), login("GitHub 2", "github.com"))
+        .unwrap();
     s.merge(other.to_bytes().unwrap(), None).unwrap();
-    assert!(s.lock().get_item(&id).unwrap().as_slice() == item.to_bytes().as_slice());
+    assert_eq!(s.items().len(), 2);
+    assert_eq!(s.passkey_identities().len(), 1);
+}
+
+/// What the system passkey providers call: make, list, sign, refuse.
+#[test]
+fn passkeys_for_the_system_provider() {
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::{DerSignature, VerifyingKey};
+    use p256::pkcs8::DecodePublicKey;
+    use sha2::{Digest, Sha256};
+
+    let nv = new_vault();
+    let s = &nv.session;
+    let made = s
+        .passkey_create(
+            "Example.com".into(),
+            b"user-1".to_vec(),
+            "alex@example.com".into(),
+            "Alex Example".into(),
+            vec![],
+            true,
+        )
+        .unwrap();
+    // Already saved for this account: refused.
+    assert!(
+        s.passkey_create(
+            "example.com".into(),
+            b"user-1".to_vec(),
+            "alex@example.com".into(),
+            String::new(),
+            vec![made.credential_id.clone()],
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        s.passkey_create(
+            "bad host!".into(),
+            b"u".to_vec(),
+            "a".into(),
+            String::new(),
+            vec![],
+            true
+        )
+        .is_err()
+    );
+
+    let found = s.passkeys_for("example.com".into(), vec![]).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rp_id, "example.com");
+    assert_eq!(found[0].user_handle, b"user-1");
+    assert!(
+        s.passkeys_for("example.com".into(), vec![vec![1, 2, 3]])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.passkeys_for("example.org".into(), vec![])
+            .unwrap()
+            .is_empty()
+    );
+
+    let hash = Sha256::digest(b"{\"type\":\"webauthn.get\"}").to_vec();
+    let signed = s
+        .passkey_sign(
+            made.item_id.clone(),
+            "example.com".into(),
+            hash.clone(),
+            true,
+        )
+        .unwrap();
+    assert_eq!(signed.credential_id, made.credential_id);
+    assert_eq!(signed.authenticator_data[32] & 0x04, 0x04, "user verified");
+    let key = VerifyingKey::from_public_key_der(&made.public_key).unwrap();
+    let mut message = signed.authenticator_data.clone();
+    message.extend_from_slice(&hash);
+    key.verify(
+        &message,
+        &DerSignature::from_bytes(&signed.signature).unwrap(),
+    )
+    .unwrap();
+
+    // Another website, or a short hash: refused.
+    assert!(
+        s.passkey_sign(made.item_id.clone(), "example.org".into(), hash, true)
+            .is_err()
+    );
+    assert!(
+        s.passkey_sign(made.item_id, "example.com".into(), vec![0; 5], true)
+            .is_err()
+    );
 }

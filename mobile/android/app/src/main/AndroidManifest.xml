@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Only for cloud sync, which is off until the user joins it. -->
@@ -33,6 +34,31 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.SecretVault.Sheet" />
+
+        <activity
+            android:name=".passkey.PasskeyActivity"
+            android:enabled="@bool/passkeys_supported"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.SecretVault.Sheet"
+            tools:targetApi="34" />
+
+        <!-- Passkeys for apps and browsers (Android 14 and later). -->
+        <service
+            android:name=".passkey.PasskeyProviderService"
+            android:enabled="@bool/passkeys_supported"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE"
+            tools:targetApi="34">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.credentials.provider"
+                android:resource="@xml/passkey_provider" />
+        </service>
 
         <service
             android:name=".autofill.VaultAutofillService"
