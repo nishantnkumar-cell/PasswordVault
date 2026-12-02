@@ -22,6 +22,7 @@ uniffi::setup_scaffolding!();
 
 mod cloud;
 mod manage;
+mod passkeys;
 pub use cloud::{CloudJoin, CloudSync, cloud_join, cloud_leave, cloud_server};
 pub use manage::{ImportResult, KeyPublic, SshKeyKind};
 
@@ -124,6 +125,8 @@ pub enum Kind {
     Card,
     /// Name, address and contact details.
     Identity,
+    /// A passkey a website made: shown and deleted here, never edited.
+    Passkey,
 }
 
 impl From<ItemKind> for Kind {
@@ -133,9 +136,7 @@ impl From<ItemKind> for Kind {
             ItemKind::Note => Kind::Note,
             ItemKind::Card => Kind::Card,
             ItemKind::Identity => Kind::Identity,
-            // Never reached: `read` hides passkeys until the apps support
-            // them.
-            ItemKind::Passkey => Kind::Login,
+            ItemKind::Passkey => Kind::Passkey,
         }
     }
 }
@@ -147,6 +148,7 @@ impl From<Kind> for ItemKind {
             Kind::Note => ItemKind::Note,
             Kind::Card => ItemKind::Card,
             Kind::Identity => ItemKind::Identity,
+            Kind::Passkey => ItemKind::Passkey,
         }
     }
 }
@@ -896,8 +898,7 @@ impl VaultSession {
     /// stays hidden here for the 30 days it is kept).
     fn read(v: &Vault, id: &ItemId) -> R<ItemData> {
         let item = Self::read_any(v, id)?;
-        // Passkeys are hidden until the phone apps can show and use them.
-        if item.trashed_at().is_some() || item.kind == ItemKind::Passkey {
+        if item.trashed_at().is_some() {
             return Err(MobileError::NotFound);
         }
         Ok(item)
@@ -957,6 +958,11 @@ impl VaultSession {
             }
             None => (v.new_item_id(&mut OsRandom)?, ItemData::default()),
         };
+        if !passkeys::editable(&item) || edit.kind == Kind::Passkey {
+            return Err(invalid(
+                "A website makes its passkey; it can't be typed in or edited.",
+            ));
+        }
         let before = item.clone();
         apply(&mut item, edit, now())?;
         // Keep the vault's own fields (trash mark, earlier passwords) and add

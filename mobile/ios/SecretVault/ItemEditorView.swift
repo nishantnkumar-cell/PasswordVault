@@ -77,7 +77,7 @@ struct ItemEditorView: View {
             case .login: loginSections
             case .card: cardSection
             case .identity: identitySection
-            case .note: EmptyView()
+            case .note, .passkey: EmptyView()
             }
             if kind == .login || kind == .note { totpSection }
             fieldsSection
@@ -116,6 +116,7 @@ struct ItemEditorView: View {
         case .note: return "Title"
         case .card: return "Title, e.g. Everyday Visa"
         case .identity: return "Title, e.g. Home"
+        case .passkey: return "Title"
         }
     }
 

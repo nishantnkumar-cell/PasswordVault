@@ -69,6 +69,7 @@ import uniffi.vault_mobile.Kind
 enum class Category(val label: String, val matches: (ItemSummary) -> Boolean) {
     All("All", { true }),
     Logins("Logins", { it.kind == Kind.LOGIN }),
+    Passkeys("Passkeys", { it.kind == Kind.PASSKEY }),
     Cards("Cards", { it.kind == Kind.CARD }),
     Notes("Notes", { it.kind == Kind.NOTE && !it.hasKey }),
     Identities("Identities", { it.kind == Kind.IDENTITY }),
@@ -285,6 +286,7 @@ fun kindLabel(k: Kind) = when (k) {
     Kind.NOTE -> "Secure note"
     Kind.CARD -> "Card"
     Kind.IDENTITY -> "Identity"
+    Kind.PASSKEY -> "Passkey"
 }
 
 @Composable

@@ -482,6 +482,58 @@ and **Suggest Logins Above the Keyboard** are on in the app's
 open the app once: it tells iOS about your logins each time it opens
 unlocked.
 
+## Passkeys on the phone
+
+A passkey lets you sign in to a website or app without a password: Secret
+Vault keeps it in your vault, and it syncs to your other devices with the
+vault. Passkeys made on a computer (with the browser plugin) work on the
+phone, and the other way round.
+
+**You need:** iOS or iPadOS 17 or later, or Android 14 or later, and
+AutoFill turned on for Secret Vault ([Turn it on](#turn-it-on)). On Android
+the same setting covers passkeys: in Android's *Passwords, passkeys and
+accounts*, Secret Vault must be chosen (or switched on as an additional
+provider). On iPhone, Secret Vault must be on in **General > AutoFill &
+Passwords**.
+
+### Save a new passkey
+
+1. On the website or app, choose to create a passkey (often under security
+   or sign-in settings).
+2. The system shows where to save it. Choose **Secret Vault** (iPhone: it
+   may say *Save in Secret Vault*; Android: *Secret Vault*).
+3. Unlock with Face ID, Touch ID or your fingerprint (Android also accepts
+   your master password).
+4. Check the website and account, then tap **Save Passkey**. It is saved in
+   the vault before the website is told, so it is never lost halfway.
+
+### Sign in with a passkey
+
+1. On the website or app, choose to sign in with a passkey (some sites offer
+   it straight away when you tap the username field).
+2. Pick the passkey from **Secret Vault** in the system's list. If the vault
+   is locked, Android shows **Unlock Secret Vault** first; iPhone asks for
+   Face ID or Touch ID.
+3. Tap the account. You are signed in.
+
+### See and delete passkeys
+
+Passkeys are listed with your other items, with a key-and-person icon; filter
+by **Passkeys** to see only them. A passkey shows its account and website.
+It can't be edited, because the website made it. **Delete** removes it
+(after 30 days in the trash on computers); remove it in the website's
+security settings too, or the website keeps offering it.
+
+Good to know:
+
+- Each passkey works only on the website it was made for. A look-alike site
+  gets nothing.
+- On iPhone, Secret Vault unlocks inside the passkey sheet only with Face ID
+  or Touch ID (as for passwords). If those are off, open the app and unlock
+  it once.
+- Apps (not websites) that use passkeys are recognised by their signing
+  certificate; the website decides which apps it accepts.
+
 ## Sync settings
 
 **Settings > Cloud Sync** (iPhone and iPad) shows your sync server, when
@@ -515,6 +567,7 @@ synced.
 | Unlock with security key, TPM, phone passkey | No | No | Yes |
 | AutoFill in browsers | Yes, Face ID or Touch ID to unlock inside AutoFill | Yes, full unlock inside AutoFill | Browser extension |
 | One-time codes in AutoFill | Yes | Not yet | No |
+| Passkeys | Yes, iOS and iPadOS 17 or later | Yes, Android 14 or later | Browser plugin (Chrome, Edge, Firefox); system-wide later |
 | Set up a code from the camera or a link | Yes ("Set Up Codes In") | No, scan in the app | No camera: paste the key or read a QR screenshot (**Add code**, `vault code add`) |
 | Save a new login when you sign up in another app | Not yet | Not yet | Browser extension |
 | Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Google Drive, OneDrive, Dropbox through the file picker (cloud sync not yet) | Cloud sync, or any synced folder |

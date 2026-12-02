@@ -102,6 +102,7 @@ targets:
             ASCredentialProviderExtensionCapabilities:
               ProvidesPasswords: true
               ProvidesOneTimeCodes: true
+              ProvidesPasskeys: true
             ASCredentialProviderExtensionShowsConfigurationUI: false
     entitlements:
       path: AutoFill/AutoFill.entitlements

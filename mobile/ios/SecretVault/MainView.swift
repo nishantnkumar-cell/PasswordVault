@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Item categories, as in the desktop sidebar.
 enum Category: String, CaseIterable, Identifiable {
-    case all = "All Items", logins = "Logins", notes = "Secure Notes", cards = "Cards",
+    case all = "All Items", logins = "Logins", passkeys = "Passkeys", notes = "Secure Notes", cards = "Cards",
          identities = "Identities", codes = "One-Time Codes", keys = "SSH and PGP Keys"
 
     var id: String { rawValue }
@@ -11,6 +11,7 @@ enum Category: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "tray.full"
         case .logins: return "key"
+        case .passkeys: return "person.badge.key"
         case .notes: return "note.text"
         case .cards: return "creditcard"
         case .identities: return "person.text.rectangle"
@@ -23,6 +24,7 @@ enum Category: String, CaseIterable, Identifiable {
         switch self {
         case .all: return true
         case .logins: return s.kind == .login
+        case .passkeys: return s.kind == .passkey
         case .notes: return s.kind == .note && !s.hasKey
         case .cards: return s.kind == .card
         case .identities: return s.kind == .identity

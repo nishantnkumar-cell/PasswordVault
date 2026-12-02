@@ -96,8 +96,21 @@ browser grants access to all sites.
 2. Item type, `vaultd` requests, approval window, lists in the desktop app and
    CLI.
 3. Browser extension.
-4. iPhone and iPad.
-5. Android.
+4. iPhone and iPad: the AutoFill extension is a passkey provider
+   (`ProvidesPasskeys`, iOS 17 `ASPasskeyCredentialRequest`); the app
+   publishes `ASPasskeyCredentialIdentity` entries with the password ones.
+5. Android: `PasskeyProviderService` (androidx.credentials provider, Android
+   14+) answers Credential Manager; `PasskeyActivity` unlocks, asks and
+   answers. A browser's origin and `clientDataHash` are used as given (only
+   privileged callers can set them); an app's origin is
+   `android:apk-key-hash:` and its signing certificate's SHA-256, and the
+   provider builds `clientDataJSON` itself.
+
+Both phones call `VaultSession::passkey_create`, `passkey_sign`,
+`passkeys_for` and `passkey_identities` (crates/vault-mobile/src/passkeys.rs).
+The operating system has checked the website and passes the relying party ID
+and the hash of `clientDataJSON`; the vault still checks the passkey's own
+relying party before signing, and saves a new passkey before answering.
 6. System-wide providers for Windows and macOS, later. Linux has no system
    passkey interface.
 
