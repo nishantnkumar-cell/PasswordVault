@@ -287,7 +287,10 @@ def main(args):
         lgpl_sources(packages, destination)
     else:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(notices(packages, phone, modules), encoding="utf-8", newline="\n")
+        # open() rather than write_text(newline=...), which needs Python 3.10:
+        # macOS ships 3.9.
+        with open(destination, "w", encoding="utf-8", newline="\n") as f:
+            f.write(notices(packages, phone, modules))
         print(f"{destination}: {len(packages)} libraries")
 
 
