@@ -171,7 +171,14 @@ fn status() {
         ),
     }
     match &st.sync {
-        Some(s) => crate::print_sync(s),
+        Some(s) => {
+            crate::print_sync_as(s, "merged here:");
+            if i.device.is_some() && flows::helper_line(&i).1 {
+                println!(
+                    "             (with this computer's copy only: the server is not reached until the helper problem above is fixed)"
+                );
+            }
+        }
         None => println!("sync:       off"),
     }
 }
@@ -275,7 +282,7 @@ fn join(rest: &[String]) {
     let (server, s) = ok(flows::join(&mut call(&mut c), &text, &name));
     println!("Joined cloud sync on {server}.");
     if let Some(sync) = &s.sync {
-        crate::print_sync(sync);
+        crate::print_sync_as(sync, "merged here:");
     }
     println!();
     println!("Next, on this device:");

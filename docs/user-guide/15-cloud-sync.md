@@ -399,7 +399,8 @@ the source code, then `vault cloud setup --server https://your-address` (or
 | `this join link was used already or has expired` | Make a new link; each link works once, for 10 minutes |
 | `the server said 401 ... this device may have been removed` | The device was removed: get a new link and join again |
 | **Sync helper: not started on this computer yet** or **not running** | Start it (step 3) |
-| "synced: not yet (unlock to sync)" | Unlock the vault; syncing happens only while it is unlocked |
+| "merged here: not yet (unlock to sync)" | Unlock the vault; syncing happens only while it is unlocked |
+| `vault cloud` shows "merged here: 2 s ago (with this computer's copy only ...)" | The vault was merged with the copy on this computer, but the helper cannot reach the server; its line above says why (for example a removed device: join again with a new link). The desktop app shows the same as **Last merged here** with the helper problem in red |
 | Changes do not arrive | Check that the helper is running on both computers and the Sync page shows no problem |
 
 How it works inside, and what the server can and cannot see:
