@@ -70,7 +70,8 @@ window.tryCreate = () => Promise.race([
   new Promise((r) => setTimeout(() => r("browser prompt"), 3000)),
 ]);
 </script>`;
-const server = createServer((req, res) => res.end(page)).listen(0, "127.0.0.1");
+const server = createServer((req, res) => res.end(page));
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://localhost:${server.address().port}/`;
 
 const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
