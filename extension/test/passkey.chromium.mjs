@@ -64,6 +64,11 @@ writeFileSync(
   JSON.stringify({ name: "dev.passwordvault.host", description: "test", path: hostScript, type: "stdio", allowed_origins: [`chrome-extension://${id}/`] }),
 );
 
+// Chromium also reads hosts from the profile it runs with.
+const profileHosts = join(work, "profile", "NativeMessagingHosts");
+mkdirSync(profileHosts, { recursive: true });
+writeFileSync(join(profileHosts, "dev.passwordvault.host.json"), readFileSync(hostManifest));
+
 const page = `<!doctype html><title>Shop</title><script>
 window.tryCreate = () => Promise.race([
   navigator.credentials.create({ publicKey: { rp: { name: "Shop" }, user: { id: new Uint8Array(8), name: "alex@example.com", displayName: "Alex Example" }, challenge: new Uint8Array(32), pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }).then(() => "made", (e) => e.name),
