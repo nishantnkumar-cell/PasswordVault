@@ -524,9 +524,10 @@ final class VaultModel {
                 relyingPartyIdentifier: p.rpId, userName: p.userName,
                 credentialID: p.credentialId, userHandle: p.userHandle, recordIdentifier: p.itemId))
         }
-        ASCredentialIdentityStore.shared.getState { state in
-            guard state.isEnabled else { return }
-            ASCredentialIdentityStore.shared.replaceCredentialIdentities(ids) { _, _ in }
+        // The async calls: `ids` is handed over, not shared with a callback.
+        Task {
+            guard await ASCredentialIdentityStore.shared.state().isEnabled else { return }
+            try? await ASCredentialIdentityStore.shared.replaceCredentialIdentities(ids)
         }
     }
 

@@ -24,6 +24,9 @@ to work yet.
 - The apps now list passkeys (filter **Passkeys**) with their account and
   website, and can delete them. Passkeys can't be edited.
 - How to: [Passkeys on the phone](user-guide/14-phone-apps.md#passkeys-on-the-phone).
+- Known limit: passkeys were tried on an iPhone; on Android they are built and
+  their tests pass, but they have not been tried on a phone yet. Tell us if
+  something goes wrong there.
 
 ### `vault cloud` no longer says "synced" when the server was not reached
 
