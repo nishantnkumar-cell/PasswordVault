@@ -54,6 +54,8 @@ as_root useradd -m sam-example 2>/dev/null || true
 as_root install -d -o sam-example -m700 ~sam-example/.local/share/vault/cloud
 echo placeholder | as_root tee ~sam-example/.local/share/vault/vault.svault >/dev/null
 echo placeholder | as_root tee ~sam-example/.local/share/vault/cloud/device.conf >/dev/null
+# (As in a real home, the folders on the way belong to the person.)
+as_root chown -R sam-example: ~sam-example/.local
 as_root vault-setup-user enable sam-example
 test "$(as_root stat -c %U /var/lib/vault/sam-example/cloud/device.conf)" = vault-sam-example ||
     fail "cloud folder did not move to /var/lib/vault/sam-example"

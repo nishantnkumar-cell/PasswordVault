@@ -200,7 +200,10 @@ tidy_user() {
     put_aside() { # FILE
         [ -e "$1" ] || [ -L "$1" ] || return 0
         # Made as the person, so every new folder on the way is theirs.
-        runuser -u "$login" -- mkdir -p -m700 "$aside"
+        if ! runuser -u "$login" -- mkdir -p -m700 "$aside" 2>/dev/null; then
+            echo "warning: could not make $aside as $login; left ${1#"$home"/} in place." >&2
+            return 0
+        fi
         mv -f "$1" "$aside/" && moved+=("${1#"$home"/}")
     }
     if has_systemd; then
