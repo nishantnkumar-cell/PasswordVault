@@ -1303,6 +1303,12 @@ impl App {
         for text in self.widget_copies.take() {
             self.copy(&text, "Text");
         }
+        if let Some(m) = ui
+            .ctx()
+            .data_mut(|m| m.remove_temp::<String>(no_dialog_id()))
+        {
+            self.error = Some(m);
+        }
         self.tick(ui.ctx());
         if self.screen == Screen::Unlocked {
             self.unlocked(ui);
@@ -2684,6 +2690,7 @@ impl App {
             return;
         };
         let id = *id;
+        let item_title = item.title.clone();
         let (key, key_confirm) = self
             .items
             .iter()
@@ -2705,28 +2712,14 @@ impl App {
 
         // Edit and Delete sit right of the title when there is room, and
         // under it in a narrow window, so a long title wraps in readable lines.
+        // Delete asks in a dialog of its own (see below), so the title row
+        // keeps its shape while it is open.
         let mut buttons = |ui: &mut Ui| {
-            if self.confirm_delete {
-                if ui.button("Cancel").clicked() {
-                    self.confirm_delete = false;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Yes, delete").color(egui::Color32::WHITE))
-                            .fill(theme::ERROR),
-                    )
-                    .clicked()
-                {
-                    delete = true;
-                }
-                ui.label("Move this item to the trash? It can be restored for 30 days.");
-            } else {
-                if theme::danger(ui, Icon::Trash, "Delete").clicked() {
-                    self.confirm_delete = true;
-                }
-                if theme::button(ui, Icon::Pencil, "Edit").clicked() {
-                    edit = true;
-                }
+            if theme::danger(ui, Icon::Trash, "Delete").clicked() {
+                self.confirm_delete = true;
+            }
+            if theme::button(ui, Icon::Pencil, "Edit").clicked() {
+                edit = true;
             }
         };
         let w = ui.available_width();
@@ -3124,6 +3117,24 @@ impl App {
         }
         if edit {
             self.edit = self.open.as_ref().map(|(id, i)| Edit::from_item(*id, i));
+        }
+        if self.confirm_delete {
+            let text =
+                format!("{item_title} goes to Trash. You can restore it from there for 30 days.");
+            match theme::confirm(
+                ui.ctx(),
+                "confirm-delete",
+                "Move to the trash?",
+                &text,
+                "Yes, delete",
+            ) {
+                theme::Confirm::Yes => {
+                    self.confirm_delete = false;
+                    delete = true;
+                }
+                theme::Confirm::No => self.confirm_delete = false,
+                theme::Confirm::Open => {}
+            }
         }
         if delete {
             self.act("Deleting…", Op::Delete(id), Request::DeleteItem { id });
@@ -3869,15 +3880,32 @@ impl App {
                 "Zoho Vault export (.csv)",
             );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let l = ui.label("File");
-                ui.add(TextEdit::singleline(&mut self.import_path).desired_width(360.0))
-                    .labelled_by(l.id);
+                let w = (ui.available_width() - 110.0).clamp(160.0, 420.0);
+                ui.add(
+                    TextEdit::singleline(&mut self.import_path)
+                        .hint_text(import_example(self.import_format))
+                        .desired_width(w),
+                )
+                .labelled_by(l.id);
+                if theme::button(ui, Icon::Folder, "Browse…").clicked() {
+                    let (name, ext) = import_filter(self.import_format);
+                    if let Some(p) = pick_file(
+                        ui.ctx(),
+                        "Choose the export file",
+                        &[(name, ext)],
+                        &self.import_path,
+                    ) {
+                        self.import_path = p;
+                    }
+                }
             });
             ui.add_space(4.0);
             let ok = self.busy.is_none() && !self.import_path.trim().is_empty();
             if theme::primary_icon(ui, ok, Icon::Import, "Import").clicked() {
-                match std::fs::read_to_string(self.import_path.trim()) {
+                let path = keys::expand(&self.import_path);
+                match std::fs::read_to_string(&path) {
                     Ok(data) => {
                         let format = self.import_format;
                         self.act(
@@ -3889,7 +3917,7 @@ impl App {
                             },
                         );
                     }
-                    Err(e) => self.error = Some(format!("{}: {e}", self.import_path.trim())),
+                    Err(e) => self.error = Some(format!("{path}: {e}")),
                 }
             }
         });
@@ -4655,6 +4683,93 @@ fn slot_text(kind: &str) -> (&'static str, &'static str) {
             "The code on your printed recovery sheet; keep it somewhere safe and offline",
         ),
         _ => ("Other", "A method this app doesn't know yet"),
+    }
+}
+
+/// Where [`pick_file`] and [`save_file`] leave word that no dialog opened,
+/// for [`App::show`] to put on screen.
+fn no_dialog_id() -> egui::Id {
+    egui::Id::unique("vault-gui-no-file-dialog")
+}
+
+/// Run a file dialog. `None` when the person cancels. When it comes back
+/// too fast for anyone to have seen it, no dialog opened (Linux without
+/// xdg-desktop-portal or zenity), so say so: the path box still works.
+fn run_dialog(ctx: &egui::Context, d: rfd::FileDialog, save: bool) -> Option<String> {
+    let started = Instant::now();
+    let picked = if save { d.save_file() } else { d.pick_file() };
+    if picked.is_none() && started.elapsed() < Duration::from_millis(250) {
+        let msg = if cfg!(target_os = "linux") {
+            "No file dialog opened: this desktop has neither xdg-desktop-portal nor zenity. \
+             Type the file's path in the box instead, or install one of them \
+             (see Troubleshooting in the user guide)."
+        } else {
+            "No file dialog opened. Type the file's path in the box instead."
+        };
+        ctx.data_mut(|m| m.insert_temp(no_dialog_id(), msg.to_owned()));
+        ctx.request_repaint();
+    }
+    picked.map(|p| p.display().to_string())
+}
+
+/// Ask the system's own file dialog for a file to open, starting in the
+/// folder of `current` when it names one.
+fn pick_file(
+    ctx: &egui::Context,
+    title: &str,
+    filters: &[(&str, &[&str])],
+    current: &str,
+) -> Option<String> {
+    let mut d = rfd::FileDialog::new().set_title(title);
+    for (name, ext) in filters {
+        d = d.add_filter(*name, ext);
+    }
+    if let Some(dir) = start_dir(current) {
+        d = d.set_directory(dir);
+    }
+    run_dialog(ctx, d, false)
+}
+
+/// Ask the system's own file dialog where to save a new file, suggesting
+/// `name` in the folder of `current` when it names one.
+fn save_file(ctx: &egui::Context, title: &str, name: &str, current: &str) -> Option<String> {
+    let mut d = rfd::FileDialog::new().set_title(title).set_file_name(name);
+    if let Some(dir) = start_dir(current) {
+        d = d.set_directory(dir);
+    }
+    run_dialog(ctx, d, true)
+}
+
+/// The folder a typed path is in, if it exists; else the home folder.
+fn start_dir(current: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(keys::expand(current));
+    let dir = if p.is_dir() {
+        Some(p)
+    } else {
+        p.parent().map(|d| d.to_path_buf())
+    };
+    dir.filter(|d| !d.as_os_str().is_empty() && d.is_dir())
+        .or_else(std::env::home_dir)
+}
+
+/// Which files the Browse button offers for an import format.
+fn import_filter(f: ImportFormat) -> (&'static str, &'static [&'static str]) {
+    match f {
+        ImportFormat::BitwardenJson => ("Bitwarden export (.json)", &["json"]),
+        ImportFormat::BrowserCsv | ImportFormat::ZohoCsv => ("Passwords export (.csv)", &["csv"]),
+    }
+}
+
+/// A sample path for the Import page's File box.
+fn import_example(f: ImportFormat) -> &'static str {
+    let json = matches!(f, ImportFormat::BitwardenJson);
+    match (json, cfg!(windows), cfg!(target_os = "macos")) {
+        (true, true, _) => r"C:\Users\you\Downloads\bitwarden_export.json",
+        (false, true, _) => r"C:\Users\you\Downloads\passwords.csv",
+        (true, _, true) => "/Users/you/Downloads/bitwarden_export.json",
+        (false, _, true) => "/Users/you/Downloads/passwords.csv",
+        (true, ..) => "/home/you/Downloads/bitwarden_export.json",
+        (false, ..) => "/home/you/Downloads/passwords.csv",
     }
 }
 

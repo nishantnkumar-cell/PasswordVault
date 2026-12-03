@@ -185,6 +185,21 @@ Authenticator's "Transfer accounts" code yet; add each code from its site.
 On Linux under Wayland, dragging an image onto the window does nothing;
 type the image's path into **Or a QR image** instead.
 
+### Browse opens no file window on Linux
+
+"No file dialog opened: this desktop has neither xdg-desktop-portal nor
+zenity": the **Browse…** buttons (Import, key files, QR pictures, Save as)
+use your desktop's file window through xdg-desktop-portal, and zenity when
+there is no portal. Some window managers and minimal installs have neither.
+Type the file's path into the box next to the button instead, or install
+one of them, for example on Debian or Ubuntu:
+
+```sh
+sudo apt install xdg-desktop-portal-gtk   # or: sudo apt install zenity
+```
+
+Then sign out and back in. Windows and macOS always have a file window.
+
 **Clicking a sidebar category seems to do nothing**
 
 Look at the top of the middle column: it names the category you chose,

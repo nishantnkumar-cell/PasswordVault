@@ -43,7 +43,7 @@ Version: $debver
 Architecture: amd64
 Maintainer: PasswordVault project <noreply@example.com>
 Depends: $depends, passwd, systemd
-Recommends: polkitd | policykit-1
+Recommends: polkitd | policykit-1, xdg-desktop-portal-gtk | xdg-desktop-portal-backend | zenity
 Suggests: libpam-fprintd, gnupg
 Section: utils
 Priority: optional

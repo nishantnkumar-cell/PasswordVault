@@ -186,7 +186,7 @@ impl Source {
     fn read(&self, what: &str) -> Result<Vec<u8>, String> {
         if self.file {
             if self.path.trim().is_empty() {
-                return Err(format!("Type the path of the {what}."));
+                return Err(format!("Type the path of the {what}, or press Browse…."));
             }
             read_file(&self.path)
         } else if self.text.is_empty() {
@@ -205,13 +205,21 @@ impl Source {
             ui.selectable_value(&mut self.file, true, "File");
         });
         if self.file {
-            let r = ui.add(
-                TextEdit::singleline(&mut self.path)
-                    .hint_text(file_example())
-                    .desired_width(f32::INFINITY),
-            );
-            ui.ctx()
-                .accesskit_node_builder(r.id, |n| n.set_label(format!("{label} file")));
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 110.0).max(140.0);
+                let r = ui.add(
+                    TextEdit::singleline(&mut self.path)
+                        .hint_text(file_example())
+                        .desired_width(w),
+                );
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |n| n.set_label(format!("{label} file")));
+                if theme::button(ui, Icon::Folder, "Browse…").clicked()
+                    && let Some(p) = super::pick_file(ui.ctx(), "Choose a file", &[], &self.path)
+                {
+                    self.path = p;
+                }
+            });
         } else {
             let r = ui.add(
                 TextEdit::multiline(&mut *self.text)
@@ -404,7 +412,13 @@ fn key_example(pgp: bool) -> &'static str {
 
 /// `~/x` as a real path, since the field isn't run through a shell.
 pub(super) fn expand(path: &str) -> String {
+    // "Copy as path" on Windows, and some file managers, add quotes.
     let path = path.trim();
+    let path = ['"', '\'']
+        .iter()
+        .find_map(|q| path.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(path)
+        .trim();
     match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         Some(rest) => std::env::home_dir()
             .map(|h| h.join(rest).display().to_string())
@@ -504,12 +518,22 @@ impl App {
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
                 let l = ui.label("Key file");
-                ui.add(
-                    TextEdit::singleline(&mut f.path)
-                        .hint_text(key_example(f.pgp))
-                        .desired_width(340.0),
-                )
-                .labelled_by(l.id);
+                ui.horizontal(|ui| {
+                    // Room for Browse in a narrow pane.
+                    let w = (ui.available_width() - 120.0).clamp(140.0, 340.0);
+                    ui.add(
+                        TextEdit::singleline(&mut f.path)
+                            .hint_text(key_example(f.pgp))
+                            .desired_width(w),
+                    )
+                    .labelled_by(l.id);
+                    if theme::button(ui, Icon::Folder, "Browse…").clicked()
+                        && let Some(p) =
+                            super::pick_file(ui.ctx(), "Choose the key file", &[], &f.path)
+                    {
+                        f.path = p;
+                    }
+                });
                 ui.end_row();
                 let l = ui.label("Or paste it");
                 ui.add(
@@ -647,9 +671,17 @@ impl App {
                 ui.add(
                     TextEdit::singleline(&mut x.path)
                         .hint_text(key_example(pgp))
-                        .desired_width(300.0),
+                        .desired_width(240.0),
                 )
                 .labelled_by(l.id);
+                if theme::button(ui, Icon::Folder, "Browse…").clicked() {
+                    let name = if pgp { "secret-key.asc" } else { "id_ed25519" };
+                    if let Some(p) =
+                        super::save_file(ui.ctx(), "Save the private key", name, &x.path)
+                    {
+                        x.path = p;
+                    }
+                }
                 if theme::button(ui, Icon::Export, "Save key file").clicked() {
                     save = Some((expand(&x.path), key.clone()));
                 }
@@ -1001,6 +1033,7 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+            let mut browse = false;
             detail_row(
                 ui,
                 |ui| {
@@ -1012,8 +1045,21 @@ impl App {
                     ui.ctx()
                         .accesskit_node_builder(r.id, |n| n.set_label("Save as"));
                 },
-                |ui| save = theme::button(ui, Icon::Export, "Save to file").clicked(),
+                |ui| {
+                    save = theme::button(ui, Icon::Export, "Save to file").clicked();
+                    browse = theme::button(ui, Icon::Folder, "Browse…").clicked();
+                },
             );
+            if browse {
+                let p = expand(save_path);
+                let name = Path::new(&p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if let Some(p) = super::save_file(ui.ctx(), "Save as", &name, save_path) {
+                    *save_path = p;
+                }
+            }
             if save {
                 saving = Some((expand(save_path), Zeroizing::new(bytes.to_vec()), secret));
             }
