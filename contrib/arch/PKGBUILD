@@ -19,6 +19,8 @@ optdepends=(
     'libxrandr: the desktop app in an X11 session'
     'bluez: phone passkey unlock'
     'gnupg: vault-gpg for git, pass and Thunderbird'
+    'xdg-desktop-portal: file windows for Browse buttons in the desktop app'
+    'zenity: file windows for Browse when there is no portal'
 )
 install=secret-vault.install
 options=(!lto !debug)

@@ -46,6 +46,32 @@ to work yet.
   one-time public key by a broken handshake. Nothing changes in how you unlock;
   same on Linux, Windows and macOS.
 
+### Desktop app: Browse buttons, and a delete window that fits
+
+- **Browse… to pick a file.** The Import page had only a box for typing the
+  file's path, so many people could not import at all. **Import** now has a
+  **Browse…** button that opens your system's own file window, showing only
+  the chosen kind of export (`.json` or `.csv`). So do the other places that
+  take a file: **Key file** when importing an SSH or OpenPGP key, **Or a QR
+  image** in Add code (the code is read as soon as you pick the picture),
+  **File** in Encrypt and sign, and **Save to** / **Save to file** (a Save
+  window). Typing a path still works, and now also takes `~/...` on the
+  Import page and a path pasted with quotes around it.
+  How to: [Import](user-guide/05-desktop-app.md#import).
+- **Delete asks in a window of its own.** Pressing **Delete** on an item put
+  the question in the item's title row, where it ran off the left edge over
+  the item list and could not be read. It is now a small **Move to the
+  trash?** window over the app with **Cancel** and **Yes, delete**; Esc or a
+  click outside cancels. Nothing else about deleting changed: the item still
+  goes to Trash for 30 days.
+- **Differences:** on Linux the file window comes from your desktop through
+  xdg-desktop-portal (or zenity). If neither is installed, **Browse…** says
+  so and you type the path instead; see
+  [troubleshooting](user-guide/08-troubleshooting.md#browse-opens-no-file-window-on-linux).
+  Windows and macOS use their usual Open and Save windows. The `.deb`
+  package now recommends a portal (or zenity), and the Arch package lists
+  both as optional.
+
 ### Linux: the approval window no longer crashes
 
 - On computers whose graphics driver calls `mincore`, the window that asks you

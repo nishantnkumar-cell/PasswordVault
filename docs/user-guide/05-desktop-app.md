@@ -309,8 +309,9 @@ sign-in (also called 2-step verification or 2FA).
      The key is hidden as you type; the eye button shows it so you can
      check it.
    - **Read the QR code from a screenshot.** Take a screenshot of the QR
-     code (see the table below), type the image's path into **Or a QR
-     image**, and click **Read QR code** (or press Enter).
+     code (see the table below), then click **Browse…** next to **Or a QR
+     image** and pick it: the code is read straight away. You can also
+     type the image's path and click **Read QR code** (or press Enter).
    - **Drag the screenshot onto the window** while the form is open. The
      form says "Drop the image to read its QR code" while you hold it
      over the window.
@@ -344,10 +345,13 @@ codes**.
   them again.
 - A **secure note's** text stays hidden until you press **Show**; **Copy
   note** copies it without showing it.
-- **Edit** opens the form. **Delete** asks **Yes, delete** to confirm, then
-  moves the item to **Trash** (sidebar, under Tools), where **Restore**
-  brings it back for 30 days and **Delete for good** or **Empty the trash**
-  removes it at once.
+- **Edit** opens the form. **Delete** opens a small **Move to the trash?**
+  window over the app. Press **Yes, delete** to move the item to **Trash**
+  (sidebar, under Tools), or **Cancel** (or Esc, or a click outside the
+  window) to keep it. In Trash, **Restore** brings it back for 30 days and
+  **Delete for good** or **Empty the trash** removes it at once.
+
+  ![Delete asks first, in a window of its own](images/desktop-delete-confirm.png)
 
 ### SSH and PGP keys
 
@@ -478,8 +482,11 @@ or an OpenPGP key from GnuPG, and you want the vault to hold it from now on.
 2. Click the small **▾** next to **New SSH key** at the top right. Choose
    **Import SSH key** or **Import OpenPGP key**. (In All items, the same
    entries are in the **New item** menu.)
-3. In **Key file**, type where the key is, such as `~/.ssh/id_ed25519` or
-   `~/secret-key.asc`. You can paste the key into **Or paste it** instead.
+3. Click **Browse…** next to **Key file** and pick the key file, or type
+   where it is, such as `~/.ssh/id_ed25519` or `~/secret-key.asc`. Files in
+   `~/.ssh` are hidden in some file windows: press Ctrl H (Linux) or
+   Cmd Shift . (macOS) there to show them, or type the path. You can paste
+   the key into **Or paste it** instead.
    - To get an OpenPGP key out of GnuPG, run
      `gpg --export-secret-keys --armor alex@example.com > ~/secret-key.asc`.
 4. **Title** is the key's name in the vault. If you leave it empty, the
@@ -512,9 +519,11 @@ doesn't have this vault, or to keep an offline backup.
 
 4. The key is ready. It is hidden until you press **Show**.
    - **Copy private key** puts it on the clipboard for 30 seconds.
-   - Or type a file name in **Save to** (for example `~/.ssh/id_ed25519` for
-     an SSH key, or `~/secret-key.asc` for an OpenPGP key) and press **Save
-     key file**. The app won't replace an existing file.
+   - Or choose where to save it: click **Browse…** next to **Save to** and
+     pick a folder and name, or type one (for example `~/.ssh/id_ed25519`
+     for an SSH key, or `~/secret-key.asc` for an OpenPGP key). Then press
+     **Save key file**. The app won't replace an existing file, even if the
+     file window asked whether to.
 
    ![The exported key, ready to copy or save](images/desktop-export-done.png)
 
@@ -597,11 +606,28 @@ The page is the same on Linux, Windows and macOS.
 
 1. Export from your old password manager
    ([how](03-items.md#import-from-another-password-manager)).
-2. Open **Import** under Tools in the sidebar and choose the format: Bitwarden (unencrypted
-   `.json`) or browser passwords (`.csv`, which also covers Safari).
-3. Type or paste the full path of the file into **File** (there is no file
-   picker yet) and press **Import**.
-4. Delete the export file afterwards: it holds your passwords in plain text.
+2. Open **Import** under Tools in the sidebar and choose the format:
+   Bitwarden (unencrypted `.json`), browser passwords (`.csv`, which also
+   covers Apple Passwords and Safari) or Zoho Vault (`.csv`).
+3. Click **Browse…** next to **File**. Your system's own file window opens
+   in your home folder; go to the export (usually in **Downloads**), select
+   it and press **Open**. The window shows only files of the chosen kind
+   (`.json` or `.csv`), so choose the format first.
+   - You can also type or paste the file's full path into **File**, such as
+     `~/Downloads/passwords.csv`. A path pasted with quotes around it
+     (Windows **Copy as path**) works too.
+4. Press **Import**. The app says how many items it brought in.
+5. Delete the export file afterwards: it holds your passwords in plain text.
+
+![The Import page with its Browse button](images/desktop-import.png)
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| The file window | Your desktop's own, through xdg-desktop-portal (GNOME, KDE and most desktops have it); zenity if there is no portal | The usual Windows Open window | The usual Finder Open window |
+| If no window opens | The app says so; type the path, or install `xdg-desktop-portal` or `zenity` ([troubleshooting](08-troubleshooting.md#browse-opens-no-file-window-on-linux)) | Does not happen | Does not happen |
+
+While the file window is open the vault window waits for it and does not
+redraw; it carries on once you pick a file or cancel.
 
 ## Unlock methods
 
@@ -694,13 +720,15 @@ and messages. The secret keys never leave vaultd. If a key has **Ask before
 each use** on, vaultd opens a window for you to approve each use.
 
 Pick a task at the top: **Encrypt**, **Decrypt**, **Sign** or **Verify**.
-Each one works on **Text** (type or paste it) or a **File** (type its path,
-for example `~/Documents/report.pdf`). Files can be up to about 15 MiB.
+Each one works on **Text** (type or paste it) or a **File** (click
+**Browse…** to pick it, or type its path, for example
+`~/Documents/report.pdf`). Files can be up to about 15 MiB.
 Switching tasks clears the form.
 
 The result appears below the form. **Copy** puts it on the clipboard, and
-**Save to file** writes it to the path shown. The app suggests a name, such
-as `report.pdf.asc`, and never replaces an existing file.
+**Save to file** writes it to the path shown; **Browse…** next to it picks
+another folder or name. The app suggests a name, such as `report.pdf.asc`,
+and never replaces an existing file.
 
 ### Encrypt
 

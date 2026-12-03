@@ -562,6 +562,76 @@ pub fn danger(ui: &mut Ui, icon: Icon, text: &str) -> egui::Response {
     )
 }
 
+/// What the person chose in a [`confirm`] dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    /// Not answered yet: show the dialog again next frame.
+    Open,
+    /// The red button.
+    Yes,
+    /// Cancel, Escape, or a click outside the dialog.
+    No,
+}
+
+/// A small dialog over the dimmed window that asks before something is
+/// removed: a heading, a line of text that wraps, and Cancel beside a red
+/// button. It fits narrow windows, and Escape or a click outside is Cancel.
+pub fn confirm(ctx: &egui::Context, id: &str, heading: &str, text: &str, yes: &str) -> Confirm {
+    let mut out = Confirm::Open;
+    let width = (ctx.content_rect().width() - 48.0).clamp(220.0, 420.0);
+    let modal = egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(Color32::from_rgba_unmultiplied(21, 23, 28, 90))
+        .frame(
+            card()
+                .inner_margin(Margin::same(20))
+                .corner_radius(14)
+                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .shadow(egui::Shadow {
+                    offset: [0, 24],
+                    blur: 64,
+                    spread: 0,
+                    color: Color32::from_black_alpha(60),
+                }),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(title(heading, 17.0)).wrap());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(text).color(INK)).wrap());
+            ui.add_space(16.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let red = egui::Button::new(
+                    RichText::new(yes)
+                        .family(semibold())
+                        .size(13.0)
+                        .color(Color32::WHITE),
+                )
+                .fill(ERROR)
+                .stroke(Stroke::NONE)
+                .min_size(Vec2::new(0.0, 34.0));
+                if ui.add(red).clicked() {
+                    out = Confirm::Yes;
+                }
+                let cancel = egui::Button::new(
+                    RichText::new("Cancel")
+                        .family(semibold())
+                        .size(13.0)
+                        .color(INK),
+                )
+                .fill(SURFACE)
+                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .min_size(Vec2::new(0.0, 34.0));
+                if ui.add(cancel).clicked() {
+                    out = Confirm::No;
+                }
+            });
+        });
+    if out == Confirm::Open && modal.should_close() {
+        out = Confirm::No;
+    }
+    out
+}
+
 /// One of a few choices stacked in a column, with a muted line under its
 /// name. The chosen one is white with an accent edge.
 pub fn choice_row(ui: &mut Ui, on: bool, name: &str, about: &str) -> egui::Response {

@@ -498,7 +498,11 @@ fn import_totp_edit_delete_and_slots() {
     )
     .click();
     h.step();
-    type_into(&mut h, Role::TextInput, "File", csv.to_str().unwrap());
+    // A Browse button opens the system's file dialog (not driven here).
+    assert!(h.query_by_role_and_label(Role::Button, "Browse…").is_some());
+    // A path pasted with quotes ("Copy as path" on Windows) still works.
+    let quoted = format!("\"{}\"", csv.display());
+    type_into(&mut h, Role::TextInput, "File", &quoted);
     h.get_all_by_role_and_label(Role::Button, "Import")
         .last()
         .unwrap()
@@ -541,7 +545,12 @@ fn import_totp_edit_delete_and_slots() {
     assert!(h.state().error().unwrap().starts_with("TOTP"));
     click(&mut h, "Cancel");
 
-    // Delete asks first.
+    // Delete asks first, in a dialog; Cancel keeps the item.
+    click(&mut h, "Delete");
+    click(&mut h, "Cancel");
+    settle(&mut h);
+    assert!(h.query_by_label("Yes, delete").is_none());
+    assert_eq!(h.state().items().len(), 1);
     click(&mut h, "Delete");
     click(&mut h, "Yes, delete");
     settle(&mut h);

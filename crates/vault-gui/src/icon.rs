@@ -46,6 +46,8 @@ pub enum Icon {
     ArrowRight,
     /// A computer's TPM chip.
     Chip,
+    /// Browse for a file.
+    Folder,
 }
 
 /// One stroke of an icon, in grid units.
@@ -240,6 +242,18 @@ impl Icon {
                 Path(&[(14.0, 10.5), (14.0, 17.0)], false),
             ],
             Icon::Check => &[Path(&[(5.0, 12.5), (9.5, 17.0), (19.0, 7.5)], false)],
+            Icon::Folder => &[Path(
+                &[
+                    (2.5, 6.0),
+                    (2.5, 19.0),
+                    (21.5, 19.0),
+                    (21.5, 8.5),
+                    (11.5, 8.5),
+                    (9.5, 5.0),
+                    (3.5, 5.0),
+                ],
+                true,
+            )],
             Icon::Chip => &[
                 Rect(6.5, 6.5, 11.0, 11.0, 2.0),
                 Rect(9.5, 9.5, 5.0, 5.0, 1.0),
