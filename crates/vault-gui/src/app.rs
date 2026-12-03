@@ -2586,7 +2586,9 @@ impl App {
         {
             self.edit = None;
         }
-        if !matches!(f, Filter::Codes | Filter::All) && self.add_code.as_ref().is_some_and(|c| c.is_blank()) {
+        if !matches!(f, Filter::Codes | Filter::All)
+            && self.add_code.as_ref().is_some_and(|c| c.is_blank())
+        {
             self.add_code = None;
         }
         if self.edit.is_some()
