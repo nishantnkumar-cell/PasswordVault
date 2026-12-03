@@ -88,14 +88,39 @@ administrator runs this once for each of them:
 sudo vault-setup-user enable alex      # alex's own vault-alex account and vaultd@alex
 sudo vault-setup-user list             # who is set up, and whether it runs
 sudo vault-setup-user disable alex     # stop it (the vault stays)
+sudo vault-setup-user purge alex --yes # delete alex's vault and account for good
 ```
 
 Upgrading later is the same install command with the newer file: running
 daemons restart on the new version (so they are locked until unlocked
-again). Removing the package (`sudo apt remove secret-vault`,
-`sudo pacman -R secret-vault`) stops every daemon but keeps the vaults in
-`/var/lib/vault` and the accounts. See
-[Versions, downloads and upgrading](11-versions-and-upgrades.md).
+again). See [Versions, downloads and upgrading](11-versions-and-upgrades.md).
+
+**Installing over an older setup.** Each install and upgrade checks what
+earlier ways of installing left behind and fixes it, so the package's own
+programs are the ones that run:
+
+- A vault made with the per-user service (`~/.local/share/vault`) is copied
+  to `/var/lib/vault/<you>`; the original stays as a backup.
+- Cloud sync comes along: the `cloud` folder (this computer's access to the
+  sync server) moves next to the vault, the sync helper runs as
+  `vault-sync@<you>`, and vaultd syncs with the new place.
+- Programs in `~/.local/bin`, an app menu entry in
+  `~/.local/share/applications` and the per-user `vaultd`/`vault-sync`
+  services are turned off and moved to `~/.local/share/vault/replaced`
+  (nothing is deleted; remove that folder once all is well). Browser
+  connections that used `~/.local/bin/vault-native-host` switch to
+  `/usr/bin/vault-native-host`.
+- Copies an older `get.sh` put in `/usr/local` are removed.
+
+The install prints what it moved.
+
+**Removing it.** `sudo apt remove secret-vault` or `sudo pacman -R
+secret-vault` stops every daemon and removes everything Secret Vault added:
+programs, services, the `vault-<login>` accounts, the `vault` group and the
+quick unlock setting. Only the vault files stay, in `/var/lib/vault`
+(readable only by root). Installing again picks them up. To delete them for
+good as well: `sudo rm -r /var/lib/vault`. Your own copy in
+`~/.local/share/vault`, if you had one, stays too.
 
 **Any other 64-bit distribution:** unpack
 `secret-vault-<version>-linux-x86_64.tar.gz` and run `./get.sh --from` on

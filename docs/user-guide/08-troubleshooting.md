@@ -200,6 +200,18 @@ sudo apt install xdg-desktop-portal-gtk   # or: sudo apt install zenity
 
 Then sign out and back in. Windows and macOS always have a file window.
 
+**Linux: Secret Vault is missing from the app menu, or the menu entry does nothing**
+
+An app menu entry in your home folder,
+`~/.local/share/applications/dev.passwordvault.app.desktop`, replaces the
+package's own. Older ways of installing (`install.sh`, `get.sh
+--user-service`, a build from source) made one that starts
+`~/.local/bin/vault-gui`; once that program is gone, the entry is broken.
+Installing or upgrading the package from 0.2.0-beta.5 on moves it to
+`~/.local/share/vault/replaced` by itself. By hand:
+`rm ~/.local/share/applications/dev.passwordvault.app.desktop`, then sign
+out and in (on KDE, `kbuildsycoca6` is enough).
+
 **Clicking a sidebar category seems to do nothing**
 
 Look at the top of the middle column: it names the category you chose,

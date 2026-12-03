@@ -39,10 +39,23 @@ vault_before_remove() { # SETUP
     "$1" stop-all || true
 }
 
-# After removal: the vaults, accounts and group stay.
+# After removal: nothing of Secret Vault stays but the vault files. The
+# vault-<login> accounts and the "vault" group go (a reinstall makes them
+# again and takes the vaults back); /var/lib/vault stays, readable only by
+# root, until someone deletes it.
 vault_after_remove() {
     rm -f /usr/share/polkit-1/actions/dev.passwordvault.quick-unlock.policy
-    rm -rf /etc/systemd/system/vaultd@.service.d/10-no-tss.conf
+    rm -rf /etc/systemd/system/vaultd@.service.d /run/vault
     [ -d /run/systemd/system ] && systemctl daemon-reload || true
-    echo "Secret Vault removed. The vaults in /var/lib/vault and the vault-<login> accounts are kept."
+    getent passwd | awk -F: '$5 ~ /^Secret Vault daemon/ { print $1 }' | while read -r acct; do
+        userdel "$acct" >/dev/null 2>&1 || true
+    done
+    groupdel vault >/dev/null 2>&1 || true
+    if [ -d /var/lib/vault ]; then
+        chown -R root:root /var/lib/vault 2>/dev/null || true
+        echo "Secret Vault removed. The vaults are kept in /var/lib/vault: installing again"
+        echo "picks them up. To delete them for good: sudo rm -r /var/lib/vault"
+    else
+        echo "Secret Vault removed."
+    fi
 }

@@ -402,6 +402,7 @@ the source code, then `vault cloud setup --server https://your-address` (or
 | "merged here: not yet (unlock to sync)" | Unlock the vault; syncing happens only while it is unlocked |
 | `vault cloud` shows "merged here: 2 s ago (with this computer's copy only ...)" | The vault was merged with the copy on this computer, but the helper cannot reach the server; its line above says why (for example a removed device: join again with a new link). The desktop app shows the same as **Last merged here** with the helper problem in red |
 | Changes do not arrive | Check that the helper is running on both computers and the Sync page shows no problem |
+| Linux: **could not write the synced copy: Permission denied**, with a file under `/home/<you>/.local/share/vault/cloud` | The vault moved from the per-user service to the system service `vaultd@you` (the `.deb` or Arch package does this) with a version before 0.2.0-beta.5, which left the cloud folder behind. Install the newer package: it moves the folder to `/var/lib/vault/<you>/cloud`, starts `vault-sync@<you>`, and vaultd switches to it. Or by hand, with the vault unlocked: `sudo cp -a ~/.local/share/vault/cloud /var/lib/vault/$USER/`, `sudo chown -R vault-$USER:vault-$USER /var/lib/vault/$USER/cloud`, `vault sync on /var/lib/vault/$USER/cloud/vault.svault`, `systemctl --user disable --now vault-sync`, `sudo systemctl enable --now vault-sync@$USER` |
 
 How it works inside, and what the server can and cannot see:
 [docs/cloud-sync.md](../cloud-sync.md).

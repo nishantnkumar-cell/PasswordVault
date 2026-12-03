@@ -64,6 +64,13 @@ to work yet.
   trash?** window over the app with **Cancel** and **Yes, delete**; Esc or a
   click outside cancels. Nothing else about deleting changed: the item still
   goes to Trash for 30 days.
+- **A new item's form follows the sidebar.** Opening **New secure note** and
+  then clicking **Cards** kept showing the empty note form, so **New card**
+  seemed to do nothing. An empty New form now closes when you pick another
+  category; one you typed something into stays until you save or cancel it.
+  The same goes for an empty **Add code** form.
+- **Add code:** **Browse…** sits under the QR image box, next to **Read QR
+  code**, instead of being cut off.
 - **Differences:** on Linux the file window comes from your desktop through
   xdg-desktop-portal (or zenity). If neither is installed, **Browse…** says
   so and you type the path instead; see
@@ -71,6 +78,32 @@ to work yet.
   Windows and macOS use their usual Open and Save windows. The `.deb`
   package now recommends a portal (or zenity), and the Arch package lists
   both as optional.
+
+### Linux packages: upgrades tidy up older installs, and removal is clean
+
+- **Cloud sync keeps working after the move to the system service.** When
+  the `.deb` or Arch package moved a vault from the per-user service to
+  `vaultd@<you>`, it left the cloud sync folder in your home, which the
+  `vault-<you>` account may not open: the Sync page said "could not write
+  the synced copy: Permission denied". The package now moves the folder to
+  `/var/lib/vault/<you>/cloud` and starts `vault-sync@<you>`, and vaultd
+  switches to it by itself. Upgrading fixes computers that already moved.
+  See [cloud sync troubleshooting](user-guide/15-cloud-sync.md#troubleshooting).
+- **Each install and upgrade checks for leftovers** of older ways of
+  installing and fixes them: programs in `~/.local/bin` that ran instead of
+  the package's, an app menu entry in `~/.local/share/applications` that
+  hid the package's (so Secret Vault seemed missing from the menu), the
+  per-user `vaultd` and `vault-sync` services, browser connections to the
+  old `vault-native-host`, and copies an older `get.sh` put in `/usr/local`.
+  Files from your home are moved to `~/.local/share/vault/replaced`, not
+  deleted, and the install lists what it moved.
+- **Removing the package removes everything but the vaults:** programs,
+  services, the `vault-<login>` accounts, the `vault` group and the quick
+  unlock setting. The vault files stay in `/var/lib/vault` for a reinstall;
+  `sudo rm -r /var/lib/vault` deletes them. `sudo vault-setup-user purge
+  LOGIN --yes` deletes one person's vault and account while installed.
+- How to: [Install with a package](user-guide/01-getting-started.md#another-easy-way-one-package-everything-in-one-go).
+  Linux only: the Windows installer and the macOS `.pkg` are unchanged.
 
 ### Linux: the approval window no longer crashes
 

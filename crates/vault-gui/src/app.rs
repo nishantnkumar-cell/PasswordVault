@@ -545,6 +545,25 @@ impl Edit {
         }
     }
 
+    /// A new item's form nothing was typed into yet.
+    fn is_blank(&self) -> bool {
+        self.id.is_none()
+            && self.title.is_empty()
+            && self.username.is_empty()
+            && self.password.is_empty()
+            && self.urls.iter().all(|u| u.url.trim().is_empty())
+            && self.totp.is_none()
+            && self.totp_input.is_empty()
+            && self.holder.is_empty()
+            && self.number.is_empty()
+            && self.expiry.is_empty()
+            && self.cvv.is_empty()
+            && self.pin.is_empty()
+            && self.identity == Identity::default()
+            && self.fields.is_empty()
+            && self.notes.is_empty()
+    }
+
     fn from_item(id: ItemId, item: &ItemData) -> Edit {
         let card = item.card.clone().unwrap_or_default();
         Edit {
@@ -2556,6 +2575,20 @@ impl App {
     /// filled in stays, so no typing is lost.
     fn show_category(&mut self, f: Filter) {
         self.filter = f;
+        // A new item's form that is still empty belongs to the category it
+        // was opened from: it goes, so the pane shows the new category (and
+        // its New button makes the right kind). One with something typed in
+        // stays until it is saved or cancelled.
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.is_blank() && !matches!(f, Filter::All) && f != Filter::Kind(e.kind))
+        {
+            self.edit = None;
+        }
+        if !matches!(f, Filter::Codes | Filter::All) && self.add_code.as_ref().is_some_and(|c| c.is_blank()) {
+            self.add_code = None;
+        }
         if self.edit.is_some()
             || self.new_key.is_some()
             || self.import_key.is_some()

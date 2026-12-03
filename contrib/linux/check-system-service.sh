@@ -48,9 +48,31 @@ test "$(id -u vault-alex-example)" != "$(id -u "vault-$me")" || fail "the two sh
 grep -q "unix-user:vault-alex-example" "$policy" || fail "policy does not name the second account"
 as_root vault-setup-user list
 
-# Removing the package stops every instance and keeps the vaults.
+# Someone who used the per-user service with cloud sync: the vault and the
+# cloud folder both move, and the sync helper runs as their account.
+as_root useradd -m sam-example 2>/dev/null || true
+as_root install -d -o sam-example -m700 ~sam-example/.local/share/vault/cloud
+echo placeholder | as_root tee ~sam-example/.local/share/vault/vault.svault >/dev/null
+echo placeholder | as_root tee ~sam-example/.local/share/vault/cloud/device.conf >/dev/null
+as_root vault-setup-user enable sam-example
+test "$(as_root stat -c %U /var/lib/vault/sam-example/cloud/device.conf)" = vault-sam-example ||
+    fail "cloud folder did not move to /var/lib/vault/sam-example"
+systemctl -q is-enabled vault-sync@sam-example || fail "vault-sync@sam-example not turned on"
+# An old launcher in their home that hid the app menu entry is put aside.
+as_root install -d -o sam-example ~sam-example/.local/share/applications
+printf '[Desktop Entry]\nExec=/home/sam-example/.local/bin/vault-gui\n' |
+    as_root tee ~sam-example/.local/share/applications/dev.passwordvault.app.desktop >/dev/null
+as_root vault-setup-user refresh
+test ! -e ~sam-example/.local/share/applications/dev.passwordvault.app.desktop || fail "old launcher left in place"
+as_root test -f ~sam-example/.local/share/vault/replaced/dev.passwordvault.app.desktop || fail "old launcher not kept aside"
+
+# Removing the package stops every instance, keeps the vaults and removes
+# everything else.
 as_root apt-get remove -y secret-vault
 ! systemctl -q is-active "vaultd@$me" || fail "vaultd@$me still running after removal"
 test -d "/var/lib/vault/$me" || fail "the vault folder went with the package"
 test ! -f "$policy" || fail "policy left behind"
-echo "OK: system service set up per person, and removed cleanly."
+! getent passwd "vault-$me" >/dev/null || fail "account vault-$me left behind"
+! getent group vault >/dev/null || fail "group vault left behind"
+test ! -e /etc/systemd/system/vaultd@.service.d || fail "unit drop-ins left behind"
+echo "OK: system service set up per person, older leftovers moved, and removed cleanly."
