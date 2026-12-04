@@ -535,6 +535,43 @@ fn one_daemon_per_state_dir() {
     assert!(Store::open(dir.path().join("v"), dir.path().join("state")).is_err());
 }
 
+/// A vault moved to the system service (vault-setup-user) brings its cloud
+/// folder along; vaultd then syncs with the copy there, not the old one in
+/// the person's home.
+#[test]
+fn cloud_sync_follows_a_moved_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir
+        .path()
+        .join("home/.local/share/vault/cloud/vault.svault");
+    let open = |dir: &Path| Store::open(dir.join("data/vault.svault"), dir.join("state")).unwrap();
+    let daemon =
+        |store: Store| Daemon::new(store, soft_hw(), KdfCost::MINIMUM, Duration::from_secs(60));
+
+    // The cloud folder did not come along: the path stays as it was.
+    let store = open(dir.path());
+    store.set_sync_path(Some(&old)).unwrap();
+    drop(daemon(store));
+    assert_eq!(open(dir.path()).sync_path(), Some(old.clone()));
+
+    // It did: sync moves to the folder next to the vault.
+    let cloud = dir.path().join("data/cloud");
+    std::fs::create_dir_all(&cloud).unwrap();
+    std::fs::write(cloud.join(vault_ipc::CLOUD_DEVICE_FILE), "device").unwrap();
+    drop(daemon(open(dir.path())));
+    assert_eq!(
+        open(dir.path()).sync_path(),
+        Some(cloud.join(vault_ipc::CLOUD_COPY_FILE))
+    );
+
+    // A folder-sync path (OneDrive and the like) is never touched.
+    let folder = dir.path().join("OneDrive/vault.svault");
+    let store = open(dir.path());
+    store.set_sync_path(Some(&folder)).unwrap();
+    drop(daemon(store));
+    assert_eq!(open(dir.path()).sync_path(), Some(folder));
+}
+
 fn pair_request(name: &str) -> Request {
     Request::Pair {
         client_name: name.into(),

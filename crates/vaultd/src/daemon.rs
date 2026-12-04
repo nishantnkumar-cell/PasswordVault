@@ -244,6 +244,42 @@ fn token(rng: &mut OsRandom) -> R<ClientToken> {
 /// the person's own vault.
 type InCollection = Option<([u8; 16], String)>;
 
+/// Point cloud sync at the `cloud` folder next to the vault when the sync
+/// path still names the `cloud` folder of the vault's old place, and the
+/// folder came along (its device file is here). That happens when Linux's
+/// `vault-setup-user` moves a per-user vault to the system service: the old
+/// path is in the person's home, which `vault-<login>` may not open.
+fn follow_moved_cloud(store: &Store) {
+    let Some(path) = store.sync_path() else {
+        return;
+    };
+    let here = store
+        .vault_path()
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cloud");
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let cloud_copy = path.file_name() == Some(std::ffi::OsStr::new(CLOUD_COPY_FILE))
+        && dir.file_name() == Some(std::ffi::OsStr::new("cloud"));
+    if !cloud_copy || dir == here || !here.join(CLOUD_DEVICE_FILE).is_file() {
+        return;
+    }
+    let new = here.join(CLOUD_COPY_FILE);
+    match store.set_sync_path(Some(&new)) {
+        Ok(()) => eprintln!(
+            "vaultd: cloud sync moved with the vault: now {} (was {})",
+            new.display(),
+            path.display()
+        ),
+        Err(e) => eprintln!(
+            "vaultd: warning: could not point cloud sync at {}: {e}",
+            new.display()
+        ),
+    }
+}
+
 impl Daemon {
     pub fn new(store: Store, hw: Hardware, cost: KdfCost, idle: Duration) -> Daemon {
         let device = store.device_id().unwrap_or_else(|err| {
@@ -254,6 +290,7 @@ impl Daemon {
             let _ = OsRandom.fill(&mut b);
             u64::from_le_bytes(b)
         });
+        follow_moved_cloud(&store);
         let sync = store.sync_path().map(SyncState::new);
         let mut d = Daemon {
             store,

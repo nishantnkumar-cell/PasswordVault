@@ -309,7 +309,7 @@ sign-in (also called 2-step verification or 2FA).
      The key is hidden as you type; the eye button shows it so you can
      check it.
    - **Read the QR code from a screenshot.** Take a screenshot of the QR
-     code (see the table below), then click **Browse…** next to **Or a QR
+     code (see the table below), then click **Browse…** under **Or a QR
      image** and pick it: the code is read straight away. You can also
      type the image's path and click **Read QR code** (or press Enter).
    - **Drag the screenshot onto the window** while the form is open. The

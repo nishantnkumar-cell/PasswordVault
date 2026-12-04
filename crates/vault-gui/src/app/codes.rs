@@ -38,6 +38,15 @@ pub(super) struct CodeForm {
 }
 
 impl CodeForm {
+    /// Nothing typed or picked yet.
+    pub(super) fn is_blank(&self) -> bool {
+        self.input.is_empty()
+            && self.image.trim().is_empty()
+            && self.title.trim().is_empty()
+            && self.account.trim().is_empty()
+            && !self.picked
+    }
+
     /// Take a pasted key or link: fill the title and account it names, and
     /// pick the one login it fits, if there is exactly one.
     fn take(&mut self, logins: &[&ItemSummary]) {
@@ -191,8 +200,10 @@ impl App {
                 ui.end_row();
 
                 let l = ui.label("Or a QR image");
-                ui.horizontal_wrapped(|ui| {
-                    let w = (ui.available_width() - 240.0).clamp(140.0, 240.0);
+                // The path box lines up with the boxes above and below; the
+                // buttons go on their own line under it, inside the same
+                // cell, so the grid gives the row its full height.
+                ui.vertical(|ui| {
                     let r = ui
                         .add(
                             TextEdit::singleline(&mut f.image)
@@ -201,22 +212,24 @@ impl App {
                                 } else {
                                     "~/Pictures/qr.png"
                                 })
-                                .desired_width(w),
+                                .desired_width(300.0),
                         )
                         .labelled_by(l.id);
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    read = ui.button("Read QR code").clicked() || enter;
-                    if theme::button(ui, Icon::Folder, "Browse…").clicked()
-                        && let Some(p) = super::pick_file(
-                            ui.ctx(),
-                            "Choose a QR code picture",
-                            &[("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])],
-                            &f.image,
-                        )
-                    {
-                        f.image = p;
-                        read = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if theme::button(ui, Icon::Folder, "Browse…").clicked()
+                            && let Some(p) = super::pick_file(
+                                ui.ctx(),
+                                "Choose a QR code picture",
+                                &[("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])],
+                                &f.image,
+                            )
+                        {
+                            f.image = p;
+                            read = true;
+                        }
+                        read |= ui.button("Read QR code").clicked() || enter;
+                    });
                 });
                 ui.end_row();
 

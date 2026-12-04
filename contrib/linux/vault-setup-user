@@ -3,8 +3,10 @@
 #
 #   sudo vault-setup-user enable LOGIN    make the account vault-LOGIN and start vaultd@LOGIN
 #   sudo vault-setup-user disable LOGIN   stop vaultd@LOGIN (the vault and account stay)
+#   sudo vault-setup-user purge LOGIN --yes   delete LOGIN's vault and account for good
 #   sudo vault-setup-user list            the people set up on this computer
-#   sudo vault-setup-user refresh         after an install or upgrade (the packages run it)
+#   sudo vault-setup-user refresh         after an install or upgrade (the packages run it):
+#                                         also moves and tidies what older installs left
 #   sudo vault-setup-user stop-all        before the package is removed (the packages run it)
 #
 # Each person's vaultd runs as its own system account, vault-LOGIN, so a
@@ -17,6 +19,9 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+# Where this install's programs are: /usr/bin for the packages,
+# /usr/local/bin for get.sh.
+bin=$(cd "$here/../bin" && pwd)
 share=$here/../share/secret-vault
 policy_in=$share/dev.passwordvault.quick-unlock.policy
 policy_out=/usr/share/polkit-1/actions/dev.passwordvault.quick-unlock.policy
@@ -142,6 +147,143 @@ adopt_user_vault() {
     systemctl --user --machine="$login@" disable --now vaultd.service >/dev/null 2>&1 || true
 }
 
+# Cloud sync moves too: the helper's folder (this device's access token and
+# the mirrored copy) goes next to the vault, the helper runs as the account
+# from now on, and vaultd points its sync there when it next starts. Also
+# run on upgrades, for vaults moved by versions that left the folder behind.
+adopt_user_cloud() {
+    local login=$1 acct home src dst
+    acct=$(account "$login")
+    home=$(getent passwd "$login" | cut -d: -f6)
+    src="$home/.local/share/vault/cloud"
+    dst="/var/lib/vault/$login/cloud"
+    [ -f "$src/device.conf" ] || return 0
+    [ -f "/var/lib/vault/$login/vault.svault" ] || return 0
+    [ ! -f "$dst/device.conf" ] || return 0
+    install -d -o "$acct" -g "$acct" -m700 "$dst"
+    cp -r "$src/." "$dst/"
+    rm -f "$dst/helper.status"
+    chown -R "$acct:$acct" "$dst"
+    chmod -R go-rwx "$dst"
+    say "Moved $login's cloud sync to $dst (the original stays as a backup)."
+    has_systemd || return 0
+    # The per-user helper would keep mirroring the old folder; turn it off.
+    systemctl --user --machine="$login@" disable --now vault-sync.service >/dev/null 2>&1 || true
+    systemctl daemon-reload
+    if ! systemctl enable --now "vault-sync@$login.service" >/dev/null 2>&1; then
+        echo "    Start cloud sync with: sudo systemctl enable --now vault-sync@$login"
+    fi
+}
+
+# Whether FILE is our program NAME. The names are ours, except "vault",
+# which another product (HashiCorp Vault) also uses: ours talks to vaultd.
+# The file is only read, never run (it may belong to someone else).
+ours() { # FILE NAME
+    [ -f "$1" ] && [ -x "$1" ] || return 1
+    [ "$2" != vault ] || grep -qa 'vaultd.sock' "$1"
+}
+
+# Older installs for one person (install.sh, get.sh --user-service, or a
+# build from source) leave copies in the home folder that hide this install:
+# programs in ~/.local/bin come first in PATH, a launcher in
+# ~/.local/share/applications replaces the app menu entry, and a user
+# vaultd.service or vault-sync.service runs the old programs. They go into
+# ~/.local/share/vault/replaced (nothing is deleted), and browser manifests
+# that pointed at the old vault-native-host point at this one. Vault files
+# and paired apps are left alone; adopt_user_vault and adopt_user_cloud
+# handle those.
+tidy_user() {
+    local login=$1 home aside moved=() f rc
+    home=$(getent passwd "$login" | cut -d: -f6)
+    [ -d "$home" ] || return 0
+    aside="$home/.local/share/vault/replaced"
+    put_aside() { # FILE
+        [ -e "$1" ] || [ -L "$1" ] || return 0
+        # Made as the person, so every new folder on the way is theirs.
+        if ! runuser -u "$login" -- mkdir -p -m700 "$aside" 2>/dev/null; then
+            echo "warning: could not make $aside as $login; left ${1#"$home"/} in place." >&2
+            return 0
+        fi
+        mv -f "$1" "$aside/" && moved+=("${1#"$home"/}")
+    }
+    if has_systemd; then
+        systemctl --user --machine="$login@" disable --now vault-sync.service vaultd.service >/dev/null 2>&1 || true
+    fi
+    for f in vaultd vault vault-gui vault-prompt vault-native-host vault-gpg vault-sync; do
+        if [ "$bin/$f" != "$home/.local/bin/$f" ] && ours "$home/.local/bin/$f" "$f"; then
+            put_aside "$home/.local/bin/$f"
+        fi
+    done
+    put_aside "$home/.local/share/applications/dev.passwordvault.app.desktop"
+    put_aside "$home/.config/systemd/user/vaultd.service"
+    put_aside "$home/.config/systemd/user/vault-sync.service"
+    put_aside "$home/.config/environment.d/50-secret-vault.conf"
+    find "$home/.local/share/icons/hicolor" -name 'dev.passwordvault.app*' -delete 2>/dev/null || true
+    for f in "$home/.config/google-chrome" "$home/.config/chromium" "$home/.config/microsoft-edge"; do
+        f="$f/NativeMessagingHosts/dev.passwordvault.host.json"
+        [ -f "$f" ] && grep -q "\"$home/.local/bin/vault-native-host\"" "$f" || continue
+        # Rewritten in place, so the file stays the person's.
+        sed "s|\"$home/.local/bin/vault-native-host\"|\"$bin/vault-native-host\"|" "$f" >"$f.vault-tmp" &&
+            cat "$f.vault-tmp" >"$f" && rm -f "$f.vault-tmp"
+        moved+=("${f#"$home"/} (now uses $bin/vault-native-host)")
+    done
+    f="$home/.mozilla/native-messaging-hosts/dev.passwordvault.host.json"
+    if [ -f "$f" ] && grep -q "\"$home/.local/bin/vault-native-host\"" "$f"; then
+        # Rewritten in place, so the file stays the person's.
+        sed "s|\"$home/.local/bin/vault-native-host\"|\"$bin/vault-native-host\"|" "$f" >"$f.vault-tmp" &&
+            cat "$f.vault-tmp" >"$f" && rm -f "$f.vault-tmp"
+        moved+=("${f#"$home"/} (now uses $bin/vault-native-host)")
+    fi
+    # The socket line older get.sh versions added: programs find it now.
+    for rc in "$home/.profile" "$home/.bashrc" "$home/.zshrc"; do
+        [ -f "$rc" ] && grep -q '^export VAULT_SOCKET=/run/vault/' "$rc" || continue
+        awk '
+            /^export VAULT_SOCKET=\/run\/vault\// {
+                if (n > 0 && line[n] == "# Added by the Secret Vault installer") {
+                    n--
+                    if (n > 0 && line[n] == "") n--
+                }
+                next
+            }
+            { line[++n] = $0 }
+            END { for (i = 1; i <= n; i++) print line[i] }
+        ' "$rc" >"$rc.vault-tmp" && cat "$rc.vault-tmp" >"$rc" && rm -f "$rc.vault-tmp"
+        moved+=("${rc#"$home"/} (removed the VAULT_SOCKET line)")
+    done
+    [ ${#moved[@]} -gt 0 ] || return 0
+    say "Tidied what an older install left for $login:"
+    for f in "${moved[@]}"; do echo "    ~/$f"; done
+    echo "    Moved files are in ~/.local/share/vault/replaced; delete that folder when all is well."
+}
+
+# Copies an older get.sh put in /usr/local hide the package's: the programs
+# come first in PATH and the unit files in /etc override /usr/lib. Only
+# when this is the package (in /usr/sbin), and only our own files.
+tidy_system() {
+    local f gone=()
+    [ "$bin" = /usr/bin ] || return 0
+    for f in vaultd vault vault-gui vault-prompt vault-native-host vault-gpg vault-sync; do
+        if ours "/usr/local/bin/$f" "$f"; then
+            rm -f "/usr/local/bin/$f" && gone+=("/usr/local/bin/$f")
+        fi
+    done
+    for f in /etc/systemd/system/vaultd@.service /etc/systemd/system/vault-sync@.service \
+        /usr/local/sbin/vault-setup-user /usr/local/share/applications/dev.passwordvault.app.desktop \
+        /etc/udev/rules.d/70-vault-fido.rules; do
+        [ -e "$f" ] || continue
+        grep -qa -e 'Secret Vault' -e 'vault-setup-user' -e 'passwordvault' "$f" 2>/dev/null || continue
+        rm -f "$f" && gone+=("$f")
+    done
+    if [ -d /usr/local/share/secret-vault ]; then
+        rm -rf /usr/local/share/secret-vault && gone+=(/usr/local/share/secret-vault)
+    fi
+    find /usr/local/share/icons/hicolor -name 'dev.passwordvault.app*' -delete 2>/dev/null || true
+    [ ${#gone[@]} -gt 0 ] || return 0
+    say "Removed copies an older install put outside the package:"
+    for f in "${gone[@]}"; do echo "    $f"; done
+    if has_systemd; then systemctl daemon-reload; fi
+}
+
 restart_if_running() {
     local login=$1
     if systemctl -q is-active "vaultd@$login.service" 2>/dev/null; then
@@ -161,7 +303,10 @@ case $cmd in
         unit_groups
         write_policy
         own_state "$login"
+        tidy_system
         adopt_user_vault "$login"
+        adopt_user_cloud "$login"
+        tidy_user "$login"
         systemctl daemon-reload
         systemctl enable "vaultd@$login.service" >/dev/null 2>&1
         systemctl restart "vaultd@$login.service"
@@ -177,6 +322,16 @@ case $cmd in
         say "vaultd@$login stopped. The vault in /var/lib/vault/$login and the account $(account "$login") stay."
         echo "    To delete them for good: sudo rm -r /var/lib/vault/$login && sudo userdel $(account "$login")"
         ;;
+    purge)
+        login=${2:-}
+        check_login "$login"
+        [ "${3:-}" = --yes ] || die "this deletes $login's vault for good; run: vault-setup-user purge $login --yes"
+        systemctl disable --now "vault-sync@$login.service" "vaultd@$login.service" >/dev/null 2>&1 || true
+        rm -rf "/var/lib/vault/$login" "/run/vault/$login"
+        getent passwd "$(account "$login")" >/dev/null && userdel "$(account "$login")" || true
+        write_policy
+        say "Deleted $login's vault in /var/lib/vault/$login and the account $(account "$login")."
+        ;;
     list)
         accounts | while read -r login acct; do
             state=$(systemctl is-active "vaultd@$login.service" 2>/dev/null || true)
@@ -184,12 +339,15 @@ case $cmd in
         done
         ;;
     refresh)
+        tidy_system
         ensure_groups
         # Instances set up before each person had an account get one now.
         for login in $(instances); do
             getent passwd "$login" >/dev/null || continue
             ensure_account "$login"
             own_state "$login"
+            adopt_user_cloud "$login"
+            tidy_user "$login"
         done
         unit_groups
         write_policy

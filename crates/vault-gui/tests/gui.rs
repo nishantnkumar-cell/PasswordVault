@@ -811,6 +811,22 @@ fn sidebar_categories_change_the_screen() {
     assert!(shown(&h, "No cards yet."));
     assert!(button(&h, "New card"));
 
+    // An empty New form goes with its category: New secure note, then
+    // Cards, shows the cards and makes a card.
+    click(&mut h, "Secure notes");
+    click(&mut h, "New secure note");
+    assert!(shown(&h, "New secure note"));
+    click(&mut h, "Cards");
+    assert!(!shown(&h, "New secure note"), "the empty note form stayed");
+    click(&mut h, "New card");
+    assert!(shown(&h, "New card"));
+    // One with something typed in stays until saved or cancelled.
+    type_into(&mut h, Role::TextInput, "Title", "Example Card");
+    click(&mut h, "Identities");
+    assert!(shown(&h, "New card"), "a filled-in form was thrown away");
+    click(&mut h, "Cancel");
+    click(&mut h, "Cards");
+
     // Search stays in the open category until widened to everything.
     type_into(&mut h, Role::TextInput, "Search", "door");
     assert!(shown(&h, "Nothing matches."));
