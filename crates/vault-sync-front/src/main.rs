@@ -11,6 +11,9 @@
 //! Run as `show` (`docker compose exec vault-sync show`) it prints the
 //! address, admin key and fingerprint again. The image has no shell.
 
+// Only the Docker image (Linux) runs it; elsewhere it is built for the
+// workspace's tests and checks.
+#[cfg_attr(not(unix), allow(dead_code))]
 mod front;
 #[cfg(unix)]
 mod setup;

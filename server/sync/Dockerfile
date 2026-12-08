@@ -39,7 +39,8 @@ RUN set -eu; \
     install -m 755 target/release/vault-sync-front /usr/local/bin/workerd "$r/usr/local/bin/"; \
     ln -s vault-sync-front "$r/usr/local/bin/show"; \
     install -m 644 server/sync/src/index.js "$r/app/index.js"; \
-    for f in $(ldd target/release/vault-sync-front /usr/local/bin/workerd | grep -o '/[^ ]*' | sort -u); do \
+    for f in $(ldd target/release/vault-sync-front /usr/local/bin/workerd \
+        | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' | sort -u); do \
         cp --parents -L "$f" "$r"; \
     done; \
     printf 'vault-sync:x:10001:10001::/data:/nonexistent\n' > "$r/etc/passwd"; \
