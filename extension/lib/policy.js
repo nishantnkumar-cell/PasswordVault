@@ -63,20 +63,21 @@ export function featureSettings(stored) {
   return { ...defaults, ...(stored ?? {}) };
 }
 
-/** The page origin and URL path, both from the URL the browser reported. */
-export function pageOf(url) {
-  const origin = originOf(url);
-  if (!origin) return null;
-  return { origin, path: new URL(url).pathname };
-}
-
 const PAGE_WARNINGS = {
-  lookalike: (w) => ({
-    title: `This is not ${w.saved}`,
-    body:
-      `This site's address looks like ${w.saved}, where you have a saved login, but it is a different site. ` +
-      "Secret Vault will not fill your login here. Do not type your password unless you are sure.",
-  }),
+  lookalike: (w) =>
+    w.alsoSaved
+      ? {
+          title: `This site looks like ${w.saved}`,
+          body:
+            `You have logins for this site and for ${w.saved}, and their addresses look alike. ` +
+            `Check the address: one may be a fake. Secret Vault never fills your ${w.saved} login here.`,
+        }
+      : {
+          title: `This is not ${w.saved}`,
+          body:
+            `This site's address looks like ${w.saved}, where you have a saved login, but it is a different site. ` +
+            "Secret Vault will not fill your login here. Do not type your password unless you are sure.",
+        },
   mixedScript: () => ({
     title: "This address mixes alphabets",
     body: "Its name uses letters from more than one alphabet, a trick lookalike sites use. Secret Vault will not fill a login here.",
@@ -106,19 +107,25 @@ export function reuseWarningText(site) {
 }
 
 /**
- * Per-tab limit on password-reuse checks, on top of the page helper's and
- * vaultd's: at most `max` in `windowMs`, at least `gapMs` apart.
+ * Limit on password-reuse checks, on top of the page helper's and vaultd's:
+ * per page origin (which the background script takes from the browser's
+ * tab data) at most `max` in `windowMs` and at least `gapMs` apart, and at
+ * most `overall` in `windowMs` over all origins.
  */
-export function reuseLimiter({ max = 10, windowMs = 600_000, gapMs = 2000 } = {}) {
+export function reuseLimiter({ max = 10, overall = 30, windowMs = 600_000, gapMs = 2000 } = {}) {
   const seen = new Map();
-  return (tabId, now = Date.now()) => {
-    const times = (seen.get(tabId) ?? []).filter((t) => now - t < windowMs);
-    if (times.length >= max || (times.length && now - times.at(-1) < gapMs)) {
-      seen.set(tabId, times);
-      return false;
+  let all = [];
+  return (origin, now = Date.now()) => {
+    all = all.filter((t) => now - t < windowMs);
+    for (const [o, times] of seen) {
+      const fresh = times.filter((t) => now - t < windowMs);
+      if (fresh.length) seen.set(o, fresh);
+      else seen.delete(o);
     }
-    times.push(now);
-    seen.set(tabId, times);
+    const times = seen.get(origin) ?? [];
+    if (all.length >= overall || times.length >= max || (times.length && now - times.at(-1) < gapMs)) return false;
+    seen.set(origin, [...times, now]);
+    all.push(now);
     return true;
   };
 }

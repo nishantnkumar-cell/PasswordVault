@@ -19,16 +19,23 @@ to work yet.
 - **The browser plugin warns on lookalike sites.** When a page's address
   looks like a site you have a login for but is a different one (a Cyrillic
   `а` in `аpple.com`, `paypa1.com`, `rnicrosoft.com`,
-  `paypal.com.evil.example`), it says *This is not paypal.com*, in the popup
-  and under the login field. The vault refuses to fill there, even from a
-  search. Pages on a bare IP address or plain `http` get a warning too and
-  are filled only with a login saved for exactly that address.
+  `paypal.com.evil.example`), the Secret Vault button turns red with **!**, a
+  notification says *This is not paypal.com*, and the popup shows the
+  warning. The vault never fills the real site's login there, even from a
+  search. Two saved sites that look alike both warn. Pages on a bare IP
+  address or plain `http` get a warning too and are filled only with a login
+  saved for exactly that address.
 - **It warns when you type a password saved for another site:** *This is
   your password for paypal.com. Is this really paypal.com?* Only your own
-  typing is checked, and the website cannot read the warning.
+  typing is checked.
+- Nothing is shown inside the web page, so a site cannot see, hide or learn
+  from a warning.
+- **Saving a login on a lookalike** asks first, in a Secret Vault window
+  naming both sites.
 - Both are on to start with; turn them off with **Settings**, **Phishing
-  warnings**. The in-page warning needs the access to websites that
-  suggestions, save offers or passkeys ask for.
+  warnings**. The typed-password warning needs the access to websites that
+  suggestions, save offers or passkeys ask for. The plugin now asks to show
+  notifications when you install or update it.
 - How to: [Phishing warnings](user-guide/04-browser-autofill.md#phishing-warnings).
   Same on Linux, Windows and macOS, in Chrome, Edge and Firefox.
 - Known limits: a company with several names (`paypal-community.com`) or an

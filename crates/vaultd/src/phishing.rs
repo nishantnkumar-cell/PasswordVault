@@ -12,7 +12,9 @@
 //! - [`Reuse`]: whether a password typed into a page is one saved for
 //!   another site, compared in constant time.
 
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -27,6 +29,10 @@ struct Site {
     domain: String,
     label: String,
     folded: String,
+    /// Under a private suffix of the public suffix list (`github.io`,
+    /// `blogspot.com`): its neighbours are other people's sites with names
+    /// of their own, often a letter apart.
+    private: bool,
 }
 
 impl Site {
@@ -37,6 +43,8 @@ impl Site {
             domain: domain.to_owned(),
             folded: fold(&label),
             label,
+            private: psl::suffix(domain.as_bytes()).and_then(|s| s.typ())
+                == Some(psl::Type::Private),
         })
     }
 }
@@ -142,12 +150,7 @@ fn is_localhost(o: &Origin) -> bool {
 }
 
 /// How `page` imitates `saved`, if it does. `page` is not `saved`'s site.
-fn imitates(
-    page: &Origin,
-    page_site: Option<&Site>,
-    path: &str,
-    saved: &Site,
-) -> Option<Lookalike> {
+fn imitates(page: &Origin, page_site: Option<&Site>, saved: &Site) -> Option<Lookalike> {
     let mut found = None;
     let mut note = |l: Lookalike| found = Some(found.map_or(l, |f: Lookalike| f.min(l)));
     if let Some(p) = page_site {
@@ -159,7 +162,10 @@ fn imitates(
             } else if let Some(n) = distance(&p.folded, &saved.folded, 2) {
                 if mixed_script(&p.label) && n <= 2 {
                     note(Lookalike::MixedScript);
-                } else if n <= typo_budget(saved.folded.chars().count()) {
+                } else if !p.private
+                    && !saved.private
+                    && n <= typo_budget(saved.folded.chars().count())
+                {
                     note(Lookalike::Typo);
                 }
             }
@@ -184,14 +190,6 @@ fn imitates(
             note(Lookalike::BrandElsewhere);
         }
     }
-    // The saved site's address in the path: evil.example/www.paypal.com/.
-    let path = path.to_ascii_lowercase();
-    if path
-        .split('/')
-        .any(|seg| seg == saved.domain || seg.ends_with(&format!(".{}", saved.domain)))
-    {
-        note(Lookalike::BrandElsewhere);
-    }
     found
 }
 
@@ -200,38 +198,41 @@ fn brand_in(label: &str, saved: &Site) -> bool {
     saved.folded.chars().count() >= MIN_BRAND && label.split('-').any(|w| fold(w) == saved.folded)
 }
 
-/// Whether the page at `origin` (with URL path `path`) should be trusted
-/// with logins, given the URLs of saved logins. `None` means it may be:
-/// it is a saved site, or it looks like none of them. A page with a login
-/// saved for exactly its origin is always trusted.
+/// Whether the page at `origin` should be trusted with logins, given the
+/// URLs of saved logins. `None` means it may be. A page that looks like a
+/// saved site with another registrable domain is a lookalike even when it
+/// has saved logins of its own (two saved sites that imitate each other);
+/// otherwise a page with a login saved for exactly its origin is trusted.
 pub fn check_page<'a>(
     origin: &str,
-    path: &str,
     saved_urls: impl IntoIterator<Item = &'a str>,
 ) -> Result<Option<PageWarning>, String> {
     let page = Origin::parse(origin).ok_or("that is not a web page")?;
     let saved: Vec<Origin> = saved_urls.into_iter().filter_map(Origin::parse).collect();
+    let page_site = Site::of(&page);
+    let page_domain = page.registrable_domain();
+    let also_saved =
+        page_domain.is_some_and(|d| saved.iter().any(|s| s.registrable_domain() == Some(d)));
+    let mut sites: Vec<Site> = saved
+        .iter()
+        .filter_map(Site::of)
+        .filter(|s| Some(s.domain.as_str()) != page_domain)
+        .collect();
+    sites.sort_by(|a, b| a.domain.cmp(&b.domain));
+    sites.dedup_by(|a, b| a.domain == b.domain);
+    let best = sites
+        .iter()
+        .filter_map(|s| imitates(&page, page_site.as_ref(), s).map(|l| (l, s)))
+        .min_by_key(|(l, _)| *l);
+    if let Some((why, s)) = best {
+        return Ok(Some(PageWarning::Lookalike {
+            saved: s.domain.clone(),
+            why,
+            also_saved,
+        }));
+    }
     if saved.contains(&page) {
         return Ok(None);
-    }
-    let page_site = Site::of(&page);
-    let same_site = page
-        .registrable_domain()
-        .is_some_and(|d| saved.iter().any(|s| s.registrable_domain() == Some(d)));
-    if !same_site {
-        let mut sites: Vec<Site> = saved.iter().filter_map(Site::of).collect();
-        sites.sort_by(|a, b| a.domain.cmp(&b.domain));
-        sites.dedup_by(|a, b| a.domain == b.domain);
-        let best = sites
-            .iter()
-            .filter_map(|s| imitates(&page, page_site.as_ref(), path, s).map(|l| (l, s)))
-            .min_by_key(|(l, _)| *l);
-        if let Some((why, s)) = best {
-            return Ok(Some(PageWarning::Lookalike {
-                saved: s.domain.clone(),
-                why,
-            }));
-        }
     }
     if ip_host(&page.host).is_some() {
         return Ok(Some(PageWarning::IpAddress));
@@ -247,6 +248,15 @@ pub fn check_page<'a>(
         return Ok(Some(PageWarning::MixedScript));
     }
     Ok(None)
+}
+
+/// The site an origin belongs to, for rate limits: its registrable domain,
+/// or its host when it has none.
+pub fn site_key(origin: &str) -> String {
+    match Origin::parse(origin) {
+        Some(o) => o.registrable_domain().unwrap_or(&o.host).to_owned(),
+        None => String::new(),
+    }
 }
 
 /// Whether a saved URL is for the same site as `page`: the same registrable
@@ -290,18 +300,67 @@ impl Reuse {
     }
 }
 
+/// A rate limit per site (registrable domain, from [`site_key`]) with a
+/// smaller one over all sites, so one page can neither use a check as a
+/// guessing tool nor use up the checks every other site needs.
+pub struct Limiter {
+    per_site: usize,
+    overall: usize,
+    window: Duration,
+    sites: HashMap<String, VecDeque<Instant>>,
+    all: VecDeque<Instant>,
+}
+
+impl Limiter {
+    pub fn new(per_site: usize, overall: usize, window: Duration) -> Limiter {
+        Limiter {
+            per_site,
+            overall,
+            window,
+            sites: HashMap::new(),
+            all: VecDeque::new(),
+        }
+    }
+
+    /// Count one check for `site` at `now`, or refuse it.
+    pub fn allow(&mut self, site: &str, now: Instant) -> bool {
+        let window = self.window;
+        let fresh = |q: &mut VecDeque<Instant>| {
+            while q.front().is_some_and(|t| now.duration_since(*t) >= window) {
+                q.pop_front();
+            }
+        };
+        fresh(&mut self.all);
+        self.sites.retain(|_, q| {
+            fresh(q);
+            !q.is_empty()
+        });
+        let mine = self.sites.get(site).map_or(0, VecDeque::len);
+        if mine >= self.per_site || self.all.len() >= self.overall {
+            return false;
+        }
+        self.sites
+            .entry(site.to_owned())
+            .or_default()
+            .push_back(now);
+        self.all.push_back(now);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn check(page: &str, saved: &[&str]) -> Option<PageWarning> {
-        check_page(page, "/", saved.iter().copied()).unwrap()
+        check_page(page, saved.iter().copied()).unwrap()
     }
 
     fn lookalike(saved: &str, why: Lookalike) -> Option<PageWarning> {
         Some(PageWarning::Lookalike {
             saved: saved.into(),
             why,
+            also_saved: false,
         })
     }
 
@@ -393,16 +452,6 @@ mod tests {
         for (page, want) in cases {
             assert_eq!(&check(page, SAVED), want, "{page}");
         }
-        // The saved site's address in the path.
-        assert_eq!(
-            check_page(
-                "https://evil.example",
-                "/www.paypal.com/signin",
-                SAVED.iter().copied()
-            )
-            .unwrap(),
-            lookalike("paypal.com", BrandElsewhere)
-        );
     }
 
     #[test]
@@ -459,7 +508,7 @@ mod tests {
         assert_eq!(check("http://router.lan", &["http://router.lan/"]), None);
         // localhost is for testing on this computer.
         assert_eq!(check("http://localhost:3000", SAVED), None);
-        assert!(check_page("ftp://x.example", "/", SAVED.iter().copied()).is_err());
+        assert!(check_page("ftp://x.example", SAVED.iter().copied()).is_err());
     }
 
     #[test]
@@ -502,16 +551,85 @@ mod tests {
         assert_eq!(check("https://king.com", &["https://bing.com"]), None);
         // No saved logins: nothing to imitate.
         assert_eq!(check("https://paypa1.com", &[]), None);
-        // A path that only mentions a brand.
+    }
+
+    #[test]
+    fn two_saved_sites_that_imitate_each_other_are_flagged() {
+        // A login saved on paypa1.com (by mistake, or a planted one) does
+        // not make it trusted: both sites warn, naming the other.
+        let saved = ["https://www.paypal.com", "https://paypa1.com/login"];
+        let both = |s: &str| {
+            Some(PageWarning::Lookalike {
+                saved: s.into(),
+                why: Lookalike::Confusable,
+                also_saved: true,
+            })
+        };
+        assert_eq!(check("https://paypa1.com", &saved), both("paypal.com"));
         assert_eq!(
-            check_page(
-                "https://news.example",
-                "/2026/paypal-earnings",
-                SAVED.iter().copied()
-            )
-            .unwrap(),
+            check("https://paypa1.com/login", &saved),
+            both("paypal.com")
+        );
+        assert_eq!(check("https://www.paypal.com", &saved), both("paypa1.com"));
+        // Saved sites that look like no other one stay trusted.
+        assert_eq!(check("https://www.paypal.com", &saved[..1]), None);
+    }
+
+    #[test]
+    fn private_suffixes_are_separate_sites_and_not_brands() {
+        // github.io is a public suffix (private section): each user's site
+        // is its own registrable domain.
+        let alice = Origin::parse("https://alice.github.io").unwrap();
+        assert_eq!(alice.registrable_domain(), Some("alice.github.io"));
+        assert!(!same_site(&alice, "https://bob.github.io"));
+        assert!(same_site(&alice, "https://www.alice.github.io"));
+        let saved = ["https://user1.github.io", "https://github.com"];
+        // Neighbours a letter apart under a private suffix are not typos...
+        assert_eq!(check("https://user2.github.io", &saved), None);
+        // ...but a lookalike of the same name still is.
+        assert_eq!(
+            check("https://userl.github.io", &["https://user1.github.io"]),
+            lookalike("user1.github.io", Lookalike::Confusable)
+        );
+        // The suffix itself names no brand: not github.com, nor in front.
+        assert_eq!(check("https://github.io", &saved), None);
+        assert_eq!(check("https://pages.github.io", &saved), None);
+        assert_eq!(
+            check(
+                "https://github.io.evil.example",
+                &["https://user1.github.io"]
+            ),
             None
         );
+        // The hostname-label rule: a saved name as a label in front of another site.
+        assert_eq!(
+            check("https://github.evil.example", &saved),
+            lookalike("github.com", Lookalike::BrandElsewhere)
+        );
+        assert_eq!(
+            site_key("https://a.b.user1.github.io:8443"),
+            "user1.github.io"
+        );
+        assert_eq!(site_key("http://192.0.2.7:8080"), "192.0.2.7");
+    }
+
+    #[test]
+    fn limits_are_per_site_with_an_overall_cap() {
+        let t = Instant::now();
+        let mut l = Limiter::new(2, 5, Duration::from_secs(60));
+        assert!(l.allow("evil.example", t));
+        assert!(l.allow("evil.example", t));
+        // That site is used up; the others are not.
+        assert!(!l.allow("evil.example", t));
+        assert!(l.allow("paypal.com", t));
+        assert!(l.allow("a.example", t));
+        assert!(l.allow("b.example", t));
+        // Five in all: the overall cap.
+        assert!(!l.allow("c.example", t));
+        // A minute on, all is open again.
+        let later = t + Duration::from_secs(60);
+        assert!(l.allow("evil.example", later));
+        assert!(l.allow("c.example", later));
     }
 
     #[test]

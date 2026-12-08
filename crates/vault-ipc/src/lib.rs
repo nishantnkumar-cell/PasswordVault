@@ -307,13 +307,14 @@ pub enum Request {
         username: String,
         password: Secret,
     },
-    /// Whether the page at `origin` (with this URL `path`) should be trusted
-    /// with logins: answers [`Response::PageCheck`]. The caller must take
-    /// both from the browser, never from page content.
-    CheckPage { origin: String, path: String },
+    /// Whether the page at `origin` should be trusted with logins: answers
+    /// [`Response::PageCheck`]. The caller must take the origin from the
+    /// browser, never from page content. Cached and rate-limited per site.
+    CheckPage { origin: String },
     /// Whether `password`, typed by hand into a page at `origin`, is the
     /// password of a login saved for another site (another registrable
-    /// domain): answers [`Response::Reused`] with that site. Rate-limited.
+    /// domain): answers [`Response::Reused`] with that site. Rate-limited
+    /// per site and overall.
     CheckReuse { origin: String, password: Secret },
     /// Current TOTP code for an item.
     Totp { id: ItemId },
@@ -995,8 +996,13 @@ pub enum Response {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum PageWarning {
     /// The address looks like `saved`, a site (registrable domain) with
-    /// saved logins, but is another one.
-    Lookalike { saved: String, why: Lookalike },
+    /// saved logins, but is another one. `also_saved`: the page's own site
+    /// has saved logins too (two saved sites imitate each other).
+    Lookalike {
+        saved: String,
+        why: Lookalike,
+        also_saved: bool,
+    },
     /// An internationalized address that mixes alphabets.
     MixedScript,
     /// The address is a bare IP address.
@@ -1013,8 +1019,9 @@ pub enum Lookalike {
     Confusable,
     /// Mixes alphabets and is close to the saved name.
     MixedScript,
-    /// The saved name appears in front of, or in the path of, another site
-    /// (`paypal.com.evil.example`, `accounts-google.com.example`).
+    /// The saved name appears in front of another site, or as a word of
+    /// its name (`paypal.com.evil.example`, `accounts-google.com.example`,
+    /// `paypal-secure.com`).
     BrandElsewhere,
     /// One or two letters away from the saved name.
     Typo,

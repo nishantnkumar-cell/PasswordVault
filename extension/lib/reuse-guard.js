@@ -6,13 +6,14 @@
 // A page must not be able to use the check to guess at saved passwords, so
 // a check happens only:
 // - after a real input event from the user (`isTrusted`: typing, pasting or
-//   dropping), never after a page script set the value;
-// - once the user stops typing for `debounceMs`, and only if the field still
-//   holds what the user's last input left in it (nothing is kept after);
-// - for at least `minLength` characters, at most
-//   `maxPerPage` times per page and `minGapMs` apart.
-// The answer goes to the background script, which shows any warning in the
-// extension's own frame; nothing comes back that the page could read.
+//   dropping), never after a page script's event or the extension's fill;
+// - on the value read in that event's handler, synchronously: what a page
+//   script puts in the field afterwards is never read;
+// - once the user stops typing for `debounceMs`, for at least `minLength`
+//   characters, at most `maxPerPage` times per page and `minGapMs` apart.
+// Nothing comes back: the background script shows any warning on the
+// toolbar button, in the popup and in a notification, none of which the
+// page can see.
 
 (() => {
   const INPUT_TYPES = /^(insert|delete)/;
@@ -24,13 +25,14 @@
     return function onInput(event, field) {
       if (!event || event.isTrusted !== true) return;
       if (typeof event.inputType === "string" && !INPUT_TYPES.test(event.inputType)) return;
+      // The only read of the field: here, in the trusted event's handler.
       const typed = field.value;
       if (timer !== null) clearTimer(timer);
+      timer = null;
+      if (typeof typed !== "string" || typed.length < minLength) return;
       const fire = () => {
         timer = null;
-        // A page script changed the value since the user's input.
-        if (field.value !== typed) return;
-        if (typeof typed !== "string" || typed.length < minLength || checks >= maxPerPage) return;
+        if (checks >= maxPerPage) return;
         // Too soon after the last check: try again when the gap is over.
         const wait = lastAt + minGapMs - now();
         if (wait > 0) {

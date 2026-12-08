@@ -176,8 +176,10 @@ async function showSite() {
   }
   $("site-state").textContent = r.origin?.startsWith("https:") ? "Unlocked · secure connection" : "Unlocked";
   // vaultd flagged this page: a lookalike of a saved site, an IP address or plain http.
-  $("warning").hidden = !r.warning;
-  if (r.warning) $("warning").replaceChildren(el("b", { textContent: r.warning.title }), el("span", { textContent: r.warning.body }));
+  // And a password typed here that is saved for another site.
+  const shown = [r.warning, r.reuse].filter(Boolean);
+  $("warning").hidden = !shown.length;
+  $("warning").replaceChildren(...shown.flatMap((w) => [el("b", { textContent: w.title }), el("span", { textContent: w.body })]));
   const passkeys = r.items.filter((i) => i.kind === "passkey");
   const others = r.items.filter((i) => i.kind !== "passkey");
   logins.append(...others.map(loginRow));
@@ -242,7 +244,7 @@ async function showSettings(status) {
   };
   $("warnings-text").textContent = r.access
     ? "Warn on lookalike sites and when you type a password saved for another site."
-    : "Works once one of the settings above gives access to websites.";
+    : "Warns on lookalike sites. The warning about a password from another site needs access to websites (one of the settings above).";
   for (const feature of ["suggestions", "save", "passkeys"]) {
     const on = r.features[feature] && r.access;
     const sw = $(feature);

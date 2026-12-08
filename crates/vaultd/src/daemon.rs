@@ -1,7 +1,7 @@
 //! Request handling: authorization, unlock with rate limiting, the vault
 //! operations, rollback refusal and idle lock.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -76,8 +76,11 @@ pub struct Daemon {
     /// Shared collections, open while the vault is unlocked.
     shared: crate::shared::Shared,
     shared_check: Option<Instant>,
-    /// When the last password-reuse checks were made, for their rate limit.
-    reuse_checks: VecDeque<Instant>,
+    /// Rate limits for password-reuse checks and page checks, per site.
+    reuse_limit: phishing::Limiter,
+    check_limit: phishing::Limiter,
+    /// Page checks by origin, with when: cleared on every write and lock.
+    page_cache: HashMap<String, (Instant, Option<PageWarning>)>,
 }
 
 /// A locked vault's key kept for quick unlock (format.md section 4.6). The
@@ -203,23 +206,35 @@ fn kind(f: &Factor) -> &'static str {
 
 /// At most this many logins answer a search.
 const SEARCH_LIMIT: usize = 50;
-/// Password-reuse checks allowed per [`REUSE_WINDOW`], so a page cannot use
-/// them to guess at saved passwords.
-const REUSE_CHECKS: usize = 10;
-const REUSE_WINDOW: Duration = Duration::from_secs(60);
+/// Password-reuse checks allowed per site and in all per [`LIMIT_WINDOW`],
+/// so a page cannot use them to guess at saved passwords, nor use up the
+/// checks other sites need.
+const REUSE_PER_SITE: usize = 6;
+const REUSE_OVERALL: usize = 20;
+/// Page checks that are not answered from the cache, per site and in all.
+const CHECKS_PER_SITE: usize = 30;
+const CHECKS_OVERALL: usize = 120;
+const LIMIT_WINDOW: Duration = Duration::from_secs(60);
+/// How long a page check is kept (writes and locking clear it sooner).
+const PAGE_CACHE_FOR: Duration = Duration::from_secs(30);
+const PAGE_CACHE_MAX: usize = 256;
 
 /// What [`Daemon::begin_save_login`] did.
 pub enum SaveLogin {
     /// Saved, or nothing to save.
     Done(Response),
-    /// A new password for a saved login: ask before changing it.
+    /// A new password for a saved login, or any login from a page that
+    /// looks like another saved site: ask first.
     Ask {
         approver: Arc<dyn Approver>,
         client: String,
-        id: ItemId,
+        /// The saved login to change; `None` adds a new one.
+        id: Option<ItemId>,
         item: ItemData,
         /// Title and username, for the window.
         describe: String,
+        /// The saved site the page looks like, for the window.
+        like: Option<String>,
     },
 }
 
@@ -321,7 +336,9 @@ impl Daemon {
             app_declined: HashMap::new(),
             shared: crate::shared::Shared::new(Path::new(".")),
             shared_check: None,
-            reuse_checks: VecDeque::new(),
+            reuse_limit: phishing::Limiter::new(REUSE_PER_SITE, REUSE_OVERALL, LIMIT_WINDOW),
+            check_limit: phishing::Limiter::new(CHECKS_PER_SITE, CHECKS_OVERALL, LIMIT_WINDOW),
+            page_cache: HashMap::new(),
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -417,6 +434,7 @@ impl Daemon {
 
     /// Write the vault an item lives in.
     fn save_at(&mut self, place: Option<[u8; 16]>) -> R<()> {
+        self.page_cache.clear();
         match place {
             None => self.save(),
             Some(c) => {
@@ -604,6 +622,7 @@ impl Daemon {
     /// open, keep the vault key wrapped under a fresh random key first.
     pub fn lock(&mut self) {
         self.shared.open.clear();
+        self.page_cache.clear();
         let Some(v) = self.vault.take() else {
             return;
         };
@@ -1143,7 +1162,7 @@ impl Daemon {
         }
         // Never on a lookalike, an IP address or plain http: the window
         // would ask the user to approve the very fill phishing wants.
-        if let Some(w) = self.page_warning(origin, "")? {
+        if let Some(w) = self.page_warning(origin)? {
             return Err(refusal(&w));
         }
         let a = self.claim_prompt(
@@ -1194,6 +1213,13 @@ impl Daemon {
         if secret.is_empty() {
             return Err("there is no password to save".into());
         }
+        // A page that looks like another saved site never gets a login
+        // saved (and so trusted) without the user's yes in the window,
+        // which names both sites.
+        let like = match self.page_warning(origin)? {
+            Some(PageWarning::Lookalike { saved, .. }) => Some(saved),
+            _ => None,
+        };
         let saved: Vec<(ItemId, ItemData)> = self.items_where(|it| {
             it.kind == ItemKind::Login
                 && it.username == username
@@ -1217,9 +1243,10 @@ impl Daemon {
             return Ok(SaveLogin::Ask {
                 approver: a,
                 client: name,
-                id,
+                id: Some(id),
                 item: new,
                 describe,
+                like,
             });
         }
         let title = title.trim();
@@ -1239,6 +1266,25 @@ impl Daemon {
             // Only `localhost` gets this far over plain http.
             allow_http: origin.starts_with("http://"),
         }];
+        if like.is_some() {
+            let a = self.claim_prompt(
+                "saving a login on a site that looks like another saved one needs vaultd's \
+                 confirmation window, which this daemon cannot show",
+            )?;
+            let describe = if item.username.is_empty() {
+                format!("\u{201c}{}\u{201d}", item.title)
+            } else {
+                format!("\u{201c}{}\u{201d} ({})", item.title, item.username)
+            };
+            return Ok(SaveLogin::Ask {
+                approver: a,
+                client: name,
+                id: None,
+                item,
+                describe,
+                like,
+            });
+        }
         let id = self.put_item(None, item)?;
         Ok(SaveLogin::Done(Response::ItemSaved { id }))
     }
@@ -1247,17 +1293,18 @@ impl Daemon {
     /// the user said yes.
     pub fn end_save_login(
         &mut self,
-        id: ItemId,
+        id: Option<ItemId>,
         item: ItemData,
         answer: Result<bool, String>,
     ) -> Response {
         self.finish_prompt(&answer);
         match answer {
-            Ok(true) if self.vault.is_some() => match self.put_item(Some(id), item) {
+            Ok(true) if self.vault.is_some() => match self.put_item(id, item) {
                 Ok(id) => Response::ItemSaved { id },
                 Err(m) => Response::Error(m),
             },
             Ok(true) => Response::Error("the vault was locked while you were asked".into()),
+            Ok(false) if id.is_none() => Response::Error("the login was not saved".into()),
             Ok(false) => Response::Error("the password was not changed".into()),
             Err(m) => Response::Error(format!("could not show the confirmation window: {m}")),
         }
@@ -2254,6 +2301,7 @@ impl Daemon {
 
     /// Encode and write the unlocked vault. Refused after a rollback.
     fn save(&mut self) -> R<()> {
+        self.page_cache.clear();
         if self.rollback {
             return Err("the vault file is older than one this daemon saw before (possible rollback); writes are refused".into());
         }
@@ -2369,22 +2417,31 @@ impl Daemon {
         if item.kind != ItemKind::Login || !item.urls.iter().any(|u| may_fill(u, origin)) {
             return Err("this item is not bound to that site".into());
         }
-        // A flagged page (a lookalike, an IP address, plain http) gets a
-        // login only when this one is saved for exactly its origin.
-        let exact = Origin::parse(origin).is_some_and(|page| {
-            item.urls
-                .iter()
-                .any(|u| Origin::parse(&u.url).as_ref() == Some(&page))
-        });
-        if !exact && let Some(w) = self.page_warning(origin, "")? {
-            return Err(refusal(&w));
+        match self.page_warning(origin)? {
+            // The item is this page's own site's (`may_fill`); another
+            // site's login is never filled on a lookalike.
+            None | Some(PageWarning::Lookalike { .. }) => Ok(item),
+            // An IP address, plain http or mixed alphabets: only a login
+            // saved for exactly this origin.
+            Some(w) => {
+                let exact = Origin::parse(origin).is_some_and(|page| {
+                    item.urls
+                        .iter()
+                        .any(|u| Origin::parse(&u.url).as_ref() == Some(&page))
+                });
+                if exact { Ok(item) } else { Err(refusal(&w)) }
+            }
         }
-        Ok(item)
     }
 
     /// What [`phishing::check_page`] says about a page, against the URLs
-    /// of every saved login.
-    fn page_warning(&mut self, origin: &str, path: &str) -> R<Option<PageWarning>> {
+    /// of every saved login; kept for [`PAGE_CACHE_FOR`].
+    fn page_warning(&mut self, origin: &str) -> R<Option<PageWarning>> {
+        if let Some((at, w)) = self.page_cache.get(origin)
+            && at.elapsed() < PAGE_CACHE_FOR
+        {
+            return Ok(w.clone());
+        }
         let mut urls = Vec::new();
         for (id, _) in self.all_ids()? {
             let Ok(it) = self.item(&id) else { continue };
@@ -2392,31 +2449,54 @@ impl Daemon {
                 urls.extend(it.urls.iter().map(|u| u.url.clone()));
             }
         }
-        phishing::check_page(origin, path, urls.iter().map(String::as_str))
+        let w = phishing::check_page(origin, urls.iter().map(String::as_str))?;
+        if self.page_cache.len() >= PAGE_CACHE_MAX {
+            self.page_cache.clear();
+        }
+        self.page_cache
+            .insert(origin.to_owned(), (Instant::now(), w.clone()));
+        Ok(w)
+    }
+
+    /// [`Self::page_warning`] for a client's `CheckPage`: what is not in
+    /// the cache counts against the page check limits.
+    fn check_page(&mut self, origin: &str) -> R<Option<PageWarning>> {
+        let cached = self
+            .page_cache
+            .get(origin)
+            .is_some_and(|(at, _)| at.elapsed() < PAGE_CACHE_FOR);
+        if !cached
+            && !self
+                .check_limit
+                .allow(&phishing::site_key(origin), Instant::now())
+        {
+            return Err("too many page checks; try again in a minute".into());
+        }
+        self.page_warning(origin)
     }
 
     /// The site of a login saved for another site whose password is
     /// `typed`; `None` when there is none, or when the same password is
-    /// saved for this page's own site too (reused on purpose).
+    /// saved for this page's own site too (reused on purpose). On a page
+    /// that looks like another saved site, that site's password is always
+    /// reported, saved here too or not.
     fn reused_elsewhere(&mut self, origin: &str, typed: &str) -> R<Option<String>> {
-        let now = Instant::now();
-        while self
-            .reuse_checks
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= REUSE_WINDOW)
+        if !self
+            .reuse_limit
+            .allow(&phishing::site_key(origin), Instant::now())
         {
-            self.reuse_checks.pop_front();
-        }
-        if self.reuse_checks.len() >= REUSE_CHECKS {
             return Err("too many password checks; try again in a minute".into());
         }
-        self.reuse_checks.push_back(now);
         let page = Origin::parse(origin).ok_or("that is not a web page")?;
         if typed.is_empty() {
             return Ok(None);
         }
+        let imitated = match self.page_warning(origin)? {
+            Some(PageWarning::Lookalike { saved, .. }) => Some(saved),
+            _ => None,
+        };
         let typed = phishing::Reuse::new(typed);
-        let (mut elsewhere, mut here) = (None, false);
+        let (mut elsewhere, mut here, mut imitated_hit) = (None, false, false);
         // Every login is compared, match or not, so the time taken says
         // nothing about where a match is.
         for (id, _) in self.all_ids()? {
@@ -2427,9 +2507,16 @@ impl Daemon {
             let same = typed.matches(&it.password);
             if it.urls.iter().any(|u| phishing::same_site(&page, &u.url)) {
                 here |= same;
-            } else if same && elsewhere.is_none() {
-                elsewhere = it.urls.iter().find_map(|u| phishing::site_name(&u.url));
+            } else if same {
+                let site = it.urls.iter().find_map(|u| phishing::site_name(&u.url));
+                imitated_hit |= site.is_some() && site == imitated;
+                if elsewhere.is_none() {
+                    elsewhere = site;
+                }
             }
+        }
+        if imitated_hit {
+            return Ok(imitated);
         }
         Ok(elsewhere.filter(|_| !here))
     }
@@ -2829,9 +2916,7 @@ impl Daemon {
             Request::GetForFillElsewhere { .. } | Request::SaveLogin { .. } => {
                 Err("this goes through the server's confirmation window".into())
             }
-            Request::CheckPage { origin, path } => {
-                Ok(Response::PageCheck(self.page_warning(&origin, &path)?))
-            }
+            Request::CheckPage { origin } => Ok(Response::PageCheck(self.check_page(&origin)?)),
             Request::CheckReuse { origin, password } => {
                 Ok(Response::Reused(self.reused_elsewhere(&origin, &password)?))
             }

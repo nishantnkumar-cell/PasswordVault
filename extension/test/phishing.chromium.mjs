@@ -1,8 +1,9 @@
-// Chromium check that a page cannot read Secret Vault's phishing warnings.
-// The stand-in native host says the page is a lookalike of paypal.com and
-// that any typed password is the one saved for paypal.com. The warning
-// appears in the extension's own frame; the page sees an iframe but cannot
-// read a word of it, and a value the page sets itself is never checked.
+// Chromium check that a page can learn nothing from Secret Vault's phishing
+// warnings. The stand-in native host says the page is a lookalike of
+// paypal.com and that any typed password is the one saved for paypal.com.
+// The warnings must appear on the toolbar button (and in the popup and a
+// notification), while the page's DOM never changes; and a page script's
+// own focus and input events (isTrusted false) must trigger nothing at all.
 // Needs playwright-core and its Chromium:
 //   PLAYWRIGHT_CORE=/path/to/playwright-core node test/phishing.chromium.mjs
 import assert from "node:assert/strict";
@@ -32,7 +33,8 @@ const id = [...createHash("sha256").update(ext).digest("hex").slice(0, 32)]
   .join("");
 
 // The stand-in native host: logs each message type, answers as a vault
-// that holds a login for paypal.com.
+// that holds a login for paypal.com (and one for this page, so that
+// suggestions would show if a focus reached it).
 const log = join(work, "host.log");
 const hostScript = join(work, "host.mjs");
 writeFileSync(
@@ -41,9 +43,9 @@ writeFileSync(
 import { appendFileSync } from "node:fs";
 const answers = {
   status: { ok: true, paired: true, initialized: true, unlocked: true },
-  check: { ok: true, warning: { kind: "lookalike", saved: "paypal.com", why: "confusable" } },
+  check: { ok: true, warning: { kind: "lookalike", saved: "paypal.com", why: "confusable", alsoSaved: false } },
   reuse: { ok: true, site: "paypal.com" },
-  find: { ok: true, items: [] },
+  find: { ok: true, items: [{ id: "00112233445566778899aabbccddeeff", kind: "login", title: "Here", subtitle: "me" }] },
 };
 const chunks = [];
 process.stdin.on("data", (d) => {
@@ -74,21 +76,18 @@ const profileHosts = join(work, "profile", "NativeMessagingHosts");
 mkdirSync(profileHosts, { recursive: true });
 writeFileSync(join(profileHosts, "dev.passwordvault.host.json"), readFileSync(hostManifest));
 
+// The page records every change to its DOM after it has loaded.
 const page = `<!doctype html><title>Sign in</title>
-<form><input name="user" autocomplete="username"><input id="pw" type="password" name="pw"></form>
 <script>
-// Everything this page could find out about the warning.
-window.snoop = () => {
-  const frames = [...document.querySelectorAll("iframe")];
-  return frames.map((f) => {
-    let doc = "unreadable";
-    try { doc = f.contentDocument ? f.contentDocument.body.innerText : "unreadable"; } catch { doc = "unreadable"; }
-    let win = "unreadable";
-    try { win = String(f.contentWindow.document.body.innerText); } catch { win = "unreadable"; }
-    return { doc, win, src: f.src, text: document.documentElement.innerText, html: document.documentElement.outerHTML };
-  });
-};
-</script>`;
+window.changes = [];
+// Once the page itself is built: every later change is someone else's.
+addEventListener("DOMContentLoaded", () =>
+  new MutationObserver((list) => {
+    for (const m of list) window.changes.push(m.type + " " + (m.target.nodeName || ""));
+  }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }),
+);
+</script>
+<form><input name="user" autocomplete="username"><input id="pw" type="password" name="pw"></form>`;
 const server = createServer((req, res) => res.end(page));
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://localhost:${server.address().port}/signin`;
@@ -103,64 +102,55 @@ try {
   let [worker] = ctx.serviceWorkers();
   worker ??= await ctx.waitForEvent("serviceworker");
   assert.ok(worker.url().startsWith(`chrome-extension://${id}/`), `extension ID ${worker.url()}`);
-
-  // Only the phishing warnings on (their default), as a fresh install with
-  // access given.
   const settings = await ctx.newPage();
   await settings.goto(`chrome-extension://${id}/popup.html`);
-  await settings.evaluate(() =>
-    chrome.storage.local.set({ features: { suggestions: false, save: false, passkeys: false, warnings: true }, migrated: true }),
-  );
-  await settings.waitForTimeout(1000);
+  const setFeatures = async (features) => {
+    await settings.evaluate((f) => chrome.storage.local.set({ features: f, migrated: true }), features);
+    await settings.waitForTimeout(1000);
+  };
+  const badge = () =>
+    worker.evaluate(async (u) => {
+      const [t] = await chrome.tabs.query({ url: u });
+      return t ? chrome.action.getBadgeText({ tabId: t.id }) : null;
+    }, url);
+  const changes = (tab) => tab.evaluate(() => ({ changes: window.changes, frames: document.querySelectorAll("iframe").length }));
 
+  // 1. Suggestions and warnings on. A page script's own focus and input
+  //    events (isTrusted false) reach nothing: no suggestions, no checks.
+  await setFeatures({ suggestions: true, save: false, passkeys: false, warnings: true });
   const tab = await ctx.newPage();
   await tab.goto(url);
-
-  const checkUnreadable = async (what) => {
-    const seen = await tab.evaluate(() => window.snoop());
-    assert.equal(seen.length, 1, `${what}: one frame`);
-    for (const s of seen) {
-      assert.equal(s.doc, "unreadable", `${what}: the frame's document`);
-      assert.equal(s.win, "unreadable", `${what}: the frame's window`);
-      assert.ok(!s.text.includes("paypal") && !s.html.includes("paypal"), `${what}: the page's own text`);
-      assert.ok(!s.src.includes("paypal"), `${what}: the frame's address`);
-    }
-  };
-  const warnFrame = async () => {
-    await tab.waitForSelector("iframe", { timeout: 10000 });
-    const f = tab.frames().find((x) => x.url().endsWith("/warn.html"));
-    assert.ok(f, "the warning is the extension's warn.html");
-    await f.waitForFunction(() => document.getElementById("body").textContent.length > 0);
-    return f;
-  };
-
-  // The page is a lookalike: the warning appears when a login field gets the focus.
-  await tab.click("#pw");
-  const lookalike = await warnFrame();
-  assert.match(await lookalike.textContent("#title"), /This is not paypal\.com/);
-  await checkUnreadable("lookalike warning");
-  await lookalike.click("#close");
-  await tab.waitForFunction(() => !document.querySelector("iframe"));
-
-  // A value the page sets itself, even with an input event, is never checked.
+  await tab.waitForTimeout(1500);
+  const quiet = asked().length;
   await tab.evaluate(() => {
     const pw = document.getElementById("pw");
+    pw.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     pw.value = "set-by-the-page";
     pw.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "e" }));
   });
-  await tab.waitForTimeout(2000);
-  assert.ok(!asked().includes("reuse"), "the page's own value reached the vault");
+  await tab.waitForTimeout(2500);
+  assert.deepEqual(asked().slice(quiet), [], "a page script's events reached the vault host");
+  assert.deepEqual(await changes(tab), { changes: [], frames: 0 });
 
-  // The user types a password saved for paypal.com: the warning names it,
-  // in the frame only.
-  await tab.fill("#pw", "");
-  await tab.focus("#pw");
+  // 2. Warnings only (the default). The page is a lookalike: the toolbar
+  //    button shows it as soon as the page loads; the page sees nothing.
+  await setFeatures({ suggestions: false, save: false, passkeys: false, warnings: true });
+  await tab.goto(url);
+  await tab.waitForFunction(() => document.readyState === "complete");
+  for (let i = 0; i < 50 && (await badge()) !== "!"; i++) await tab.waitForTimeout(200);
+  assert.equal(await badge(), "!", "the lookalike warning is on the toolbar button");
+  assert.ok(asked().includes("check"));
+
+  // 3. The user types a password saved for paypal.com: checked, warned
+  //    about outside the page, and the page's DOM still never changed.
+  await tab.click("#pw");
   await tab.keyboard.type("typed-by-the-user", { delay: 20 });
-  const reuse = await warnFrame();
-  assert.match(await reuse.textContent("#body"), /This is your password for paypal\.com\. Is this really paypal\.com\?/);
+  for (let i = 0; i < 50 && !asked().includes("reuse"); i++) await tab.waitForTimeout(200);
   assert.ok(asked().includes("reuse"), "the typed password was checked");
-  await checkUnreadable("reuse warning");
-  console.log("the page saw both warnings' frames but could read neither");
+  await tab.waitForTimeout(1000);
+  assert.deepEqual(await changes(tab), { changes: [], frames: 0 }, "the page saw a change");
+  assert.equal(await badge(), "!");
+  console.log("both warnings fired; the page's DOM never changed and its own events triggered nothing");
 } finally {
   await ctx.close();
   server.close();

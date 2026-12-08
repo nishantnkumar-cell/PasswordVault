@@ -43,10 +43,3 @@ footer button { min-height: 28px; border: 0; background: transparent; color: var
 .row button { flex: 1; min-height: 40px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
 #message { color: var(--muted); }
 #message:empty { display: none; }
-
-/* The phishing warning (warn.html). */
-#warn { display: flex; flex-direction: column; gap: 10px; height: 100%; padding: 16px; background: var(--ground); border-left: 5px solid #c62828; }
-#warn h1 { margin: 0; font-size: 16px; color: #b71c1c; }
-#warn p { margin: 0; color: var(--ink); line-height: 1.4; }
-#warn .row { margin-top: auto; }
-@media (prefers-color-scheme: dark) { #warn h1 { color: #ff8a80; } }

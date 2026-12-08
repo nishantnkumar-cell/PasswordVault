@@ -90,11 +90,9 @@ enum HostRequest {
         secret: Zeroizing<String>,
     },
     /// Whether the page should be trusted with logins (lookalikes, IP
-    /// addresses, plain http). `path` is the URL's path, from the browser.
+    /// addresses, plain http).
     Check {
         origin: String,
-        #[serde(default)]
-        path: String,
     },
     /// Whether a password the user typed into the page is saved for
     /// another site. Answers only that site, never the password.
@@ -217,7 +215,7 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             username,
             password: secret,
         },
-        HostRequest::Check { origin, path } => Request::CheckPage { origin, path },
+        HostRequest::Check { origin } => Request::CheckPage { origin },
         HostRequest::Reuse { origin, secret } => Request::CheckReuse {
             origin,
             password: secret,
@@ -320,8 +318,12 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
 /// A page warning as the extension reads it.
 fn warning_json(w: &PageWarning) -> Value {
     match w {
-        PageWarning::Lookalike { saved, why } => {
-            json!({ "kind": "lookalike", "saved": saved, "why": why.name() })
+        PageWarning::Lookalike {
+            saved,
+            why,
+            also_saved,
+        } => {
+            json!({ "kind": "lookalike", "saved": saved, "why": why.name(), "alsoSaved": also_saved })
         }
         PageWarning::MixedScript => json!({ "kind": "mixedScript" }),
         PageWarning::IpAddress => json!({ "kind": "ipAddress" }),
@@ -671,25 +673,23 @@ mod tests {
     fn page_checks_and_reuse_checks_go_out_as_plain_answers() {
         use vault_ipc::Lookalike;
         let req: HostRequest = serde_json::from_value(json!({
-            "type": "check", "origin": "https://paypa1.com", "path": "/signin",
+            "type": "check", "origin": "https://paypa1.com",
         }))
         .unwrap();
         let out = handle(req, &mut |r| {
-            let Request::CheckPage { origin, path } = r else {
+            let Request::CheckPage { origin } = r else {
                 panic!("CheckPage expected")
             };
-            assert_eq!(
-                (origin.as_str(), path.as_str()),
-                ("https://paypa1.com", "/signin")
-            );
+            assert_eq!(origin, "https://paypa1.com");
             Response::PageCheck(Some(PageWarning::Lookalike {
                 saved: "paypal.com".into(),
                 why: Lookalike::Confusable,
+                also_saved: false,
             }))
         });
         assert_eq!(
             out["warning"],
-            json!({ "kind": "lookalike", "saved": "paypal.com", "why": "confusable" })
+            json!({ "kind": "lookalike", "saved": "paypal.com", "why": "confusable", "alsoSaved": false })
         );
         let req: HostRequest =
             serde_json::from_value(json!({ "type": "check", "origin": "https://192.0.2.7" }))
