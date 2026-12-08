@@ -23,7 +23,7 @@ pub const MEMBER_SETTING_PREFIX: &str = "member/";
 /// Most members, owner included.
 pub const MAX_MEMBERS: usize = 16;
 const MAX_NAME: usize = 64;
-const SIGN_CONTEXT: &[u8] = b"secret-vault/collection/v1";
+pub(crate) const SIGN_CONTEXT: &[u8] = b"secret-vault/collection/v1";
 
 /// What the owner signs.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
