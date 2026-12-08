@@ -222,11 +222,6 @@ pub enum SaveLogin {
 pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, Touch ID or \
      Windows Hello is set up for the vault";
 
-/// An old Windows TPM slot (`VWTPM1`): kept in the file, never unlocks.
-fn old_tpm_slot(f: &Factor) -> bool {
-    matches!(f, Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob))
-}
-
 /// See [`SlotInfo::warning`].
 fn slot_warning(f: &Factor) -> Option<String> {
     match f {
@@ -2143,7 +2138,7 @@ impl Daemon {
             .slots()
             .filter(|m| fits(&m.factor, method))
             .cloned()
-            .partition(|m| old_tpm_slot(&m.factor));
+            .partition(|m| m.factor.is_old_windows_tpm());
         if candidates.is_empty() {
             return Err((
                 if old.is_empty() {
@@ -2641,6 +2636,9 @@ impl Daemon {
                 let mut creds = Vec::with_capacity(keep.len());
                 for (id, method) in &keep {
                     let meta = metas.iter().find(|m| &m.id == id).ok_or("no such slot")?;
+                    if meta.factor.is_old_windows_tpm() {
+                        return Err(vault_hw::OLD_WIN_TPM_NOT_KEPT.into());
+                    }
                     creds.push((*id, self.credential(&meta.factor, method)?));
                 }
                 let pairs: Vec<(SlotId, Unlock<'_>)> =
@@ -2649,7 +2647,19 @@ impl Daemon {
                 let removed = v.revoke(rng, &pairs).map_err(e)?;
                 drop(pairs);
                 self.save()?;
-                Ok(Response::Revoked { removed })
+                let old_windows_removed = removed
+                    .iter()
+                    .filter(|id| {
+                        metas
+                            .iter()
+                            .any(|m| &m.id == *id && m.factor.is_old_windows_tpm())
+                    })
+                    .copied()
+                    .collect();
+                Ok(Response::Revoked {
+                    removed,
+                    old_windows_removed,
+                })
             }
             req @ (Request::SharingIdentity { .. }
             | Request::Collections

@@ -170,11 +170,6 @@ pub struct SlotInfo {
     pub warning: Option<String>,
 }
 
-/// How an old Windows TPM slot is named; the same words as
-/// `vault_hw::OLD_WIN_TPM_SLOT` on the desktop.
-const OLD_WIN_TPM_SLOT: &str =
-    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
-
 fn slot_infos<'a>(
     slots: impl Iterator<Item = &'a vault_core::KeyslotMeta>,
     label: impl Fn(&SlotId) -> String,
@@ -188,14 +183,15 @@ fn slot_infos<'a>(
                 Factor::Recovery => ("recovery code", true),
                 _ => ("other", false),
             };
-            let old_tpm =
-                matches!(&m.factor, Factor::PasswordTpm { blob, .. } if blob.starts_with(b"VWTPM1"));
             SlotInfo {
                 id: hex(&m.id),
                 label: label(&m.id),
                 factor: factor.into(),
                 usable_here,
-                warning: old_tpm.then(|| OLD_WIN_TPM_SLOT.into()),
+                warning: m
+                    .factor
+                    .is_old_windows_tpm()
+                    .then(|| vault_core::OLD_WIN_TPM_SLOT.into()),
             }
         })
         .collect()
@@ -569,14 +565,15 @@ fn detail(id: &ItemId, item: &ItemData) -> ItemDetail {
 
 /// See [`ItemDetail::not_quantum_safe`]; the same words as the desktop.
 fn quantum_note(item: &ItemData) -> Option<String> {
-    let desc = match &item.key {
-        Some(KeyData::Ssh { .. }) => Some("SSH".to_owned()),
-        Some(KeyData::OpenPgp { tsk, .. }) => {
-            Some(format!("OpenPGP {}", manage::pgp_algorithm(tsk)?))
-        }
+    use vault_ipc::KeyFamily;
+    let family = match &item.key {
+        Some(KeyData::Ssh { .. }) => Some(KeyFamily::Ssh),
+        Some(KeyData::OpenPgp { tsk, .. }) => Some(KeyFamily::OpenPgp {
+            post_quantum: manage::pgp_is_post_quantum(tsk)?,
+        }),
         Some(KeyData::Passkey(_)) | None => None,
     };
-    vault_ipc::not_quantum_safe(item.kind, desc.as_deref()).map(Into::into)
+    vault_ipc::quantum_note(item.kind, family).map(Into::into)
 }
 
 /// Apply `edit` over `item` (a new empty item, or the stored one so its

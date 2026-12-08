@@ -1482,6 +1482,13 @@ fn main() {
             let mut keep = Vec::new();
             for s in list.split(',') {
                 let (id, info) = resolve(all.iter().map(|i| (i.id, i.clone())), s.trim());
+                if info.warning.as_deref() == Some(vault_core::OLD_WIN_TPM_SLOT) {
+                    die(format!(
+                        "slot {}: {}",
+                        short(&id),
+                        vault_hw::OLD_WIN_TPM_NOT_KEPT
+                    ));
+                }
                 eprintln!("Prove slot {} ({}, {}):", short(&id), info.kind, info.label);
                 let m = match info.kind.as_str() {
                     "recovery" => vec!["--recovery".to_string()],
@@ -1495,12 +1502,21 @@ fn main() {
                 };
                 keep.push((id, method(&m)));
             }
-            let Response::Revoked { removed } = c.call(Request::Revoke { keep }) else {
+            let Response::Revoked {
+                removed,
+                old_windows_removed,
+            } = c.call(Request::Revoke { keep })
+            else {
                 die("unexpected response")
             };
             println!("Vault key rotated. Removed {} slot(s):", removed.len());
             for id in removed {
-                println!("  {}", short(&id));
+                let old = if old_windows_removed.contains(&id) {
+                    "  (old Windows Hello slot, no longer used)"
+                } else {
+                    ""
+                };
+                println!("  {}{old}", short(&id));
             }
             println!("Copies of the old file can still be opened with the old factors.");
         }
@@ -1886,9 +1902,17 @@ impl QuantumNotes {
         format!("  [{}]", vault_ipc::NOT_QUANTUM_SAFE.to_lowercase())
     }
 
+    /// One line per kind of key listed, to print under the list.
+    fn lines(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|why| format!("{}: {why}", vault_ipc::NOT_QUANTUM_SAFE))
+            .collect()
+    }
+
     fn print(&self) {
-        for why in &self.0 {
-            println!("{}: {why}", vault_ipc::NOT_QUANTUM_SAFE);
+        for line in self.lines() {
+            println!("{line}");
         }
     }
 }
@@ -2157,5 +2181,53 @@ mod utc_tests {
         assert_eq!(super::utc(0), "1970-01-01 00:00:00");
         assert_eq!(super::utc(951_782_400), "2000-02-29 00:00:00");
         assert_eq!(super::utc(1_794_355_200 + 3_661), "2026-11-11 01:01:01");
+    }
+}
+
+#[cfg(test)]
+mod quantum_notes_tests {
+    use super::QuantumNotes;
+    use vault_ipc::{ItemKind, ItemSummary};
+
+    fn item(kind: ItemKind, key: Option<&str>) -> ItemSummary {
+        ItemSummary {
+            id: [0; 16],
+            kind,
+            title: "t".into(),
+            subtitle: String::new(),
+            urls: vec![],
+            has_totp: false,
+            key: key.map(Into::into),
+            key_confirm: false,
+            collection: None,
+        }
+    }
+
+    #[test]
+    fn one_label_per_item_and_one_line_per_kind() {
+        let mut n = QuantumNotes::default();
+        let ssh = item(ItemKind::Login, Some("ssh-ed25519 SHA256:abc"));
+        assert_eq!(n.label(&ssh), "  [not quantum-safe]");
+        assert_eq!(n.label(&ssh), "  [not quantum-safe]");
+        let pq = item(
+            ItemKind::Login,
+            Some("OpenPGP V6 MlDsa65Ed25519 0123 Alex <a@example.com>"),
+        );
+        assert_eq!(n.label(&pq), "");
+        let classic = item(
+            ItemKind::Login,
+            Some("OpenPGP V4 EdDSALegacy 0123 Alex <a@example.com>"),
+        );
+        assert_eq!(n.label(&classic), "  [not quantum-safe]");
+        assert_eq!(
+            n.label(&item(ItemKind::Passkey, None)),
+            "  [not quantum-safe]"
+        );
+        assert_eq!(n.label(&item(ItemKind::Login, None)), "");
+        let lines = n.lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("Not quantum-safe: ")));
+        assert!(lines[0].contains("SSH") && lines[1].contains("classic"));
+        assert!(lines[2].contains("WebAuthn"));
     }
 }

@@ -136,12 +136,13 @@ fn ssh_public(openssh: &str, confirm: bool) -> R<KeyPublic> {
     })
 }
 
-/// The primary key's algorithm, as `vault_ipc::not_quantum_safe` reads it.
-pub(crate) fn pgp_algorithm(tsk: &[u8]) -> Option<String> {
+/// Whether the key's primary algorithm is post-quantum (ML-DSA, SLH-DSA);
+/// `None` if the key is unreadable.
+pub(crate) fn pgp_is_post_quantum(tsk: &[u8]) -> Option<bool> {
     use pgp::composed::{Deserializable, SignedSecretKey};
     use pgp::types::KeyDetails;
     let (k, _) = SignedSecretKey::from_reader_single(tsk).ok()?;
-    Some(format!("{:?}", k.primary_key.algorithm()))
+    Some(k.primary_key.algorithm().is_pqc())
 }
 
 fn pgp_public(tsk: &[u8], confirm: bool) -> R<KeyPublic> {

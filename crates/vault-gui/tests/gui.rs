@@ -1268,6 +1268,8 @@ fn key_tools_encrypt_sign_export_and_import() {
     click(&mut h, "Make key");
     settle(&mut h);
     assert_eq!(h.state().error(), None);
+    // Post-quantum by default, so no "Not quantum-safe" label.
+    assert!(h.query_by_label_contains("Not quantum-safe").is_none());
 
     // Encrypt to it, then decrypt.
     click(&mut h, "Encrypt and sign");
@@ -1423,6 +1425,11 @@ fn key_tools_encrypt_sign_export_and_import() {
     type_into(&mut h, Role::TextInput, "Title", "Laptop");
     click(&mut h, "Make key");
     settle(&mut h);
+    // An SSH key carries the label, with its one-line reason.
+    assert!(
+        h.query_by_label_contains("Not quantum-safe: SSH has no post-quantum key type")
+            .is_some()
+    );
     click(&mut h, "Export private key");
     click(&mut h, "Recovery code");
     assert!(

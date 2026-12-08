@@ -44,7 +44,7 @@ pub const WIN_TPM_PREFIX: &[u8] = b"VWTPM";
 /// which a quantum computer could unwrap from the vault file alone. No longer
 /// made and no longer unlocks; such slots are kept in the file (so sync does
 /// not lose them) until the person removes them.
-pub const WIN_TPM_MAGIC: &[u8] = b"VWTPM1";
+pub const WIN_TPM_MAGIC: &[u8] = vault_core::OLD_WIN_TPM_MAGIC;
 /// A Windows blob sealed by the TPM under Windows' storage key (`tpm2`).
 pub const WIN_TPM_SEALED: &[u8] = b"VWTPM2";
 
@@ -60,8 +60,11 @@ pub fn tpm_blob_is_classical(blob: &[u8]) -> bool {
 }
 
 /// How slot lists name an old `VWTPM1` slot.
-pub const OLD_WIN_TPM_SLOT: &str =
-    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
+pub use vault_core::OLD_WIN_TPM_SLOT;
+
+/// Why `vault revoke` refuses to keep an old `VWTPM1` slot.
+pub const OLD_WIN_TPM_NOT_KEPT: &str =
+    "an old Windows Hello slot can't be kept; set up Windows Hello again";
 
 /// Why an old `VWTPM1` slot does not unlock.
 pub const OLD_WIN_TPM_REFUSED: &str = "this is an old Windows Hello slot, which no longer \

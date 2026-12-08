@@ -476,6 +476,51 @@ fn ssh_keys_generate_and_show_public_half() {
     assert!(s.key_public(plain).unwrap().is_none());
 }
 
+/// The label follows the primary key's algorithm: a post-quantum key has
+/// none, a classic one has it.
+#[test]
+fn only_classic_openpgp_keys_are_labelled() {
+    use pgp::composed::{KeyType, SecretKeyParamsBuilder};
+    use pgp::ser::Serialize;
+    use pgp::types::KeyVersion;
+    use vault_core::item::{ItemData, KeyData};
+
+    let nv = new_vault();
+    let s = &nv.session;
+    for (post_quantum, key_type, version) in [
+        (true, KeyType::MlDsa65Ed25519, KeyVersion::V6),
+        (false, KeyType::Ed25519Legacy, KeyVersion::V4),
+    ] {
+        let mut params = SecretKeyParamsBuilder::default();
+        params
+            .version(version)
+            .key_type(key_type)
+            .can_certify(true)
+            .can_sign(true)
+            .primary_user_id("Alex Example <alex@example.com>".into());
+        let k = params.build().unwrap().generate(rand::rngs::OsRng).unwrap();
+        let tsk = k.to_bytes().unwrap();
+        assert_eq!(manage::pgp_is_post_quantum(&tsk), Some(post_quantum));
+        let mut item = ItemData::default();
+        item.title = "Mail".into();
+        item.key = Some(KeyData::OpenPgp {
+            tsk,
+            confirm: false,
+        });
+        let id = {
+            let mut v = s.lock();
+            let id = v.new_item_id(&mut OsRandom).unwrap();
+            v.put_item(&mut OsRandom, &id, &item.to_bytes()).unwrap();
+            hex(&id)
+        };
+        assert_eq!(
+            s.item(id).unwrap().not_quantum_safe.is_some(),
+            !post_quantum
+        );
+    }
+    assert_eq!(manage::pgp_is_post_quantum(b"not a key"), None);
+}
+
 #[test]
 fn openpgp_public_half() {
     use pgp::composed::{KeyType, SecretKeyParamsBuilder};
@@ -692,6 +737,13 @@ fn a_passkey_item_is_listed_not_edited_and_kept() {
     assert_eq!(
         (pk.kind, pk.subtitle.as_str()),
         (Kind::Passkey, "alex@example.com")
+    );
+    // One calm label: passkeys are ES256, which WebAuthn decides.
+    assert!(
+        s.item(made.item_id.clone())
+            .unwrap()
+            .not_quantum_safe
+            .is_some_and(|w| w.contains("WebAuthn"))
     );
     assert!(
         s.save_item(Some(made.item_id.clone()), login("x", "example.com"))
