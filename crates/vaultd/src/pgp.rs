@@ -676,6 +676,21 @@ mod tests {
         round_trip(true);
     }
 
+    #[test]
+    fn only_classic_keys_are_labelled_not_quantum_safe() {
+        use vault_ipc::{ItemKind, not_quantum_safe};
+        let classic = describe(&tsk(generate("A <a@example.com>", false, true).unwrap())).unwrap();
+        let pq = describe(&tsk(generate("A <a@example.com>", true, true).unwrap())).unwrap();
+        assert!(not_quantum_safe(ItemKind::Login, Some(&classic)).is_some());
+        assert!(
+            not_quantum_safe(ItemKind::Login, Some(&pq)).is_none(),
+            "{pq}"
+        );
+        assert!(not_quantum_safe(ItemKind::Login, Some("ssh-ed25519 SHA256:x")).is_some());
+        assert!(not_quantum_safe(ItemKind::Passkey, None).is_some());
+        assert!(not_quantum_safe(ItemKind::Login, None).is_none());
+    }
+
     /// The literal data of a (decrypted) message, and whether its
     /// signature verifies with `cert`.
     fn read_signed(bytes: &[u8], cert: &SignedPublicKey) -> (Vec<u8>, bool) {

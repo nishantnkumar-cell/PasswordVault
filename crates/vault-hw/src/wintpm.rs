@@ -14,12 +14,10 @@
 //! Blob: `WIN_TPM_SEALED` || u16 LE public length || TPMT_PUBLIC ||
 //! TPM2B_PRIVATE contents.
 //!
-//! Slots made before (`VWTPM1`) still unlock: their secret was wrapped with
-//! RSA-OAEP (SHA-256) to a TPM-bound RSA-2048 key of the Platform Crypto
-//! Provider (ncrypt.dll). Blob: `WIN_TPM_MAGIC` || u8 OAEP hash (1 = SHA-256)
-//! || u16 LE key blob length || opaque key blob || RSA-OAEP ciphertext. The
-//! key blob holds the RSA public key, so a quantum computer could unwrap the
-//! secret from the file; enrolling the TPM again replaces such a slot.
+//! Slots made before (`VWTPM1`) no longer unlock: their secret was wrapped
+//! with RSA-OAEP to a TPM-bound RSA-2048 key whose public half is in the vault
+//! file, so a quantum computer could unwrap it. They are refused with
+//! [`OLD_WIN_TPM_REFUSED`]; setting up Windows Hello again makes a `VWTPM2` slot.
 //!
 //! Not exercised by automated tests on Windows: CI runners have no TPM
 //! (`tpm2.rs` is tested against swtpm on Linux). Check a machine with
@@ -29,109 +27,20 @@ use std::ptr::{null, null_mut};
 
 use vault_core::HwKey;
 use windows_sys::Win32::Foundation::{
-    NTE_BAD_KEYSET, NTE_DEVICE_NOT_FOUND, TBS_E_ACCESS_DENIED, TBS_E_SERVICE_NOT_RUNNING,
-    TBS_E_TPM_NOT_FOUND, TPM_20_E_AUTH_FAIL, TPM_20_E_BAD_AUTH, TPM_20_E_LOCKOUT,
-    TPM_20_E_PCR_CHANGED, TPM_20_E_POLICY_FAIL,
+    TBS_E_ACCESS_DENIED, TBS_E_SERVICE_NOT_RUNNING, TBS_E_TPM_NOT_FOUND,
 };
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::System::TpmBaseServices::*;
-use windows_sys::core::{HRESULT, PCWSTR};
-use zeroize::Zeroizing;
+use windows_sys::core::HRESULT;
 
 use super::tpm2::{self, RsaPublic};
 use super::{
-    HwResult, LINUX_TPM_HINT, MAC_SE_HINT, MAC_SE_MAGIC, Tpm, WIN_TPM_MAGIC, WIN_TPM_SEALED,
+    HwResult, LINUX_TPM_HINT, MAC_SE_HINT, MAC_SE_MAGIC, OLD_WIN_TPM_REFUSED, Tpm, WIN_TPM_MAGIC,
+    WIN_TPM_SEALED,
 };
 
-/// The machine's TPM, through the Microsoft Platform Crypto Provider.
+/// The machine's TPM, through TPM Base Services.
 pub struct WinTpm;
-
-const OAEP_SHA256: u8 = 1;
-const RSA_BYTES: usize = 256;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-fn check(what: &str, hr: HRESULT) -> HwResult<()> {
-    if hr == 0 {
-        return Ok(());
-    }
-    let why = match hr {
-        TPM_20_E_AUTH_FAIL | TPM_20_E_BAD_AUTH => "wrong TPM PIN",
-        TPM_20_E_LOCKOUT => {
-            "the TPM is locked out after too many wrong PINs; wait (usually 10 minutes \
-             to 2 hours) or unlock with another method"
-        }
-        TPM_20_E_POLICY_FAIL | TPM_20_E_PCR_CHANGED => {
-            "PCR 7 changed (Secure Boot settings or keys changed), so this slot no longer \
-             works; unlock with another method and enroll the TPM again"
-        }
-        TBS_E_TPM_NOT_FOUND | NTE_DEVICE_NOT_FOUND | TBS_E_SERVICE_NOT_RUNNING => {
-            "no usable TPM 2.0 (check tpm.msc, or TPM in the firmware settings)"
-        }
-        NTE_BAD_KEYSET => "this TPM cannot load the slot's key (was it made on another computer?)",
-        _ => "",
-    };
-    Err(if why.is_empty() {
-        format!("TPM {what}: error 0x{:08x}", hr as u32)
-    } else {
-        format!("TPM {what}: {why}")
-    })
-}
-
-struct Handle(NCRYPT_HANDLE);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            // SAFETY: a handle this module opened and nothing else frees.
-            unsafe { NCryptFreeObject(self.0) };
-        }
-    }
-}
-
-fn provider() -> HwResult<Handle> {
-    let mut p: NCRYPT_PROV_HANDLE = 0;
-    // SAFETY: out-pointer to a local.
-    check("open", unsafe {
-        NCryptOpenStorageProvider(&mut p, MS_PLATFORM_CRYPTO_PROVIDER, 0)
-    })?;
-    Ok(Handle(p))
-}
-
-fn set(key: &Handle, name: PCWSTR, value: &[u8]) -> HwResult<()> {
-    // SAFETY: `value` is a live slice of the given length.
-    check("set property", unsafe {
-        NCryptSetProperty(
-            key.0,
-            name,
-            value.as_ptr(),
-            value.len() as u32,
-            NCRYPT_SILENT_FLAG,
-        )
-    })
-}
-
-/// The PIN as the key's usage authorization: a NUL-terminated UTF-16 string,
-/// which the provider hashes. Set before finalizing (enroll) or before use.
-fn set_pin(key: &Handle, pin: Option<&str>) -> HwResult<()> {
-    let Some(pin) = pin.filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
-    let w = Zeroizing::new(wide(pin));
-    // SAFETY: reinterpreting a live [u16] as bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(w.as_ptr().cast::<u8>(), w.len() * 2) };
-    set(key, NCRYPT_PIN_PROPERTY, bytes)
-}
-
-fn oaep() -> BCRYPT_OAEP_PADDING_INFO {
-    BCRYPT_OAEP_PADDING_INFO {
-        pszAlgId: BCRYPT_SHA256_ALGORITHM,
-        pbLabel: null_mut(),
-        cbLabel: 0,
-    }
-}
 
 /// A TPM Base Services context: commands go to the TPM as they are, and
 /// the handles they create are this context's and freed with it.
@@ -314,66 +223,13 @@ impl Tpm for WinTpm {
             let (public, private) = rest.split_at_checked(len).ok_or("TPM blob truncated")?;
             return client()?.unseal(public, private, pin_bytes(pin), bind_pcr7);
         }
-        unseal_wrapped(blob, pin)
+        Err(if blob.starts_with(WIN_TPM_MAGIC) {
+            OLD_WIN_TPM_REFUSED
+        } else if blob.starts_with(MAC_SE_MAGIC) {
+            MAC_SE_HINT
+        } else {
+            LINUX_TPM_HINT
+        }
+        .into())
     }
-}
-
-/// Unwrap a `VWTPM1` slot. `bind_pcr7` is not needed: the key carries its
-/// own PCR binding.
-fn unseal_wrapped(blob: &[u8], pin: Option<&str>) -> HwResult<HwKey> {
-    if blob.starts_with(MAC_SE_MAGIC) {
-        return Err(MAC_SE_HINT.into());
-    }
-    let rest = blob.strip_prefix(WIN_TPM_MAGIC).ok_or(LINUX_TPM_HINT)?;
-    let [hash, l0, l1, rest @ ..] = rest else {
-        return Err("TPM blob truncated".into());
-    };
-    if *hash != OAEP_SHA256 {
-        return Err("TPM blob uses an unknown padding".into());
-    }
-    let (opaque, ct) = rest
-        .split_at_checked(u16::from_le_bytes([*l0, *l1]) as usize)
-        .ok_or("TPM blob truncated")?;
-
-    let prov = provider()?;
-    let mut k: NCRYPT_KEY_HANDLE = 0;
-    // SAFETY: `opaque` is a live slice; out-pointer to a local.
-    check("load key", unsafe {
-        NCryptImportKey(
-            prov.0,
-            0,
-            BCRYPT_OPAQUE_KEY_BLOB,
-            null(),
-            &mut k,
-            opaque.as_ptr(),
-            opaque.len() as u32,
-            0,
-        )
-    })?;
-    let key = Handle(k);
-    set_pin(&key, pin)?;
-    let pad = oaep();
-    // One call with a full-size buffer, so a wrong PIN counts once
-    // against the lockout.
-    let mut pt = Zeroizing::new(vec![0u8; RSA_BYTES]);
-    let mut len = 0u32;
-    // SAFETY: `ct`, `pad` and `pt` outlive the call.
-    check("decrypt", unsafe {
-        NCryptDecrypt(
-            key.0,
-            ct.as_ptr(),
-            ct.len() as u32,
-            (&pad as *const BCRYPT_OAEP_PADDING_INFO).cast(),
-            pt.as_mut_ptr(),
-            pt.len() as u32,
-            &mut len,
-            NCRYPT_PAD_OAEP_FLAG | NCRYPT_SILENT_FLAG,
-        )
-    })?;
-    pt.truncate(len as usize);
-    let arr: [u8; 32] = pt
-        .as_slice()
-        .try_into()
-        .map_err(|_| "TPM secret has wrong length")?;
-    Ok(HwKey::new(arr))
 }

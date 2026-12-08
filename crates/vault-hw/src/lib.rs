@@ -41,7 +41,9 @@ pub const RP_ID: &str = "vault.local";
 /// Linux (`tpm`) start with a small length instead, so the two never collide.
 pub const WIN_TPM_PREFIX: &[u8] = b"VWTPM";
 /// A Windows blob made by earlier versions: the secret wrapped with a TPM RSA key,
-/// which a quantum computer could unwrap from the vault file alone.
+/// which a quantum computer could unwrap from the vault file alone. No longer
+/// made and no longer unlocks; such slots are kept in the file (so sync does
+/// not lose them) until the person removes them.
 pub const WIN_TPM_MAGIC: &[u8] = b"VWTPM1";
 /// A Windows blob sealed by the TPM under Windows' storage key (`tpm2`).
 pub const WIN_TPM_SEALED: &[u8] = b"VWTPM2";
@@ -50,11 +52,21 @@ pub const WIN_TPM_SEALED: &[u8] = b"VWTPM2";
 pub const MAC_SE_MAGIC: &[u8] = b"VMSEP1";
 
 /// Whether a TPM slot blob depends on public-key cryptography that a quantum
-/// computer could break (an old Windows slot). Such a slot still works;
-/// enrolling the TPM again replaces it with a sealed one.
+/// computer could break (an old `VWTPM1` Windows slot). Such a slot no longer
+/// unlocks ([`OLD_WIN_TPM_REFUSED`]); setting up Windows Hello again makes a
+/// sealed one.
 pub fn tpm_blob_is_classical(blob: &[u8]) -> bool {
     blob.starts_with(WIN_TPM_MAGIC)
 }
+
+/// How slot lists name an old `VWTPM1` slot.
+pub const OLD_WIN_TPM_SLOT: &str =
+    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
+
+/// Why an old `VWTPM1` slot does not unlock.
+pub const OLD_WIN_TPM_REFUSED: &str = "this is an old Windows Hello slot, which no longer \
+     unlocks the vault (its RSA key could be broken by a future quantum computer); unlock \
+     with your master password or recovery code, then remove it and set up Windows Hello again";
 
 /// What this system calls its "this device" chip, for messages.
 pub const DEVICE_CHIP_NAME: &str = if cfg!(target_os = "macos") {

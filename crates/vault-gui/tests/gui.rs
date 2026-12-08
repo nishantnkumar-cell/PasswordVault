@@ -154,6 +154,18 @@ fn click_last(h: &mut Harness<'_, App>, label: &str) {
     h.step();
 }
 
+/// Press the last button called `label` through accessibility, without
+/// aiming the pointer: for a button a long page has scrolled out of view
+/// (the key tools' tabs above a post-quantum OpenPGP message).
+fn press(h: &mut Harness<'_, App>, label: &str) {
+    h.get_all_by_role_and_label(Role::Button, label)
+        .last()
+        .unwrap_or_else(|| panic!("no {label:?} button"))
+        .click_accesskit();
+    h.step();
+    h.step();
+}
+
 /// Walk through the rest of the first-run wizard, skipping the extras.
 fn finish_setup(h: &mut Harness<'_, App>) {
     h.get_by_role_and_label(
@@ -1273,7 +1285,7 @@ fn key_tools_encrypt_sign_export_and_import() {
         "{message}"
     );
 
-    click(&mut h, "Decrypt");
+    press(&mut h, "Decrypt");
     type_into(
         &mut h,
         Role::MultilineTextInput,
@@ -1303,7 +1315,7 @@ fn key_tools_encrypt_sign_export_and_import() {
     assert!(h.state().error().unwrap().contains("already exists"));
 
     // Sign, then check the signature.
-    click(&mut h, "Sign");
+    press(&mut h, "Sign");
     type_into(
         &mut h,
         Role::MultilineTextInput,
@@ -1317,7 +1329,7 @@ fn key_tools_encrypt_sign_export_and_import() {
     let sig = copied(&clip);
     assert!(sig.starts_with("-----BEGIN PGP SIGNATURE-----"), "{sig}");
 
-    click(&mut h, "Verify");
+    press(&mut h, "Verify");
     type_into(
         &mut h,
         Role::MultilineTextInput,
@@ -1325,7 +1337,7 @@ fn key_tools_encrypt_sign_export_and_import() {
         "signed words",
     );
     type_into(&mut h, Role::MultilineTextInput, "Signature", &sig);
-    click_last(&mut h, "Verify");
+    press(&mut h, "Verify");
     settle(&mut h);
     assert_eq!(h.state().error(), None);
     assert!(h.query_by_label("Good signature").is_some());
@@ -1335,7 +1347,7 @@ fn key_tools_encrypt_sign_export_and_import() {
         "What was signed",
         " changed",
     );
-    click_last(&mut h, "Verify");
+    press(&mut h, "Verify");
     settle(&mut h);
     assert!(h.state().error().is_some(), "a changed text doesn't verify");
 

@@ -440,6 +440,84 @@ fn full_lifecycle() {
     assert!(c.err(Request::DeleteItem { id }).contains("rollback"));
 }
 
+/// A TPM as earlier Windows versions used it: its slots start with `VWTPM1`
+/// and, if the daemon let it, it would still unseal them.
+struct OldWindowsTpm(SoftTpm);
+
+impl vaultd::hw::Tpm for OldWindowsTpm {
+    fn seal(&self, secret: &[u8; 32], pin: Option<&str>, pcr7: bool) -> Result<Vec<u8>, String> {
+        let mut blob = vaultd::hw::WIN_TPM_MAGIC.to_vec();
+        blob.extend(self.0.seal(secret, pin, pcr7)?);
+        Ok(blob)
+    }
+
+    fn unseal(
+        &self,
+        blob: &[u8],
+        pin: Option<&str>,
+        pcr7: bool,
+    ) -> Result<vault_core::HwKey, String> {
+        let rest = blob
+            .strip_prefix(vaultd::hw::WIN_TPM_MAGIC)
+            .ok_or("not old")?;
+        self.0.unseal(rest, pin, pcr7)
+    }
+}
+
+#[test]
+fn old_windows_tpm_slot_is_kept_but_no_longer_unlocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let hw = Hardware {
+        fido2: None,
+        tpm: Some(Box::new(OldWindowsTpm(SoftTpm {
+            device_key: [5; 32],
+        }))),
+        presence: None,
+    };
+    let (sock, _) = start_daemon_with(
+        dir.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+        hw,
+    );
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let Response::SlotAdded { id: old, .. } = c.ok(Request::AddTpmSlot {
+        password: s(PW),
+        pin: None,
+        bind_pcr7: false,
+        label: String::new(),
+    }) else {
+        panic!()
+    };
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        panic!()
+    };
+    let slot = slots.iter().find(|s| s.id == old).unwrap();
+    assert_eq!(slot.kind, "tpm");
+    assert_eq!(slot.warning.as_deref(), Some(vaultd::hw::OLD_WIN_TPM_SLOT));
+
+    // The old slot refuses, plainly, and that is not a wrong guess.
+    c.ok(Request::Lock);
+    for _ in 0..6 {
+        let err = c.err(Request::Unlock {
+            method: UnlockMethod::Tpm {
+                password: s(PW),
+                pin: None,
+            },
+        });
+        assert!(err.contains("old Windows Hello slot"), "{err}");
+        assert!(err.contains("master password"), "{err}");
+    }
+    // The master password still opens the vault, and the slot can go.
+    c.ok(Request::Unlock { method: pw() });
+    c.ok(Request::RemoveSlot { slot: old });
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        panic!()
+    };
+    assert!(slots.iter().all(|s| s.id != old && s.warning.is_none()));
+}
+
 #[test]
 fn rate_limits_failed_unlocks() {
     let dir = tempfile::tempdir().unwrap();

@@ -136,6 +136,14 @@ fn ssh_public(openssh: &str, confirm: bool) -> R<KeyPublic> {
     })
 }
 
+/// The primary key's algorithm, as `vault_ipc::not_quantum_safe` reads it.
+pub(crate) fn pgp_algorithm(tsk: &[u8]) -> Option<String> {
+    use pgp::composed::{Deserializable, SignedSecretKey};
+    use pgp::types::KeyDetails;
+    let (k, _) = SignedSecretKey::from_reader_single(tsk).ok()?;
+    Some(format!("{:?}", k.primary_key.algorithm()))
+}
+
 fn pgp_public(tsk: &[u8], confirm: bool) -> R<KeyPublic> {
     use pgp::composed::{ArmorOptions, Deserializable, SignedSecretKey};
     use pgp::types::KeyDetails;

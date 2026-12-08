@@ -213,23 +213,28 @@ useless:
 | Password, recovery code | Yes |
 | Security key (FIDO2) | Yes |
 | TPM on Linux | Yes |
-| TPM on Windows, added with this update or later | Yes |
-| TPM on Windows, added before this update | **No**: the TPM part can be broken, so only your password protects that copy |
+| TPM on Windows (`VWTPM2` slots) | Yes |
+| Old Windows TPM slot (`VWTPM1`, made by early versions) | **No longer unlocks.** Its TPM part could be broken, so it was retired; your password, recovery code and other slots still open the vault |
 
-To find an old Windows TPM slot, run `vault slots`. It shows a note under
-such a slot:
+**Old Windows Hello slots.** A Windows TPM slot made by a very early
+version wrapped its secret with an RSA key that a future quantum computer
+could break. Such a slot no longer unlocks the vault. Trying it says so and
+asks for your master password or recovery code instead; it does not count as
+a wrong guess. The slot stays in the vault file (so sync does not lose it)
+until you remove it. `vault slots` shows a note under it:
 
 ```
 5d20aa31  tpm       this laptop
-          note: made with an RSA key a future quantum computer could break; ...
+          note: Old Windows Hello slot, no longer used: remove it and set up Windows Hello again
 ```
 
-In the desktop app, open **Unlock methods**: the slot says **Not
-post-quantum** in orange.
+The desktop app's **Unlock methods** and the phone apps' unlock methods show
+the same words in orange.
 
 To replace it, on that Windows PC:
 
-1. Add the TPM again, with the same options you used before:
+1. Unlock with your master password (`vault unlock`) or recovery code.
+2. Add the TPM again, with the same options you used before:
 
    ```sh
    vault add-slot tpm --pin --label "this laptop"
@@ -237,9 +242,9 @@ To replace it, on that Windows PC:
 
    or in the desktop app, **Unlock methods > Add a method > This device
    (TPM)**.
-2. Lock and unlock once with the new TPM slot to be sure it works
+3. Lock and unlock once with the new TPM slot to be sure it works
    (`vault unlock --tpm`).
-3. Get rid of the old slot:
+4. Get rid of the old slot:
    - If the vault file never left this PC (no sync folder, no backups),
      remove it: `vault rm-slot 5d20` (use your slot's ID), or **Remove** in
      the desktop app.
@@ -256,13 +261,20 @@ To replace it, on that Windows PC:
 
 Other things that use public-key cryptography:
 
-- **OpenPGP keys**: make new keys with `--pq` (or **Post-quantum** in the
-  desktop app) when the people you write to can use them. See
+- **OpenPGP keys**: new keys are post-quantum. Make a classic one
+  (`--classic`, or **Classic (not quantum-safe)** in the desktop app) only
+  for people whose software can't use post-quantum keys yet. See
   [OpenPGP keys](07-openpgp.md).
 - **SSH keys** (Ed25519, ECDSA): a future quantum computer could not read
   past sessions through your key, but could pretend to be you with it. No
   post-quantum SSH key type exists in OpenSSH yet; Secret Vault will offer
   one when it does.
+- **Passkeys** for websites use ES256 (P-256), which websites' passkey
+  standard (WebAuthn) chooses.
+
+SSH keys, passkeys and classic OpenPGP keys are labelled **Not
+quantum-safe** in `vault ls`, `vault ssh ls`, `vault pgp ls`, the desktop
+app, the phone apps and the browser plugin, with one line saying why.
 
 ## Quick unlock with Windows Hello (Windows)
 

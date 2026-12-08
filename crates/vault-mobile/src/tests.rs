@@ -463,6 +463,7 @@ fn ssh_keys_generate_and_show_public_half() {
     assert!(k.confirm);
     let summary = s.items().into_iter().find(|i| i.id == id).unwrap();
     assert!(summary.has_key);
+    assert!(s.item(id.clone()).unwrap().not_quantum_safe.is_some());
 
     let id = s
         .generate_ssh_key("Old server".into(), SshKeyKind::EcdsaP256, false)
@@ -471,6 +472,7 @@ fn ssh_keys_generate_and_show_public_half() {
     assert_eq!(k.algorithm, "ecdsa-sha2-nistp256");
 
     let plain = s.save_item(None, login("GitHub", "github.com")).unwrap();
+    assert!(s.item(plain.clone()).unwrap().not_quantum_safe.is_none());
     assert!(s.key_public(plain).unwrap().is_none());
 }
 
@@ -502,6 +504,13 @@ fn openpgp_public_half() {
         v.put_item(&mut OsRandom, &id, &item.to_bytes()).unwrap();
         hex(&id)
     };
+    // A classic key is labelled.
+    assert!(
+        s.item(id.clone())
+            .unwrap()
+            .not_quantum_safe
+            .is_some_and(|w| w.contains("classic"))
+    );
     let p = s.key_public(id).unwrap().unwrap();
     assert_eq!(p.kind, "OpenPGP");
     assert!(

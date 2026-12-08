@@ -13,7 +13,7 @@ fido2 = ["dep:ctap-hid-fido2"]
 # clients, not the daemon: libwebauthn's hybrid (caBLE) client on Linux (needs
 # libdbus-1-dev to build), webauthn.dll on Windows.
 phone = ["fido2", "dep:libwebauthn", "dep:tokio", "dep:serde_bytes", "dep:base64-url"]
-# TPM 2.0: tss-esapi on Linux, the Platform Crypto Provider on Windows;
+# TPM 2.0: tss-esapi on Linux, TPM Base Services on Windows;
 # a no-op on macOS, which has no TPM.
 tpm = ["dep:tss-esapi", "dep:aes", "dep:hmac", "dep:subtle"]
 

@@ -222,14 +222,17 @@ pub enum SaveLogin {
 pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, Touch ID or \
      Windows Hello is set up for the vault";
 
+/// An old Windows TPM slot (`VWTPM1`): kept in the file, never unlocks.
+fn old_tpm_slot(f: &Factor) -> bool {
+    matches!(f, Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob))
+}
+
 /// See [`SlotInfo::warning`].
 fn slot_warning(f: &Factor) -> Option<String> {
     match f {
-        Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob) => Some(
-            "made with an RSA key a future quantum computer could break; add the TPM again \
-             and remove this one for post-quantum protection"
-                .into(),
-        ),
+        Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob) => {
+            Some(vault_hw::OLD_WIN_TPM_SLOT.into())
+        }
         _ => None,
     }
 }
@@ -2134,13 +2137,22 @@ impl Daemon {
         parsed: &ParsedVault,
         method: &UnlockMethod,
     ) -> Result<Vault, (String, bool)> {
-        let candidates: Vec<KeyslotMeta> = parsed
+        // Old Windows TPM slots (`VWTPM1`) no longer unlock; trying one is
+        // not a wrong guess.
+        let (old, candidates): (Vec<KeyslotMeta>, Vec<KeyslotMeta>) = parsed
             .slots()
             .filter(|m| fits(&m.factor, method))
             .cloned()
-            .collect();
+            .partition(|m| old_tpm_slot(&m.factor));
         if candidates.is_empty() {
-            return Err(("no slot of that kind is enrolled".into(), false));
+            return Err((
+                if old.is_empty() {
+                    "no slot of that kind is enrolled".into()
+                } else {
+                    vault_hw::OLD_WIN_TPM_REFUSED.into()
+                },
+                false,
+            ));
         }
         let mut last = String::from("wrong password or factor");
         for meta in &candidates {
@@ -2206,6 +2218,9 @@ impl Daemon {
                 },
                 UnlockMethod::Tpm { password, pin },
             ) => {
+                if vault_hw::tpm_blob_is_classical(blob) {
+                    return Err(vault_hw::OLD_WIN_TPM_REFUSED.into());
+                }
                 let dev = self.hw.tpm.as_ref().ok_or_else(|| {
                     format!("{} support is not built in", vault_hw::DEVICE_CHIP_NAME)
                 })?;

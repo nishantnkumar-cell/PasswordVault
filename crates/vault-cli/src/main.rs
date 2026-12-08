@@ -89,9 +89,10 @@ SSH KEYS                       keys stay in vaultd; ssh and git use them through
   ssh agent                    print the line that points SSH_AUTH_SOCK at vaultd
 
 OPENPGP KEYS                   keys stay in vaultd; FILE defaults to stdin, -o to stdout
-  pgp new TITLE USERID [--pq] [--no-confirm]
-                               generate a key for USERID, like 'Name <mail>'
-                               (--pq: post-quantum v6 key, RFC 9980)
+  pgp new TITLE USERID [--classic] [--no-confirm]
+                               generate a key for USERID, like 'Name <mail>': a
+                               post-quantum v6 key (RFC 9980); --classic makes a v4
+                               Ed25519 key for software that can't use PQ keys yet
   pgp import TITLE FILE [--no-confirm]    store a secret key (asks its passphrase)
   pgp ls | pub ID | confirm ID on|off | export ID [METHOD]
   pgp update-prefs ID          give a key made before 0.2.0-beta.1 hash and cipher
@@ -1040,12 +1041,14 @@ fn main() {
                 .find(|a| !a.starts_with("--"))
                 .is_some_and(|k| k == "key" || k == "keys");
             let only = if keys_only { None } else { kind_arg(rest) };
+            let mut notes = QuantumNotes::default();
             for i in items(&mut Client::connect()) {
                 let is_key = i.key.is_some();
                 if only.is_some_and(|k| k != i.kind || is_key) || (keys_only && !is_key) {
                     continue;
                 }
                 let totp = if i.has_totp { "  [totp]" } else { "" };
+                let pq = notes.label(&i);
                 let shared = i
                     .collection
                     .as_ref()
@@ -1057,7 +1060,7 @@ fn main() {
                     i.kind.name()
                 };
                 println!(
-                    "{}  {:<8} {:<28} {:<24} {}{totp}{shared}",
+                    "{}  {:<8} {:<28} {:<24} {}{totp}{shared}{pq}",
                     short(&i.id),
                     kind,
                     i.title,
@@ -1065,6 +1068,7 @@ fn main() {
                     i.urls.join(" ")
                 );
             }
+            notes.print();
         }
         "show" => {
             let mut c = Client::connect();
@@ -1771,11 +1775,14 @@ fn ssh(args: &[String]) {
             eprintln!("Stored. You can delete {file} once ssh works through the vault.");
         }
         "ls" => {
+            let mut notes = QuantumNotes::default();
             for i in items(&mut Client::connect()) {
                 if let Some(k) = &i.key {
-                    println!("{}  {:<28} {k}", short(&i.id), i.title);
+                    let pq = notes.label(&i);
+                    println!("{}  {:<28} {k}{pq}", short(&i.id), i.title);
                 }
             }
+            notes.print();
         }
         "pub" => {
             let mut c = Client::connect();
@@ -1845,10 +1852,39 @@ struct PgpArgs {
     sign: Option<String>,
     out: Option<String>,
     binary: bool,
-    pq: bool,
+    /// `--classic`: a v4 Ed25519/Curve25519 key instead of a post-quantum one.
+    classic: bool,
     confirm: bool,
     pos: Vec<String>,
 }
+
+/// The "not quantum-safe" label on listed keys and passkeys, and the line
+/// that explains each kind, printed once under the list.
+#[derive(Default)]
+struct QuantumNotes(Vec<&'static str>);
+
+impl QuantumNotes {
+    /// The label to append to `i`'s line, if any.
+    fn label(&mut self, i: &ItemSummary) -> String {
+        let Some(why) = i.not_quantum_safe() else {
+            return String::new();
+        };
+        if !self.0.contains(&why) {
+            self.0.push(why);
+        }
+        format!("  [{}]", vault_ipc::NOT_QUANTUM_SAFE.to_lowercase())
+    }
+
+    fn print(&self) {
+        for why in &self.0 {
+            println!("{}: {why}", vault_ipc::NOT_QUANTUM_SAFE);
+        }
+    }
+}
+
+/// Printed when `vault pgp new --classic` makes a key.
+const CLASSIC_PGP_WARNING: &str = "warning: a classic key is not quantum-safe: messages \
+     encrypted to this key could be read by a future quantum computer";
 
 fn pgp_args(args: &[String]) -> PgpArgs {
     let mut a = PgpArgs {
@@ -1857,7 +1893,7 @@ fn pgp_args(args: &[String]) -> PgpArgs {
         sign: None,
         out: None,
         binary: false,
-        pq: false,
+        classic: false,
         confirm: true,
         pos: vec![],
     };
@@ -1874,7 +1910,9 @@ fn pgp_args(args: &[String]) -> PgpArgs {
             "--sign" => a.sign = Some(val()),
             "-o" => a.out = Some(val()),
             "--binary" => a.binary = true,
-            "--pq" => a.pq = true,
+            "--classic" => a.classic = true,
+            // Post-quantum is the default; still accepted.
+            "--pq" => {}
             "--no-confirm" => a.confirm = false,
             // Unlock methods for `export`.
             "--password" | "--fido2" | "--phone" | "--tpm" | "--recovery" => {}
@@ -1920,10 +1958,13 @@ fn pgp(args: &[String]) {
     let mut c = Client::connect();
     match sub {
         "new" => {
+            if a.classic {
+                eprintln!("{CLASSIC_PGP_WARNING}");
+            }
             let Response::ItemSaved { id } = c.call(Request::GeneratePgpKey {
                 title: pos(0, "TITLE"),
                 user_id: pos(1, "user ID"),
-                post_quantum: a.pq,
+                post_quantum: !a.classic,
                 confirm: a.confirm,
             }) else {
                 die("unexpected response")
@@ -1952,11 +1993,14 @@ fn pgp(args: &[String]) {
             print_public(&mut c, id);
         }
         "ls" => {
+            let mut notes = QuantumNotes::default();
             for i in items(&mut c) {
                 if let Some(k) = i.key.as_deref().filter(|k| k.starts_with("OpenPGP")) {
-                    println!("{}  {:<20} {k}", short(&i.id), i.title);
+                    let pq = notes.label(&i);
+                    println!("{}  {:<20} {k}{pq}", short(&i.id), i.title);
                 }
             }
+            notes.print();
         }
         "pub" => {
             let id = key_id(&mut c, &pos(0, "ID"));

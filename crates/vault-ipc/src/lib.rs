@@ -777,9 +777,9 @@ pub struct SlotInfo {
     pub kind: String,
     /// User label.
     pub label: String,
-    /// Set when the slot relies on public-key cryptography that a quantum
-    /// computer could break (a Windows TPM slot made by earlier versions); says what
-    /// to do about it.
+    /// Set when the slot needs attention: an old Windows TPM slot that no
+    /// longer unlocks, or a password-only slot next to hardware slots. Says
+    /// what to do about it.
     pub warning: Option<String>,
 }
 
@@ -807,6 +807,35 @@ pub struct ItemSummary {
     /// person's own vault.
     #[serde(default)]
     pub collection: Option<([u8; 16], String)>,
+}
+
+/// The label shown once next to an SSH key, a passkey or a classic OpenPGP
+/// key; [`not_quantum_safe`] gives the line that explains it.
+pub const NOT_QUANTUM_SAFE: &str = "Not quantum-safe";
+
+/// Why a key is not quantum-safe, in one line, or `None` when it is (a
+/// post-quantum OpenPGP key) or the item holds no key. `key` is
+/// [`ItemSummary::key`]: the algorithm comes first.
+pub fn not_quantum_safe(kind: ItemKind, key: Option<&str>) -> Option<&'static str> {
+    match key {
+        Some(k) if k.starts_with("OpenPGP") => (!k.contains("MlDsa") && !k.contains("SlhDsa"))
+            .then_some(
+                "A classic OpenPGP key, for people whose software can't use \
+                 post-quantum keys yet.",
+            ),
+        Some(_) => Some("SSH has no post-quantum key type yet; servers decide what they accept."),
+        None if kind == ItemKind::Passkey => {
+            Some("Websites' passkey standard (WebAuthn) has no post-quantum algorithm yet.")
+        }
+        None => None,
+    }
+}
+
+impl ItemSummary {
+    /// See [`not_quantum_safe`].
+    pub fn not_quantum_safe(&self) -> Option<&'static str> {
+        not_quantum_safe(self.kind, self.key.as_deref())
+    }
 }
 
 /// Daemon state.

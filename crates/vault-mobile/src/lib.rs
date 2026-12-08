@@ -165,7 +165,15 @@ pub struct SlotInfo {
     /// Whether this phone can use it. Security key and TPM slots belong to
     /// the desktop that enrolled them.
     pub usable_here: bool,
+    /// Set for an old Windows TPM slot (`VWTPM1`), which no longer unlocks:
+    /// what to do about it.
+    pub warning: Option<String>,
 }
+
+/// How an old Windows TPM slot is named; the same words as
+/// `vault_hw::OLD_WIN_TPM_SLOT` on the desktop.
+const OLD_WIN_TPM_SLOT: &str =
+    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
 
 fn slot_infos<'a>(
     slots: impl Iterator<Item = &'a vault_core::KeyslotMeta>,
@@ -180,11 +188,14 @@ fn slot_infos<'a>(
                 Factor::Recovery => ("recovery code", true),
                 _ => ("other", false),
             };
+            let old_tpm =
+                matches!(&m.factor, Factor::PasswordTpm { blob, .. } if blob.starts_with(b"VWTPM1"));
             SlotInfo {
                 id: hex(&m.id),
                 label: label(&m.id),
                 factor: factor.into(),
                 usable_here,
+                warning: old_tpm.then(|| OLD_WIN_TPM_SLOT.into()),
             }
         })
         .collect()
@@ -337,6 +348,9 @@ pub struct ItemDetail {
     /// "SSH key" or "OpenPGP key" when the item holds one. Keys are used by
     /// the desktop daemon; the phone shows them but cannot use or edit them.
     pub key: Option<String>,
+    /// For a passkey, an SSH key or a classic OpenPGP key: one line on why
+    /// it is not quantum-safe, shown under a "Not quantum-safe" label.
+    pub not_quantum_safe: Option<String>,
 }
 
 /// What to do with the one-time code seed when saving.
@@ -549,7 +563,20 @@ fn detail(id: &ItemId, item: &ItemData) -> ItemDetail {
         created: item.created,
         modified: item.modified,
         key: key_label(item.key.as_ref()),
+        not_quantum_safe: quantum_note(item),
     }
+}
+
+/// See [`ItemDetail::not_quantum_safe`]; the same words as the desktop.
+fn quantum_note(item: &ItemData) -> Option<String> {
+    let desc = match &item.key {
+        Some(KeyData::Ssh { .. }) => Some("SSH".to_owned()),
+        Some(KeyData::OpenPgp { tsk, .. }) => {
+            Some(format!("OpenPGP {}", manage::pgp_algorithm(tsk)?))
+        }
+        Some(KeyData::Passkey(_)) | None => None,
+    };
+    vault_ipc::not_quantum_safe(item.kind, desc.as_deref()).map(Into::into)
 }
 
 /// Apply `edit` over `item` (a new empty item, or the stored one so its
