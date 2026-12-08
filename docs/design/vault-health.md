@@ -28,8 +28,10 @@ The owner's rule is that the vault never sends hashes or prefixes. So:
 
 - **Health** page (desktop sidebar, phone tab) and `vault health`: groups
   with counts and the items in each (titles only, never passwords):
-  - **Breached** — the password is in the Pwned Passwords list (or "may be":
-    see false positives);
+  - **Likely breached** — the password is probably in the Pwned Passwords
+    list. The page says plainly: "About 1 in 256 passwords that were never
+    leaked is also flagged here. Changing a flagged password is still
+    safe."
   - **Reused** — the same password on several logins (also across the
     person's shared and travel collections, shown with where);
   - **Weak** — the existing strength check;
@@ -43,8 +45,8 @@ The owner's rule is that the vault never sends hashes or prefixes. So:
   `https://<origin>/.well-known/change-password` in the browser (section 6),
   and **Dismiss** (per reason, stored in the item as hidden field
   `Vault health dismissed <reason>`).
-- **Breach list**: Settings → Health → *Download breach list* (about 1.1 GB
-  compact or 2.3 GB full, section 5). Shows its date and size; *Update*
+- **Breach list**: Settings → Health → *Download breach list* (about 1.1 GB,
+  section 5), the same file on computers and phones. Shows its date and size; *Update*
   checks for a newer one when the person asks, never on its own.
 
 ## 3. Data formats
@@ -74,7 +76,7 @@ project's release key.
 ```
 off   size   field
 0     8      magic "SVFUSE\0\x01"
-8     1      fingerprint bits: 8 (compact) or 16 (full)
+8     1      fingerprint bits: 8 (the only value accepted)
 9     1      arity = 3
 10    2      reserved, zero
 12    8      seed (u64 LE)
@@ -86,18 +88,19 @@ off   size   field
 44    8      entries (u64 LE), keys in the filter
 52    8      source date (Unix seconds of the HIBP download)
 60    32     SHA-256 of the sorted, deduplicated source key list (for reproducing)
-92    n      fingerprints (array_length × 1 or 2 bytes, LE)
-92+n  —      end; the signature is a separate file pwned.svf.sig
+92    n      fingerprints (array_length bytes)
+92+n  —      end of file
 ```
 
 Key for a password: `k = u64 LE of SHA-1(UTF-8 password)[0..8]`, then the
 standard binary-fuse `mix(k, seed)`; SHA-1 is what HIBP publishes, and its
 output is already uniform, so the first 8 bytes are a good 64-bit key.
 
-`pwned.svf.sig` uses the release-signing format (SHA256SUMS.sig on the
-`release-signing` branch: ML-DSA-65 + Ed25519 over the file's SHA-256),
-with its own signing context `secret-vault/breach-filter/v1` **(to agree
-with that branch)**.
+The file is a release asset listed in the release's `SHA256SUMS.txt`,
+which is signed as `SHA256SUMS.txt.sig` (ML-DSA-65 + Ed25519, both halves
+required) by the release-signing work. `vaultd` checks the signature over
+`SHA256SUMS.txt` with the release public key built into it, then the file's
+SHA-256 against its line there. No separate signature file or context.
 
 ### 3.3 2FA list (built into the app)
 
@@ -119,9 +122,9 @@ No secret keys. Hashing only:
 | --- | --- |
 | Filter key | SHA-1 (as HIBP), first 8 bytes |
 | Reuse detection in memory | compare `HMAC-SHA256(K_run, password)` where `K_run` is random per run, so the table of duplicates in memory never holds a stable hash |
-| Filter integrity | SHA-256 + hybrid signature (release key) |
+| Filter integrity | SHA-256 listed in the signed `SHA256SUMS.txt` (release key) |
 
-New label: signing context `secret-vault/breach-filter/v1`.
+No new labels.
 
 ## 5. Breach list: source, size, error rate, updates
 
@@ -133,28 +136,24 @@ person's passwords). Licence: **Creative Commons Attribution 4.0**
 release notes. Count at the last check: about 0.9 to 1 billion distinct
 hashes **(verify the current count when building)**.
 
-**Filter sizes** for `N ≈ 1.0 × 10^9` keys (binary fuse, arity 3, about
-1.125 × fingerprint bits per key):
+**Filter size and error rate** for `N ≈ 1.0 × 10^9` keys (binary fuse,
+arity 3, 8-bit fingerprints, about 9 bits per key): **about 1.13 GB**, false
+positive rate **1/256 ≈ 0.39 %**. This one filter is used everywhere
+(decision 6 in README.md); there is no exact 16-bit variant.
 
-| Variant | Bits per key | Size | False-positive rate |
-| --- | --- | --- | --- |
-| Compact (fuse8) | ~9.0 | ~1.13 GB | 1/256 ≈ 0.39 % |
-| Full (fuse16) | ~18.0 | ~2.25 GB | 1/65,536 ≈ 0.0015 % |
-
-For a vault of 500 logins, the compact filter flags on average about two
-passwords wrongly; the full one about one in 130 vaults has one false
-flag. A hit is therefore shown as **"likely breached"** for compact and
-**"breached"** for full, and either way the advice (change it) is harmless.
-Default: **full on desktops**, **compact on phones**, the person can choose.
+For a vault of 500 logins about two passwords are flagged wrongly on
+average. So a hit is always shown as **"likely breached"**, and the page
+states the rate in plain words: "About 1 in 256 passwords that were never
+leaked is also flagged. Changing a flagged password is still safe." The
+advice (change it) is harmless either way.
 
 **Where the filter comes from.**
 
 1. **Recommended**: built by the project's release workflow from the HIBP
    download, deterministic (fixed seed search order, sorted keys), published
-   as release assets `pwned-compact.svf` and `pwned-full.svf` and their
-   `.sig`, every quarter. GitHub limits a release asset to 2 GiB, so the full
-   filter is published in two parts (`pwned-full.svf.1`, `.2`) that the app
-   joins before checking the signature, which covers the joined file. Downloading from GitHub sends nothing about passwords.
+   as the release asset `pwned.svf` (under GitHub's 2 GiB asset limit, one
+   file), listed in that release's signed `SHA256SUMS.txt`, every quarter.
+   The app downloads `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `pwned.svf`. Downloading from GitHub sends nothing about passwords.
 2. **Do it yourself**: `vault health build-filter --from DIR` builds the
    same file from a local HIBP download; the source-list hash in the header
    lets anyone check that their build matches the published one.
@@ -201,7 +200,7 @@ and the item's own URL is offered next to the button.
 | Network observer, HIBP, Cloudflare | Learns which passwords are checked | Nothing about passwords is sent: no hashes, no prefixes | None |
 | Network observer | Learns that the person uses Secret Vault and downloaded a breach list | Download only on request | Accepted |
 | Sites | Learn which accounts are in the vault | No probing of `.well-known` | A click on *Change password* visits the site, as the person intends |
-| Tampered filter (A5, malicious mirror) | Hides breached passwords or flags good ones | Release-key signature checked before use; header bounds checked | A compromised release key (release-signing design) |
+| Tampered filter (A5, malicious mirror) | Hides breached passwords or flags good ones | `SHA256SUMS.txt.sig` checked with the release key, then the file's hash; header bounds checked | A compromised release key (release-signing design) |
 | A3 same-user malware | Reads the report | IPC requires pairing; the report has ids, not passwords | As A3 today |
 | Memory | Reuse table holds password hashes | Per-run HMAC key, zeroized | A4 during the run |
 | A6 quantum | Forges a filter signature | ML-DSA-65 + Ed25519 | None known |
@@ -221,7 +220,7 @@ not matter here (a collision could only cause a false "breached").
 | Filter signature fails | Refused; the old filter stays |
 | Disk full | Download stops, temp file removed |
 | Filter older than a year | Shown with its date, suggesting an update |
-| Phone storage | Compact by default; can be turned off |
+| Phone storage | Same 1.1 GB file; optional, can be deleted |
 
 ## 11. Tests
 
@@ -230,7 +229,8 @@ not matter here (a collision could only cause a false "breached").
   non-members; file bytes stable (golden SHA-256).
 - Header bounds: truncated, wrong sizes, `array_length` not matching file
   length, unknown version → refused before mapping.
-- Signature: wrong context, one half bad.
+- Signature: `SHA256SUMS.txt.sig` with one half bad, hash line missing or
+  different, a 16-bit filter refused.
 - Health logic: existing `health.rs` tests move to `vault-core::health`;
   new cases for collections, sealed items, exposed marks, dismissals.
 - 2FA list: matching by registrable domain (subdomains, `co.uk`, IP hosts
@@ -248,7 +248,8 @@ not matter here (a collision could only cause a false "breached").
    lines, no new dependency), reader with bounds checks, builder for tools.
 3. **Filter builder and release job** — `tools/breach-filter/` (new binary
    using `fuse.rs`), quarterly GitHub workflow
-   `.github/workflows/breach-filter.yml`, signing with the release key.
+   `.github/workflows/breach-filter.yml`, published as a release asset in
+   the signed `SHA256SUMS.txt`.
 4. **Download and verify** — `vault health download|update`
    (`crates/vault-cli`), chunked hand-off and verify in `vaultd`
    (`crates/vaultd/src/daemon.rs`, `store.rs`).
@@ -258,10 +259,8 @@ not matter here (a collision could only cause a false "breached").
 
 ## 13. Open questions
 
-- Is a 2.3 GB download acceptable as the desktop default, or should compact
-  (1.1 GB, "likely breached") be the default everywhere?
-- Should the project host the filter on GitHub releases (simple; the full
-  filter needs two parts because of the 2 GiB asset limit), or only provide
-  the builder and let each person build from their own HIBP download?
 - Should passkey support (passkeys.directory) also be listed, as "this site
   accepts passkeys"?
+
+Decided (README.md): the 1.1 GB filter everywhere, published by the project
+and covered by the signed release checksums; `--online` removed.

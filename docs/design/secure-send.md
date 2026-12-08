@@ -273,3 +273,5 @@ Strict-Transport-Security: max-age=31536000
 - Should the recipient be able to **reply** securely (a one-time upload link
   back to the sender)? It would let the person collect a password from
   someone else the same way.
+
+Decided (README.md): passphrase by default for passwords, optional otherwise; files up to 1 MiB.

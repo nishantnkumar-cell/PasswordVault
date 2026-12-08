@@ -273,3 +273,5 @@ device panicked and when, which the server can see from traffic anyway.
   a friend's computer send the lock.
 - Should a panic also **stop cloud sync** on the receiving devices until the
   next full unlock (so a thief cannot watch for new versions)?
+
+Decided (README.md): no panic phrase.

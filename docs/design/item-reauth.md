@@ -251,3 +251,5 @@ FIDO2 slot (threat-model.md A6). Ask again involves no cryptography.
   (wrapped with `KEK` from the recovery secret)? It would make the item
   recoverable after losing all security keys, at the cost of making the
   recovery code a way in.
+
+Decided (README.md): the recovery code does not open sealed items; two security keys are required.

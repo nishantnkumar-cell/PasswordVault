@@ -199,7 +199,7 @@ Order matters: access first, then keys, so nothing new reaches D.
 5. Travel collections: remove D's slot, rotate key (travel-mode.md 4.4).
 6. Owned family collections: rotate the collection key (as removing a member,
    but no member is removed) and re-sign the member list.
-7. Sharing identity: make a new identity, write it to `sharing-identity`,
+7. Sharing identity (always, decision 1 in README.md): make a new identity, write it to `sharing-identity`,
    and a `Succession` signed by both. For owned collections: re-sign the
    member list under the new identity and store the succession. For
    collections where the person is a member: produce a new sharing card and
@@ -315,10 +315,6 @@ A member's or owner's app that sees a succession for a pinned fingerprint:
 
 ## 11. Open questions
 
-- Should revoking a device **always** rotate the sharing identity? It costs
-  every family member a voice check; skipping it leaves the lost device able
-  to read new items in collections the person is a member of until the owner
-  acts.
 - Is a day the right resolution for last seen (privacy versus usefulness)?
 - Should a device that has not been seen for, say, 180 days be suggested for
   revocation?

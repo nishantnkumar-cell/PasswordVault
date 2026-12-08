@@ -4,13 +4,13 @@ Status: **Designed**, not built. Index and shared building blocks: [README.md](R
 
 Anyone should be able to rebuild a Linux release from its git tag and get
 **byte-identical** files, then check them against the release's
-post-quantum-signed `SHA256SUMS`. That turns "trust the build machine" into
+post-quantum-signed `SHA256SUMS.txt`. That turns "trust the build machine" into
 "trust the source", which can be read.
 
-Release signing (`SHA256SUMS` + `SHA256SUMS.sig`, ML-DSA-65 + Ed25519) is
+Release signing (`SHA256SUMS.txt` + `SHA256SUMS.txt.sig`, ML-DSA-65 + Ed25519) is
 being built in parallel on the branch `release-signing`. This design uses
-it and assumes only: one `SHA256SUMS` in `sha256sum` format, one detached
-`SHA256SUMS.sig` in that branch's format, and a published release public key
+it and assumes only: one `SHA256SUMS.txt` in `sha256sum` format, one detached
+`SHA256SUMS.txt.sig` in that branch's format, and a published release public key
 with a fingerprint in the README and in each release's notes.
 
 ## 1. User-visible behaviour
@@ -20,7 +20,7 @@ with a fingerprint in the README and in each release's notes.
   secure-send.md) and which are not (section 7).
 - `contrib/release/verify-reproducible.sh v0.3.0` on any Linux machine with
   Docker or Podman: checks out the tag, builds in the pinned container,
-  compares every Linux file with `SHA256SUMS`, verifies `SHA256SUMS.sig`, and
+  compares every Linux file with `SHA256SUMS.txt`, verifies `SHA256SUMS.txt.sig`, and
   prints `REPRODUCED` or a list of differing files (and runs `diffoscope` on
   them if installed).
 - A CI job does the same on a second runner after every release (two
@@ -47,14 +47,14 @@ with a fingerprint in the README and in each release's notes.
 No new file formats. The verification script consumes:
 
 ```
-SHA256SUMS      : "<64 hex>  <file name>\n" per file, sorted by name
-SHA256SUMS.sig  : release-signing branch format (ML-DSA-65 || Ed25519 over SHA256SUMS)
+SHA256SUMS.txt      : "<64 hex>  <file name>\n" per file, sorted by name
+SHA256SUMS.txt.sig  : release-signing branch format (ML-DSA-65 || Ed25519 over SHA256SUMS.txt)
 release.pub     : the release public key; fingerprint printed by the script
 BUILDINFO.txt   : new, in each release: tag, commit, SOURCE_DATE_EPOCH, toolchain,
                   image digest, Dockerfile.release SHA-256, Cargo.lock SHA-256
 ```
 
-`BUILDINFO.txt` is itself listed in `SHA256SUMS`.
+`BUILDINFO.txt` is itself listed in `SHA256SUMS.txt`.
 
 ## 4. Keys and labels
 
@@ -65,7 +65,7 @@ the `release-signing` branch.
 
 `contrib/release/verify-reproducible.sh TAG [--keep]`:
 
-1. Fetch the release assets for `TAG` (`SHA256SUMS`, `.sig`, `BUILDINFO.txt`,
+1. Fetch the release assets for `TAG` (`SHA256SUMS.txt`, `.sig`, `BUILDINFO.txt`,
    the Linux files) into a new empty directory.
 2. Check `BUILDINFO.txt`'s commit against the tag and read the image
    digest from it (both are checked again by the signature in step 4).
@@ -75,12 +75,12 @@ the `release-signing` branch.
    `contrib/release/build-linux.sh`, used by both CI and verification). This
    build also produces `vault`, which contains the release-signature verifier
    (`vault release verify`, from the `release-signing` work).
-4. **Verify `SHA256SUMS.sig`** with the release public key pinned in the
+4. **Verify `SHA256SUMS.txt.sig`** with the release public key pinned in the
    script and the README (fingerprint shown), using the `vault` just built
    from the tag's source, or an already-verified `vault` the person has. No
    downloaded binary is ever run.
 5. `sha256sum` every produced Linux file; compare with the matching lines
-   in `SHA256SUMS`.
+   in `SHA256SUMS.txt`.
 6. Print `REPRODUCED <file>` or `DIFFERENT <file>`; exit non-zero on any
    difference or on a bad signature.
 
@@ -90,7 +90,7 @@ the `release-signing` branch.
 | --- | --- | --- | --- |
 | Compromised CI runner or GitHub Actions dependency | Inserts code into the binary | Independent rebuilds must match; release job refuses to publish if the second CI rebuild differs; users can rebuild | Both CI builds compromised the same way (same image): third-party rebuilders and users close this |
 | Compromised container image or Debian snapshot | Backdoored compiler | Pinned digests; the image can be rebuilt from its Dockerfile; anyone can rebuild with a different but equal toolchain and compare (diverse double-compiling is out of scope) | A backdoor in the pinned Rust toolchain itself ("trusting trust") |
-| Stolen release signing key | Signs a malicious `SHA256SUMS` | Rebuilding from source shows the files do not match the source | People who only check the signature |
+| Stolen release signing key | Signs a malicious `SHA256SUMS.txt` | Rebuilding from source shows the files do not match the source | People who only check the signature |
 | Malicious mirror | Serves other files | Signature and hash check | None |
 | A6 quantum | Forges the signature | ML-DSA-65 + Ed25519 both required | None known; GitHub's build attestations (Sigstore, ECDSA) are classical and are kept as an extra, not relied on |
 
@@ -127,7 +127,7 @@ classical ECDSA and are not part of the post-quantum chain.
   different build directories, users and times (`faketime`) and compare.
 - `diffoscope` on failure.
 - Verify script tested against a release made from a test tag in a fork,
-  including a tampered `SHA256SUMS` (signature fails) and a tampered file
+  including a tampered `SHA256SUMS.txt` (signature fails) and a tampered file
   (hash differs).
 
 ## 11. Implementation plan
@@ -151,3 +151,5 @@ classical ECDSA and are not part of the post-quantum chain.
   rebuilder) has confirmed it, or is two CI builds enough?
 - Should the project also try reproducible Windows builds (MSVC with
   `/Brepro`), or accept them as signed only?
+
+Decided (README.md): two independent project builds; no outside rebuilder required.

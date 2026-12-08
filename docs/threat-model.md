@@ -166,7 +166,7 @@ The attacker copies the vault file today (for example from a sync folder or a ba
 | Travel collections ([travel-mode.md](design/travel-mode.md)) | Keys wrapped to device X-Wing keys; lists signed hybrid | Designed |
 | Sealed items ([item-reauth.md](design/item-reauth.md)) | FIDO2 hmac-secret (symmetric) + HKDF + AEAD; CTAP bus ECDH as for the FIDO2 slot | Designed |
 | Secure send links ([secure-send.md](design/secure-send.md)) | Random 256-bit key in the URL fragment, no public-key step; only as safe as the channel that carries the link | Designed |
-| Breach filter, release rebuilds ([vault-health.md](design/vault-health.md), [reproducible-builds.md](design/reproducible-builds.md)) | Hybrid-signed files; SHA-256 | Designed |
+| Breach filter, release rebuilds ([vault-health.md](design/vault-health.md), [reproducible-builds.md](design/reproducible-builds.md)) | Files listed in the hybrid-signed SHA256SUMS.txt (ML-DSA-65 + Ed25519); SHA-256 | Designed |
 
 ### A8, members of a shared collection
 
@@ -214,7 +214,7 @@ or A when the feature is built and tested.
 | --- | --- | --- |
 | A10: one share holder, or fewer than k together, learn the recovery secret | Shamir k-of-n shares reveal nothing below k ([recovery-split.md](design/recovery-split.md)) | Designed |
 | A10: k holders collude, or someone talks holders into releasing shares | Trust the owner gives; safety-code check of each request; release logged ([recovery-split.md](design/recovery-split.md)) | Designed (accepted residual) |
-| A10: an emergency contact gets in without waiting | Release secret held by the owner's server, released after the wait unless refused ([emergency-access.md](design/emergency-access.md)) | Designed |
+| A10: an emergency contact gets in without waiting | Release secret held by the owner's server, released after a 30-day minimum wait unless refused ([emergency-access.md](design/emergency-access.md)) | Designed |
 | A7 + A10: server and emergency contact collude to skip the wait | Not preventable while the server keeps time; the server alone still cannot read ([emergency-access.md](design/emergency-access.md) section 2) | Designed (accepted residual) |
 | A1: a found emergency sheet | Code alone needs the vault file too; sheet made in memory, print caveats shown ([emergency-sheet.md](design/emergency-sheet.md)) | Designed |
 | A11: examiner reads chosen collections on an unlocked device | Travel collections wrapped to device keys; the device's slot removed and key rotated; device key replaced ([travel-mode.md](design/travel-mode.md)) | Designed |
@@ -227,7 +227,7 @@ or A when the feature is built and tested.
 | A7: secure-send links read by the server or used up by link-preview bots | Key only in the URL fragment; opening needs a proof from the key and a click ([secure-send.md](design/secure-send.md)) | Designed |
 | A7: secure-send recipient page altered by a hostile server | CSP, SRI, released page hashes and `vault send --check-page` ([secure-send.md](design/secure-send.md)) | Designed (partial) |
 | Network observers learn which passwords are checked for breaches | Offline breach filter; no hashes or prefixes sent; `--online` removed ([vault-health.md](design/vault-health.md)) | Designed |
-| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
+| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS.txt ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
 
 ## 6. Memory and process hygiene
 

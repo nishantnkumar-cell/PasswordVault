@@ -5,65 +5,37 @@ change. Each design follows the rules of [brief.md](../brief.md) section 11
 and [format.md](../format.md), and adds rows to
 [threat-model.md](../threat-model.md) marked *Designed*.
 
-## Questions for the owner
+## Decisions (2026-12-08)
 
-These need a decision from you; the designs work either way, and the
-default each one assumes is in brackets.
+The owner answered the open questions of the first draft. Every design below
+follows these answers.
 
-1. **Lost device and family sharing.** When you revoke a lost device, should
-   your sharing key also be replaced? It is safer, but every family member
-   then has to re-check your safety code by phone. [Yes, always.]
-2. **Emergency access waiting time.** Is 7 days right? Should whole-vault
-   access need **two** emergency contacts to agree? Is read-only enough, or
-   should a contact be able to take over (for example to keep family sharing
-   running)? [7 days, one person, read-only.]
-3. **Who keeps the emergency clock.** The waiting period is kept by your own
-   sync server. Someone who controls your Cloudflare account (or Docker
-   computer) *and* is your emergency contact could skip the wait, though
-   neither alone can read anything. Is that acceptable? [Yes; no safer option
-   works when you cannot respond.]
-4. **Travel mode paper code.** Travel collections need their own paper
-   recovery code (kept with your emergency sheet) in case every device is
-   lost. Acceptable, or should they only be recoverable from another device?
-   [Paper code.]
-5. **Family collections and travel.** Family shared collections cannot be
-   truly hidden by travel mode. Leave them out of travel mode entirely, or
-   allow hiding them from view with a clear "not protected" label? [Leave
-   out.]
-6. **Breach list size.** The offline breach list is about 2.3 GB for exact
-   answers or 1.1 GB for "likely breached" answers. Which on computers?
-   [2.3 GB on computers, 1.1 GB on phones, both optional.] Should the
-   project publish the list on GitHub, or should each person build it from
-   their own download? [Publish.]
-7. **Online breach check.** The current `vault health --online` sends five
-   characters of each password's hash to a web service. Your rule says the
-   vault must never do this, so the design removes it. Confirm. [Remove.]
-8. **Secure send passphrase.** Require a spoken passphrase for every link,
-   or only for passwords? [Passwords only.] Allow files up to 1 MB?
-9. **Emergency sheet.** Include a QR code of the recovery code (easier to
-   type in, but also easier to photograph)? Allow "Save as PDF" at all?
-   [QR yes; PDF only after a warning.]
-10. **Panic without devices.** If every device is lost or taken, should a
-    second paper "panic phrase" let you lock everything from a friend's
-    computer? [No.]
-11. **Activity history.** Record which websites were filled, by default?
-    Keep 90 days? [Yes, 90 days.]
-12. **Sealed items.** May the recovery code also open items sealed with a
-    security key, so losing all keys does not lose them? [No; two keys are
-    required instead.]
-13. **Split recovery.** Should paper shares carry their own passphrase?
-    Should a holder's app wait a day before releasing a share? [No, no.]
-    Is 2 of 3 the right default?
-14. **Release checks.** Hold each release until an outside volunteer has
-    rebuilt it and got the same files, or are two independent builds by the
-    project enough? [Two builds.]
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Replace the sharing key when a lost device is revoked? | **Always.** Family members re-check the safety code by phone (device-management.md 4.2) |
+| 2 | Emergency access waiting time, number of people, rights | **30 days**, the default and the **minimum** the app allows (maximum 90); **one** emergency contact; **read-only** (emergency-access.md) |
+| 3 | The owner's own server keeps the emergency clock | Accepted: the server with the contact could skip the wait; neither alone can read |
+| 4 | Paper recovery code for travel collections | Yes, a separate travel recovery code kept with the emergency sheet |
+| 5 | Family collections in travel mode | Not offered |
+| 6 | Breach list | The **1.1 GB "likely breached" filter everywhere** (computers and phones); no exact 2.3 GB variant. Published by the project on GitHub, covered by the release's `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (ML-DSA-65 + Ed25519). The UI states the false-positive rate (about 1 in 256) (vault-health.md) |
+| 7 | `vault health --online` | **Removed** |
+| 8 | Secure send passphrase; file size | Passphrase by default for passwords, optional otherwise; files up to 1 MiB |
+| 9 | Emergency sheet QR code; Save as PDF | QR code yes; Save as PDF only after a warning |
+| 10 | Panic phrase for when every device is lost | No |
+| 11 | Activity history detail and retention | Fills recorded by default; 90 days |
+| 12 | Recovery code as a backup key for sealed items | No; two security keys required instead |
+| 13 | Passphrase on paper shares; holder delay; default split | No; no; 2 of 3 |
+| 14 | Wait for an outside rebuilder before release | No; two independent project builds |
+
+Questions still open inside each design (section "Open questions") are for
+implementation and do not block it.
 
 ## Index
 
 | Feature | Design | Key decision | Depends on |
 | --- | --- | --- | --- |
 | Split recovery | [recovery-split.md](recovery-split.md) | Shamir k-of-n over GF(256) of a **dedicated** recovery secret kept as an ordinary `Recovery` slot (older versions can use the rebuilt code); shares sealed to holders with X-Wing; returns go to a one-time X-Wing key of the recovering device after a spoken safety-code check | B1 |
-| Emergency access | [emergency-access.md](emergency-access.md) | **Split release**: package sealed under HKDF(X-Wing secret for the grantee ‖ release secret R); the owner's server keeps R and releases it after the wait unless refused. Server can release early, cannot read | B1, B4-style server routes |
+| Emergency access | [emergency-access.md](emergency-access.md) | **Split release**: package sealed under HKDF(X-Wing secret for the grantee ‖ release secret R); the owner's server keeps R and releases it after the 30-day wait unless refused. Server can release early, cannot read | B1, B4-style server routes |
 | Emergency sheet | [emergency-sheet.md](emergency-sheet.md) | Each sheet makes a **new** recovery code (the old one is not stored); PDF built in memory and handed to the print API without our own temp files; spooler caveats shown | — |
 | Travel mode | [travel-mode.md](travel-mode.md) | Hidden data lives in **travel collections wrapped to device keys**, not to the person's sharing identity (which every device holds); hiding removes the device's slot, rotates the key and the device's own key | B1, B3, B4 |
 | Per-item re-auth | [item-reauth.md](item-reauth.md) | Two levels: **Ask again** (policy, any factor, default) and **Seal with a security key** (FIDO2 hmac-secret, two keys required); Touch ID/Hello stay policy only | B5 |
@@ -71,8 +43,8 @@ default each one assumes is in brackets.
 | Activity log | [activity-log.md](activity-log.md) | Per-device hash-chained segments, signed with the device key, stored as hidden **system records** in the vault, written only with other writes | B3, B5 |
 | Device management | [device-management.md](device-management.md) | Synced signed registry; **Revoke device** removes server access, rotates vault, collection and identity keys, re-makes split and emergency secrets | B3 |
 | Secure send | [secure-send.md](secure-send.md) | Key in the `#fragment`; a view is used only by a POST carrying a proof derived from the key (and passphrase), never by GET; strict CSP + SRI page served by the owner's Worker | — |
-| Vault health | [vault-health.md](vault-health.md) | Remove `--online`; offline **binary fuse filter** of HIBP Pwned Passwords, signed with the release key; 2FA list from 2fa.directory built in; `.well-known/change-password` opened, never probed | release signing |
-| Reproducible builds | [reproducible-builds.md](reproducible-builds.md) | Pinned toolchain and container by digest, `SOURCE_DATE_EPOCH`, path remapping, deterministic tar/deb; verify script rebuilds and checks against the PQ-signed `SHA256SUMS` | release signing |
+| Vault health | [vault-health.md](vault-health.md) | Remove `--online`; offline **binary fuse filter** (8-bit, 1.1 GB, about 1 in 256 false positives) of HIBP Pwned Passwords, covered by the signed release checksums; 2FA list from 2fa.directory built in; `.well-known/change-password` opened, never probed | release signing |
+| Reproducible builds | [reproducible-builds.md](reproducible-builds.md) | Pinned toolchain and container by digest, `SOURCE_DATE_EPOCH`, path remapping, deterministic tar/deb; verify script rebuilds and checks against the PQ-signed `SHA256SUMS.txt` | release signing |
 
 ## Ground rules used by every design
 
@@ -175,7 +147,6 @@ travel           vault/travel-recovery/v1/kem  vault/travel-recovery-fp/v1
                  contexts: secret-vault/travel-collection/v1  secret-vault/travel/v1
 item seal        vault/item-seal-kek/v1  vault/item-seal-key/v1  vault/item-seal-aad/v1
 secure send      vault/send-key/v1  vault/send-open/v1
-breach filter    context: secret-vault/breach-filter/v1
 ```
 
 Existing labels reused unchanged: `vault/kek-recovery/v1` (split, emergency,
@@ -224,7 +195,7 @@ draft. Findings and what changed:
 | 4 | Activity log: writing the vault on every item read would upload the whole file each time, burn the server's write budget and tell the server **when** items are read | Log entries ride on the next content write, lock, or a 6-hour timer; a local signed mirror covers crashes (activity-log.md 3.2, 5) |
 | 5 | Activity log entries for travel-collection items would leave a usage list on a device in travel mode | Such entries carry no item or collection id |
 | 6 | Breach filter: `vaultd` runs under `mlockall`, so memory-mapping a 2 GB filter would try to lock it into RAM; and `vaultd` has no network or client-writable directory | Lookups use `pread`; the client streams the verified file to `vaultd` in chunks (vault-health.md 5) |
-| 7 | Full breach filter (2.25 GB) exceeds GitHub's 2 GiB release-asset limit | Published in two parts; signature covers the joined file |
+| 7 | A 16-bit breach filter (2.25 GB) would exceed GitHub's 2 GiB release-asset limit | Only the 8-bit filter (1.1 GB) is built, by the owner's decision |
 | 8 | Sealed items: someone with the vault key could move a sealed envelope onto an item with their own website, to get the real password filled there | `item_id`, kind and URLs are bound inside the envelope and checked on unseal (item-reauth.md 5.2) |
 | 9 | Older versions show `Vault reauth` and do not enforce it; their editors can delete it | Stated plainly; sealing (not policy) is the answer for items that must survive a downgrade (item-reauth.md 6) |
 | 10 | Panic: `vaultd` has no network, so it cannot post a signal itself | Outbox folder read by `vault-sync` (panic-lock.md 3.2) |

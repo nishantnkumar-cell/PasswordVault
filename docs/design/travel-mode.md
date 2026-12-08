@@ -356,3 +356,5 @@ they were** before the trip. Protection:
 - Should hiding also be possible on a **timer** ("restore automatically on
   20 January")? A timer would need the server to hold the keys back, with
   the same trust as emergency access.
+
+Decided (README.md): a separate travel recovery code; family collections not offered.

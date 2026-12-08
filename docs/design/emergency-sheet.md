@@ -183,3 +183,5 @@ HKDF-SHA256 and XChaCha20-Poly1305. Nothing public-key is involved.
 - Is a QR code of the recovery code wanted? It makes typing easier and
   copying by phone camera easier too (for a thief as much as the owner).
 - Should "Save as PDF" exist at all?
+
+Decided (README.md): QR code included; Save as PDF only after a warning.

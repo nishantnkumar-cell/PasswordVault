@@ -407,3 +407,5 @@ Tests to write:
   server)? Holders are not on the owner's server today.
 - Default `k = 2, n = 3`: should the app push `n >= k + 1` harder, or allow
   `k = n`?
+
+Decided (README.md): no passphrase on paper shares, no holder delay, default 2 of 3.

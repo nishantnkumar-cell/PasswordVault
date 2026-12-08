@@ -3,7 +3,7 @@
 Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
 
 A trusted person (the **grantee**) can ask for access to the owner's vault.
-If the owner does not refuse within a waiting period (default 7 days), the
+If the owner does not refuse within a waiting period (30 days), the
 grantee gets either the whole vault or chosen shared collections, read-only.
 For the case where the owner has died, is in hospital, or cannot be reached.
 
@@ -15,23 +15,24 @@ For the case where the owner has died, is in hospital, or cannot be reached.
 - Needs cloud sync (the waiting period runs on the owner's own sync server)
   and the grantee's sharing card, checked by reading safety codes aloud as
   for family sharing.
-- Chooses the **waiting period** (1 to 90 days, default 7) and the **scope**:
+- Chooses the **waiting period** (30 to 90 days, default 30; the app refuses
+  less, decision 2 in README.md) and the **scope**:
   the whole vault, or one or more shared collections the owner owns.
-- At most 5 grantees.
+- At most 5 grantees, each acting alone (no two-person rule) and read-only.
 
-**Grantee**: their app shows "Asha named you as an emergency contact (wait 7
+**Grantee**: their app shows "Asha named you as an emergency contact (wait 30
 days)". Nothing else is readable. *Request access* starts the timer.
 
 **Owner, when asked**: every device of the owner shows a red banner on the
 next unlock and on the Sync page, the phone apps on open, and `vault status`
-prints it: "Ravi asked for emergency access on 8 Dec; it opens on 15 Dec
+prints it: "Ravi asked for emergency access on 8 Dec; it opens on 7 Jan
 unless you refuse." Buttons: **Refuse**, **Allow now**, **Remove Ravi**.
 
 **After the wait**: the grantee's app downloads the owner's vault (or the
 collections) and opens it read-only as "Asha's vault (emergency access)".
 They can view, copy, fill and export. They cannot change it, and their
 access does not follow later changes beyond what the server still serves.
-The owner's devices show "Ravi has had emergency access since 15 Dec".
+The owner's devices show "Ravi has had emergency access since 7 Jan".
 
 **Removing a grantee** removes their slot and their record on the server,
 and rotates the vault key (format.md 6.4) by default; untick only if they
@@ -82,7 +83,7 @@ struct EmergencyGrant {
     grantee: Vec<u8>,              // grantee's encoded PublicIdentity (3200)
     grantee_name: String,          // <= 64
     scope: Scope,                  // Vault | Collections(Vec<[u8; 16]>)  (<= 16 ids)
-    wait_secs: u32,                // 86 400 ..= 7 776 000
+    wait_secs: u32,                // 2 592 000 (30 days) ..= 7 776 000 (90 days)
     slot_id: Option<[u8; 16]>,     // Vault scope: the emergency Recovery slot
     secret: Option<[u8; 32]>,      // Vault scope: that slot's secret (see 4.6)
     issued: u64,                   // time of the package now on the server
@@ -170,8 +171,43 @@ API (all `Cache-Control: no-store`):
 | `GET /v1/m/<id>/emergency/<grant>/release` | grantee token | `R` once `state = released` or `now >= opens` (then sets `released`); 403 with `opens` otherwise |
 | `GET /v1/m/<id>` with a read token | grantee | The vault file, as a device would, read only; PUT and every other call refused |
 
-The Durable Object sets an alarm at `opens` to flip the state and notify
-watchers; `release` also checks the time itself. The watch WebSocket sends
+The server refuses a `PUT` with `wait` under 2 592 000 seconds (30 days) or
+over 7 776 000; the owner's app never sends one, and the grantee's app shows
+the signed `wait` from the invite and warns if `opens - requested` reported
+by the server is shorter.
+
+**Timer storage over 30 days.** A request's deadline lives in the
+`emergency` row (`requested`, `opens`), in the Durable Object's SQLite
+storage, so it survives evictions, Worker updates and restarts; nothing
+depends on the object staying in memory for 30 days. A Durable Object has
+**one** alarm, so it is set to the earliest `opens` of all pending grants
+(and the next reminder time, below) and re-armed after each firing. The
+alarm is only a convenience: `release` compares `now` with the stored
+`opens` itself, so a missed or late alarm cannot release early or hold
+access back. Docker (workerd) keeps alarms in the same storage **(verify
+across container restarts)**; `vault-server` stores the deadline in its
+database and re-checks pending grants at start-up and every minute.
+Storage cost is a few hundred bytes per grant.
+
+**Reminders during the 30 days.** The project has no push service, so the
+server cannot notify a device that is not connected. Instead:
+
+- the watch WebSocket sends the pending state at connect and at each
+  reminder time; `vault-sync` writes `cloud/emergency.status`;
+- `vaultd` shows the red banner on **every** unlock while a request is
+  pending, and the desktop app raises a system notification at request time
+  and again on days 7, 14, 21, 28 and 29 (as soon as it next runs after each
+  of those times), with the days left;
+- phone apps show the banner and a local notification when they are next
+  opened, and schedule local notifications for the same days (local
+  notifications need no server);
+- `vault status` prints it;
+- if no owner device has fetched the pending state within 7 days of the
+  request, the next device that does shows it as urgent ("pending for 9
+  days, opens in 21 days").
+
+A long wait trades speed of access in a real emergency for many chances to
+see and refuse an unwanted request. The watch WebSocket sends
 `{"emergency": {"grant": "...", "state": "pending", "opens": n}}` to owner
 devices. `vault-sync` writes the list to `cloud/emergency.status`, and
 `vaultd` reads it like `helper.status`.
@@ -283,7 +319,7 @@ package does not change in the second case.
 | Actor | Attack | Protection | Residual risk |
 | --- | --- | --- | --- |
 | Grantee | Gets access without waiting | `R` is on the server only; the package alone is useless | Grantee who controls or bribes the server (below) |
-| Grantee | Requests while the owner is fine | Owner's devices show a banner; Refuse; 24 h cooldown after a refusal; repeated requests are visible | Owner who does not open any device for the whole wait |
+| Grantee | Requests while the owner is fine | 30-day minimum wait; banner on every unlock and notifications on days 0, 7, 14, 21, 28, 29; Refuse; 24 h cooldown after a refusal; repeated requests are visible | Owner who does not open any device for 30 days |
 | Server / Cloudflare account / Docker host (A7) | Reads the vault or package | Package needs `ss` (grantee's X-Wing secret) and `R`; vault needs `E` | None |
 | A7 | Releases `R` early, hides the request from the owner, ignores a refusal | Not preventable while the server keeps time; the owner's devices compare state on unlock and alarm on any `released` they did not see as `pending` | Early access by grantee + server collusion. Stated in the set-up screen |
 | A7 | Swaps the package | Owner signature, pinned owner identity | Denial only |
@@ -325,6 +361,9 @@ package does not change in the second case.
 - Signature: each half tampered, wrong context, swapped owner identity.
 - Server (vitest, `server/sync/test/emergency.test.ts`): state machine
   (idle → pending → released/refused, cooldown), alarms with a fake clock,
+  `wait` under 30 days refused, release still refused at 29 days 23 hours
+  if the alarm fired early, release allowed after 30 days with no alarm
+  (object evicted), one alarm re-armed across several pending grants,
   tokens of the wrong kind (device token on grantee routes and the reverse),
   read token refused on PUT, 64 KiB limit, delete removes read tokens.
 - Integration (`vault-cloud` tests against `wrangler dev`): set up, request,
@@ -355,11 +394,9 @@ package does not change in the second case.
 
 ## 11. Open questions
 
-- Is a 7-day default right, and should the owner be able to require a
-  **second** grantee to agree (2 of 2 people) for whole-vault access?
 - Should the owner's devices also **email or text** the owner when a request
   starts? The project hosts nothing, so this would need the owner's own mail
   setup.
-- Is read-only enough, or should a grantee be able to take over the vault
-  (for example to keep a family's shared collections running)?
 - Should the dead-man's-switch variant (option F) be offered later?
+
+Decided (README.md): 30 days minimum and default, one person, read-only.

@@ -249,3 +249,5 @@ Nothing relies on classical public-key cryptography alone.
 - Should the log also be kept **outside** the vault (for example on the
   server, append-only, sealed to the person's devices) so that someone with
   the vault key cannot delete it? This moves trust to the server.
+
+Decided (README.md): fills recorded by default; 90 days.
