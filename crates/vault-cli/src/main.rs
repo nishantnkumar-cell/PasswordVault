@@ -431,7 +431,9 @@ fn secret(prompt: &str) -> Secret {
 }
 
 fn line_from_stdin() -> String {
-    let mut s = String::new();
+    // Room for any password up front: a growing String would leave copies
+    // of a piped secret in freed memory.
+    let mut s = String::with_capacity(4096);
     io::stdin()
         .lock()
         .read_line(&mut s)
@@ -854,6 +856,8 @@ fn quiet_on_broken_pipe() {
 }
 
 fn main() {
+    // Before any password is read or item received (vault_ipc::harden).
+    vault_ipc::harden::harden_client("vault");
     quiet_on_broken_pipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {

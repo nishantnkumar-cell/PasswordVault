@@ -7503,6 +7503,7 @@ name = "vault-ipc"
 version = "0.2.0"
 dependencies = [
  "data-encoding",
+ "nix 0.32.0",
  "postcard",
  "serde",
  "vault-core",

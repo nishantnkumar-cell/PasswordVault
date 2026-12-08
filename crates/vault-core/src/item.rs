@@ -558,9 +558,8 @@ impl ItemData {
 
     /// Encode for [`crate::Vault::put_item`].
     pub fn to_bytes(&self) -> zeroize::Zeroizing<Vec<u8>> {
-        let mut out = zeroize::Zeroizing::new(vec![ITEM_SCHEMA_V3]);
-        out.extend_from_slice(&crate::format::encode(self));
-        out
+        // One exactly sized buffer: no unwiped temporary and no reallocation.
+        zeroize::Zeroizing::new(crate::format::encode_after(&[ITEM_SCHEMA_V3], self))
     }
 
     /// Decode bytes from [`crate::Vault::get_item`]. Schema 1 and 2 items
@@ -788,6 +787,17 @@ mod tests {
         assert_eq!((item.title.as_str(), item.modified), ("deploy key", 6));
         assert!(item.key.as_ref().is_some_and(KeyData::confirm));
         assert!(ItemData::from_bytes(&item.to_bytes()).unwrap() == item);
+    }
+
+    #[test]
+    fn item_bytes_are_one_exact_allocation() {
+        // A reallocated buffer would leave copies of the plaintext behind.
+        let mut item = ItemData::new(ItemKind::Login, "bank");
+        item.password = "p".repeat(5000);
+        item.notes = "n".repeat(70_000);
+        let bytes = item.to_bytes();
+        assert_eq!(bytes.capacity(), bytes.len());
+        assert!(ItemData::from_bytes(&bytes).unwrap() == item);
     }
 
     #[test]

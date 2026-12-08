@@ -1785,7 +1785,7 @@ impl Daemon {
 
     fn cloud_set(&mut self, settings: Option<CloudSettings>) -> R<Response> {
         let bytes = settings
-            .map(|s| postcard::to_allocvec(&s).map(Zeroizing::new))
+            .map(|s| vault_ipc::to_secret_vec(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
         self.vault()?
@@ -1851,7 +1851,7 @@ impl Daemon {
                         .filter(|n| !n.is_empty() && n.len() <= 64)
                         .ok_or("give the name others will see you as (up to 64 characters)")?;
                     let id = Identity::generate(rng).map_err(e)?;
-                    let raw = postcard::to_allocvec(&crate::shared::IdentitySetting {
+                    let raw = vault_ipc::to_secret_vec(&crate::shared::IdentitySetting {
                         seed: *id.seed(),
                         name,
                     })

@@ -195,10 +195,12 @@ window.
 
 ## Memory protection
 
-`vault-ipc/src/harden.rs` does on Windows what `harden()` does on Linux and
-macOS (threat model A3). Nothing here needs administrator rights.
+`vault-ipc/src/harden/windows.rs` does on Windows what `harden/unix.rs` does
+on Linux and macOS (threat model A3). Every program calls it at start through
+`vault_ipc::harden::harden_client` (vaultd: `harden_daemon`). Nothing here
+needs administrator rights.
 
-| Step | vaultd | vault-gui, vault-prompt |
+| Step | vaultd | vault-gui, vault-prompt, vault, vault-native-host, vault-gpg, vault-sync |
 |---|---|---|
 | No Windows Error Reporting dump: `WerAddExcludedApplication` for the program's name (this user, kept under `HKCU\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications`), and `SetErrorMode` without the crash box | Yes | Yes |
 | Process ACL: our own user may only wait on, query and end the process (`SYNCHRONIZE`, `PROCESS_QUERY_INFORMATION`, `PROCESS_QUERY_LIMITED_INFORMATION`, `PROCESS_TERMINATE`); SYSTEM keeps full access. No `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_CREATE_THREAD` or `PROCESS_DUP_HANDLE` | Yes | Yes |

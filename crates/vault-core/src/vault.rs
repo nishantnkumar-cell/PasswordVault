@@ -623,8 +623,8 @@ impl Vault {
         };
         // Without settings, write the older body (v3), which earlier program
         // versions still open; the settings field is added only when used.
-        Zeroizing::new(if body.settings.is_empty() {
-            format::encode(&BodyV3 {
+        if body.settings.is_empty() {
+            format::encode_secret(&BodyV3 {
                 generation: body.generation,
                 slot_labels: body.slot_labels,
                 items: body.items,
@@ -635,8 +635,8 @@ impl Vault {
                 retired_keys: body.retired_keys,
             })
         } else {
-            format::encode(&body)
-        })
+            format::encode_secret(&body)
+        }
     }
 
     /// A vault-wide setting's value (section 5.2), if it is set.

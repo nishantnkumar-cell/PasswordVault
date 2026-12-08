@@ -316,8 +316,44 @@ fn read_message(r: &mut impl Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     Ok(Some(buf))
 }
 
+/// Counts the bytes written to it: the exact size of a JSON encoding.
+struct Counter(usize);
+
+impl Write for Counter {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0 += b.len();
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `v` as JSON in one exactly sized, wiped buffer: `serde_json::to_vec`
+/// grows its `Vec` and leaves copies of passwords in freed memory.
+fn to_json(v: &Value) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut n = Counter(0);
+    serde_json::to_writer(&mut n, v)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(n.0));
+    serde_json::to_writer(&mut *bytes, v)?;
+    debug_assert_eq!(bytes.capacity(), n.0, "JSON buffer was reallocated");
+    Ok(bytes)
+}
+
+/// Wipe every string in a reply once it is sent: replies carry passwords
+/// and one-time codes, and `Value` does not wipe itself.
+fn wipe(v: &mut Value) {
+    use zeroize::Zeroize;
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(a) => a.iter_mut().for_each(wipe),
+        Value::Object(o) => o.values_mut().for_each(wipe),
+        _ => {}
+    }
+}
+
 fn write_message(w: &mut impl Write, v: &Value) -> io::Result<()> {
-    let bytes = Zeroizing::new(serde_json::to_vec(v)?);
+    let bytes = to_json(v)?;
     if bytes.len() > MAX_OUT {
         return write_message(w, &json!({ "ok": false, "error": "response too large" }));
     }
@@ -494,6 +530,8 @@ fn install(chrome_id: &str, firefox_id: Option<&str>) -> Result<(), String> {
 }
 
 fn main() {
+    // Before any message is read (vault_ipc::harden).
+    vault_ipc::harden::harden_client("vault-native-host");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("--version") => {
@@ -524,7 +562,7 @@ fn serve() -> Result<(), String> {
     };
     let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
     while let Some(msg) = read_message(&mut input).map_err(|e| e.to_string())? {
-        let reply = match serde_json::from_slice::<HostRequest>(&msg) {
+        let mut reply = match serde_json::from_slice::<HostRequest>(&msg) {
             Ok(HostRequest::Pair) if d.token.is_none() => match pair_with(&mut d, None) {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => json!({ "ok": false, "error": e }),
@@ -541,13 +579,26 @@ fn serve() -> Result<(), String> {
             Ok(req) => handle(req, &mut |r| d.call(r)),
             Err(e) => json!({ "ok": false, "error": format!("bad message: {e}") }),
         };
-        write_message(&mut output, &reply).map_err(|e| e.to_string())?;
+        let sent = write_message(&mut output, &reply);
+        wipe(&mut reply);
+        sent.map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replies_encode_exactly_and_are_wiped() {
+        let mut v = json!({ "ok": true, "password": "hunter2", "list": [{ "code": "123456" }] });
+        let bytes = to_json(&v).unwrap();
+        assert_eq!(bytes.capacity(), bytes.len());
+        assert_eq!(bytes.as_slice(), serde_json::to_vec(&v).unwrap().as_slice());
+        wipe(&mut v);
+        assert_eq!(v["password"], json!(""));
+        assert_eq!(v["list"][0]["code"], json!(""));
+    }
+
     use super::*;
     use vault_core::item::ItemData;
 

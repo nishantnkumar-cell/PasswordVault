@@ -43,6 +43,11 @@ pub fn event(msg: u32, wparam: WPARAM) -> Option<Event> {
     }
 }
 
+/// The hidden window's message handler.
+///
+/// # Safety
+/// Called only by Windows for the window this module registers, with the
+/// arguments of a window message; everything else goes to `DefWindowProcW`.
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if let (Some(e), Some(d)) = (event(msg, wparam), DAEMON.get()) {
         eprintln!("vaultd: {e:?}, locking");
