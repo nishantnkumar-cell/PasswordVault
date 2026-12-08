@@ -35,6 +35,25 @@ to work yet.
   [Post-quantum protection](user-guide/02-unlocking.md#post-quantum-protection).
   Linux and macOS are not affected.
 
+### Post-quantum signature on the downloads
+
+- **Check that a download really comes from this project**, not only that it
+  arrived intact: releases now carry `SHA256SUMS.txt.sig`, a signature over
+  `SHA256SUMS.txt` made with ML-DSA-65 (built to resist quantum computers)
+  and Ed25519 together. Both must check out.
+- How: with Secret Vault installed, put the files in one folder and run
+  `vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig FILE...` (or
+  `--all` for every release file in that folder). It says `Good signature`
+  and `OK` for each file, or exits with an error that says what failed. See [Checking the signature](user-guide/11-versions-and-upgrades.md#checking-the-signature-optional-recommended).
+- Same command on Linux, Windows and macOS. The Android app keeps Android's
+  own (classical) signature, which phones require; `SHA256SUMS.txt.sig`
+  covers the `.apk` too, so check it on a computer before copying it over.
+- Known limits: you need a `vault` that already has the key to check a new
+  download, so it helps most when upgrading (for a first install, use
+  `gh attestation verify`). Releases made before the project's signing key
+  was set have no `.sig`, and a `vault` built before then says it has no
+  release signing key.
+
 ### Passkeys on phones and tablets
 
 - **iPhone and iPad (iOS 17 or later) and Android (14 or later)** can save
@@ -259,8 +278,8 @@ to work yet.
   account ID and the token.
 - **Fixed:** an account without a workers.dev name now gets the advice to pick
   one, not only Cloudflare's error code.
-- Known limit: the upload still has not been tried against a real Cloudflare
-  account by this project.
+- Since tried: the upload and sync work against a real Cloudflare account,
+  between Linux, macOS and an iPhone (checked December 2026).
 
 ### A fault in the curve library (AVX-512 only)
 
