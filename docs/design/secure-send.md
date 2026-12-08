@@ -127,7 +127,13 @@ views, and a wrong passphrase is refused **without** using up a view.
    Argon2id (WASM), derives `open_token` and `K`, then
    `POST /s/<send_id>/open` with `{"proof": base64url(open_token)}`.
 5. Server: constant-time compare of `SHA-256(proof)` with `open_hash`. Wrong:
-   `fails + 1`; at 5 the send is deleted; 403. Right: decrement
+   `fails + 1` and 403. Wrong proofs **never delete the send** (that would
+   let anyone holding the link without the passphrase destroy it): they are
+   rate-limited instead. After 5 wrong proofs the send accepts one attempt
+   per minute, after 20 one per hour, after 100 one per day; the page shows
+   when the next try is allowed, and the sender's *Sent* list shows the
+   failure count so the sender can delete the send if it looks attacked.
+   Right: Right: decrement
    `views_left`; return the blob; if `views_left` is now 0, delete the blob
    and metadata **in the same request** (before responding), keeping only a
    tombstone `{expires}` so `/info` can say "already opened".
@@ -166,9 +172,12 @@ Strict-Transport-Security: max-age=31536000
   inline script is pinned by its CSP hash. Both hashes are generated at
   build time and checked in CI against the built Worker.
 - The page and WASM are built reproducibly (reproducible-builds.md), and
-  their hashes are published with each release, so a sender can check that
-  their Worker serves exactly the released page (`vault send --check-page`
-  fetches it and compares).
+  their hashes are published with each release, so anyone can check that
+  the Worker **code** they deployed contains the released page. This gives
+  **no assurance against a malicious Worker**: a server that wants to steal
+  a link's key can serve the released page to everyone who checks and a
+  modified page to the recipient. The design does not claim otherwise
+  (section 6).
 
 ### 4.4 Link-preview bots and scanners
 
@@ -204,10 +213,11 @@ Strict-Transport-Security: max-age=31536000
 
 | Actor | Attack | Protection | Residual risk |
 | --- | --- | --- | --- |
-| A7 server / Cloudflare | Reads the secret | Ciphertext only; key in the fragment, never sent; passphrase via Argon2id | A server that serves a **modified page** that sends the fragment home. Mitigated by release hashes and `--check-page`; not preventable for a recipient who opens a page served by a hostile server |
+| A7 server / Cloudflare | Reads the secret | Ciphertext only; key in the fragment, never sent; passphrase via Argon2id | A server that serves a **modified page** that sends the fragment home. Not preventable for a recipient who opens a page served by a hostile server: a check by the sender proves nothing about what the recipient is served. The protection is that the server is the owner's own Worker, and a passphrase given by voice (which a modified page could still capture when typed) |
 | Whoever sees the link (chat history, mail archive) | Opens it later | One view, short expiry, passphrase by another channel | Before the recipient opens it, without a passphrase |
 | Link-preview bot | Burns the view | GET is harmless; open needs a proof from the key (and passphrase) | A bot that runs JS and clicks and has the passphrase: none known |
 | Stranger who guesses `send_id` | Burns or reads | 128-bit id; opening needs `open_token` | None |
+| Someone with the link but not the passphrase | Destroys the send by failing on purpose | Wrong proofs are rate-limited, never delete | They can slow the recipient's attempts (the sender sees the failures and can resend) |
 | Offline guess of the passphrase | With the link and the blob | Needs the link key too (256-bit); with the link, Argon2id 64 MiB per guess | Weak, typed passphrases; the generated four-word one is about 52 bits |
 | Browser extension on the recipient's side | Reads the page | Not preventable | Accepted (stated on the page) |
 | Recipient's device | Keeps the secret | Not preventable once shown | Accepted |
@@ -243,12 +253,14 @@ Strict-Transport-Security: max-age=31536000
   `open_token`, sealed bytes; shared by Rust and the WASM build (the same
   vector checked in a headless browser test).
 - Server (`server/sync/test/sends.test.ts`): GET never decrements; wrong
-  proof does not decrement; 5 wrong proofs delete; last view deletes before
+  proof does not decrement; wrong proofs are rate-limited (5, 20, 100
+  thresholds) and **never** delete; last view deletes before
   responding; alarm expiry; 1 MiB limit; 50 live sends per mailbox.
 - Headers: CSP and SRI hashes match the built assets (CI fails otherwise).
 - Page: fragment removed from history; no storage APIs used (test with a
   proxy that throws on access).
-- `vault send --check-page` against a tampered page reports a mismatch.
+- The built Worker bundle contains the page and WASM with the published
+  hashes (CI check of the release artifacts).
 
 ## 10. Implementation plan
 

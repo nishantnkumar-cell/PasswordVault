@@ -165,15 +165,34 @@ that shows the app is installed. Old filter kept until the new one verifies.
 **Reading.** `vaultd` does **not** memory-map the file: it runs under
 `mlockall`, which would try to lock a 2 GB mapping into RAM. It keeps the
 file open and reads the three fingerprint positions of each lookup with
-`pread` (three reads of 1 or 2 bytes), about 1,500 reads for a vault of 500
-logins. The file is not secret: it is a public list.
+`pread`, about 1,500 lookups for a vault of 500 logins. The file is a
+public list, but **which positions are read** depends on the passwords, so
+the reads must not be observable:
+
+- the file is mode 0600, owned by `vaultd`'s own user, in its data
+  directory, so no other account can open it, map it or test its pages in
+  the page cache (`mincore`, `preadv2` with `RWF_NOWAIT` need a file
+  descriptor);
+- each lookup reads the **whole 4 KiB block** that holds each of its three
+  positions (no finer-grained access pattern), plus **three decoy blocks**
+  chosen uniformly at random, in shuffled order;
+- after a run, `posix_fadvise(POSIX_FADV_DONTNEED)` on the whole file (and
+  the macOS/Windows equivalents: `F_NOCACHE`, `FILE_FLAG_NO_BUFFERING` on a
+  second handle) so the run leaves no cached pages to probe later;
+- what remains is an attacker who can see another process's page cache or
+  block I/O (root, A4), which is out of scope.
 
 **Getting it to `vaultd`.** `vaultd` has no network access and its state
 directory is not writable by clients. The client (CLI or desktop app)
 downloads to its own temporary file and streams it to `vaultd` over the
 paired socket in 1 MiB chunks (`HealthFilterBegin/Chunk/Commit`); `vaultd`
-writes `<data>/pwned.svf.tmp`, verifies size, header and signature, and
-renames it over the old filter.
+writes `<data>/pwned.svf.tmp` (mode 0600), verifies size, header and
+signature, and renames it over the old filter. **No downgrade**: `vaultd`
+refuses a filter whose header version is older, or whose source date (header
+offset 52) is older or equal, than the installed one's (equal is refused
+unless the bytes are identical, a no-op). A signed but older filter, replayed
+by a mirror or a compromised network path, is therefore refused; the person
+can only go back by deleting the installed filter on purpose.
 
 ## 6. `.well-known/change-password`
 
@@ -202,6 +221,8 @@ and the item's own URL is offered next to the button.
 | Sites | Learn which accounts are in the vault | No probing of `.well-known` | A click on *Change password* visits the site, as the person intends |
 | Tampered filter (A5, malicious mirror) | Hides breached passwords or flags good ones | `SHA256SUMS.txt.sig` checked with the release key, then the file's hash; header bounds checked | A compromised release key (release-signing design) |
 | A3 same-user malware | Reads the report | IPC requires pairing; the report has ids, not passwords | As A3 today |
+| Another local account or process | Learns which passwords were checked by watching which filter pages are read or cached | File 0600 for `vaultd`'s user only; whole-block reads plus decoys; cache dropped after each run | Root (A4) |
+| Mirror or network path | Serves an older signed filter so new breaches are missed | Source date and version must be newer than the installed filter's | A person who deletes the filter and installs an old one by hand |
 | Memory | Reuse table holds password hashes | Per-run HMAC key, zeroized | A4 during the run |
 | A6 quantum | Forges a filter signature | ML-DSA-65 + Ed25519 | None known |
 
@@ -227,6 +248,11 @@ not matter here (a collision could only cause a false "breached").
 - Filter: build from 1 million synthetic keys with a fixed seed; every key
   found; measured false-positive rate within 10 % of theory on 10 million
   non-members; file bytes stable (golden SHA-256).
+- Downgrade: an older (or same-date, different) signed filter refused;
+  identical filter accepted as a no-op; deleting the filter allows any.
+- Access pattern: a lookup reads whole 4 KiB blocks plus three decoys; file
+  created 0600 and owned by `vaultd`'s user; `POSIX_FADV_DONTNEED` issued
+  after each run (syscall trace test on Linux).
 - Header bounds: truncated, wrong sizes, `array_length` not matching file
   length, unknown version → refused before mapping.
 - Signature: `SHA256SUMS.txt.sig` with one half bad, hash line missing or

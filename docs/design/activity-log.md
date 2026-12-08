@@ -93,15 +93,41 @@ budget, and would tell the server **when** items are read.
 newest entry. Used to detect that its own newest entries were rolled back
 by a stale synced copy.
 
-### 3.4 Pending notes (written while locked)
+### 3.4 Local files between writes
 
-Unlock attempts and panic receipts happen while the vault is locked.
-They go to `vaultd` state file `log-pending`, each line a postcard
-`PendingNote { time, event, ok, extra, sig }` signed with the **standby
-key** (context `secret-vault/log-pending/v1`), and are moved into the chain
-at the next successful unlock (keeping their original times, `extra`
-marking them as "recorded while locked"). At most 1,000 pending notes;
-older ones are dropped with a "pending notes dropped" entry.
+Two local files, both in `vaultd`'s state directory, neither synced:
+
+**`log-mirror`: entries made while unlocked, not yet in the vault.** They
+can name items, so they are **encrypted** under a key that exists only while
+the vault is unlocked:
+
+```
+mirror_key = HKDF(vault_key, salt = vault_id, info = "vault/log-mirror/v1" || u64(device_id))
+file       = "VLOGM\0\0\x01" || records...
+record     = u32 LE len || key_id[16] || nonce[24] || commit[32] || AEAD(K_enc(mirror_key), nonce,
+             postcard(LogEntry), aad = "vault/log-mirror/v1" || u64(device_id) || u64(seq))
+```
+
+Each record is under the vault key current when it was written; a
+`key_id` (format.md retired keys) in front of the nonce lets the next unlock
+open records written before a rotation made elsewhere. Append-only: each
+entry adds one record; the file is truncated once its
+entries are in a written segment, and deleted on a vault key rotation after
+being folded in (a rotation re-derives `mirror_key`). While locked, the file
+is opaque: someone with the disk sees how many records and when the file
+changed, not what they say. After a crash, the next unlock decrypts it and
+appends the entries to the chain.
+
+**`log-pending`: notes made while locked.** Unlock attempts and panic
+receipts happen while the vault is locked, when no vault-derived key
+exists. These notes carry **no item ids and no collection ids**, only
+`PendingNote { time, event, ok, extra }` with `extra` limited to the factor
+kind or the panic issuer and counter. Each line is signed with the
+**standby key** (context `secret-vault/log-pending/v1`) for integrity; the
+contents are what an observer of the lock screen could see anyway. They are
+moved into the chain at the next successful unlock (keeping their original
+times, `extra` marking them as "recorded while locked"). At most 1,000
+pending notes; older ones are dropped with a "pending notes dropped" entry.
 
 ### 3.5 Events
 
@@ -131,14 +157,15 @@ older ones are dropped with a "pending notes dropped" entry.
 | Entry hash, genesis, segment id | SHA-256 | `vault/log-entry/v1`, `vault/log-genesis/v1`, `vault/log-segment-id/v1` |
 | Segment signature | device key (device-management.md 3.1) | context `secret-vault/log/v1` |
 | Pending note signature | standby key | context `secret-vault/log-pending/v1` |
+| Local mirror encryption | `HKDF(vault_key, salt = vault_id, info = label || u64(device_id))`, commitment AEAD | `vault/log-mirror/v1` |
 | Confidentiality | the vault's normal item encryption (format.md 5) | existing |
 
 ## 5. Protocol
 
 - **Append**: build the entry with `prev = head`, push to the open segment,
-  update `log-head` (the not-yet-written entries are also mirrored to
-  `log-pending`, signed with the standby key, so a crash before the next
-  write loses nothing). Items in a **travel collection** are logged without
+  update `log-head`, and append the entry to the encrypted `log-mirror`
+  (3.4), so a crash before the next write loses nothing and nothing about
+  items is left readable on disk while locked. Items in a **travel collection** are logged without
   `item` and `vault` (event and time only), so a device in travel mode does
   not hold a list of when each hidden item was used. Reading an item never blocks on the log write; a failed write is
   retried and a "log write failed" banner shows after 3 failures.
@@ -190,6 +217,7 @@ first.
 | Malware on D with D unlocked (A4) | Rewrite D's own history | Out of scope; other devices that already synced D's earlier segments show the conflict (their copy has a different head for the same `seq`) | Rewrites before the first sync |
 | Thief of a powered-off D (A1) | Forge pending notes | Standby key needed; on hardware-sealed platforms the seed needs D's hardware | Platforms without hardware sealing: fake "failed unlock" notes |
 | Curious other user of the same account | Learn habits | Only the person's own devices can read; detail and retention settings | The person themselves sees everything; shared collection members do **not** see each other's logs (logs live in each person's own vault) |
+| Thief of a locked or powered-off D (A1) | Reads which items were opened recently from local files | `log-mirror` is encrypted under a vault-derived key; `log-pending` holds no item or collection ids | Number and timing of records |
 | A6 quantum | Forge segments later | ML-DSA-65 + Ed25519 | None known |
 
 Tamper **evidence**, not prevention: the log shows when something is off; it
@@ -222,7 +250,12 @@ Nothing relies on classical public-key cryptography alone.
   afterwards.
 - Size budget: synthetic 32 devices at the cap; file stays under 4 MiB.
 - Pending notes: failed unlocks while locked appear in the chain after
-  unlock with original times; forged note without the standby key refused.
+  unlock with original times; forged note without the standby key refused;
+  the note type cannot carry an item or collection id (encoder test).
+- Mirror: entries written, process killed before the vault write, entries
+  recovered at the next unlock; the file contains none of the item ids in
+  the clear (byte search); a record from another device id or another `seq`
+  fails its AAD; a key rotation folds and re-keys it.
 - Fuzz the segment decoder.
 
 ## 11. Implementation plan

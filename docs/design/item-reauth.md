@@ -143,6 +143,30 @@ must not need the security keys.
 3. Build `SealedFields` from the item, encrypt, store `Vault sealed`, clear
    the secret fields, write `Vault reauth = "1"` too, save. Zeroize.
 4. Test-unseal with one key before reporting success.
+5. **Older copies still hold the item in the clear** (inside the vault's
+   encryption, but without the seal): `vaultd` snapshots, cloud-folder
+   conflict copies, the synced copy's earlier versions, Cloudflare's
+   point-in-time recovery of the mailbox, the sync service's version
+   history, and any `vault backup` file. Someone with one of them and the
+   master password reads the item without the security key. So, after
+   sealing an item that already existed:
+   - every device deletes its own `vaultd` snapshots older than the sealing
+     at its next unlock (a synced setting `purge-before` with the time tells
+     them), and the conflict copies in the sync folder that are older;
+   - the app says plainly which copies it **cannot** remove: backups made
+     with `vault backup` or by other tools, the sync service's version
+     history (with a link to how to clear it for OneDrive, Dropbox, Google
+     Drive and iCloud), Cloudflare's point-in-time recovery window
+     **(verify: 30 days)**, and any copy on a device that is lost or
+     offline;
+   - it **asks the person to change the item's secret** at the website or
+     service now ("Sealing protects the new password; the old one is in older
+     copies"), opens `.well-known/change-password` (vault-health.md 6), and
+     keeps a reminder on the health page until the password is changed
+     (a hidden field `Vault sealed after` with the time, cleared when the
+     password changes).
+   A newly created item that is sealed before its first save has no older
+   copies, and none of this is needed.
 
 ### 5.2 Read (sealed)
 
@@ -196,6 +220,7 @@ again within 60 s" on.
 | A1 thief with file and master password | Opens the vault | Sealed items need the security key | Ask-again items |
 | Attacker with the vault key | Moves a sealed envelope to an item with their URL | `item_id`, `kind` and `urls` bound inside the envelope | None |
 | Attacker with the vault key | Strips `Vault reauth` | They already have everything not sealed | Accepted |
+| A1 with an older copy (snapshot, backup, sync history, Cloudflare recovery) and the password | Reads a sealed item as it was before sealing | Snapshots and conflict copies purged on every device; the person is told which copies remain and asked to change the secret (5.1 step 5) | Copies outside the app's reach until the secret is changed |
 | Downgrade to an older version | Ask again ignored | Release notes; A3 cannot install software as root | Accepted (stated in section 6) |
 | Lost security key | Item unreadable | Two or more keys required | Losing all keys loses the item; the app reminds yearly to test each key |
 | A6 quantum | — | hmac-secret is symmetric; KEK/AEAD symmetric | CTAP PIN protocol on the USB link (as format.md A6 FIDO2 row) |
@@ -222,6 +247,11 @@ FIDO2 slot (threat-model.md A6). Ask again involves no cryptography.
 ## 10. Tests
 
 - Vectors: fixed `hw_i`, `seal_id`, `salt`, `K_item` → envelope bytes.
+- Sealing an existing item: snapshots older than the sealing are gone on
+  every device after its next unlock (two simulated devices); conflict
+  copies older than it are removed; the change-password prompt and the
+  health reminder appear, and clear when the password changes; sealing a new
+  item before its first save shows no prompt.
 - Binding: envelope moved to another item, URL changed, kind changed → refused.
 - Every release path checks the grant (table-driven test over IPC requests
   that return secrets; a new request without a grant check fails the test).
