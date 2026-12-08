@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use vault_ipc::{
-    ClientScope, ClientToken, Envelope, GenerateOptions, PasswordStyle, Request, Response,
-    UnlockMethod, hex, local, parse_id, read_frame, write_frame,
+    ClientScope, ClientToken, Envelope, GenerateOptions, PageWarning, PasswordStyle, Request,
+    Response, UnlockMethod, hex, local, parse_id, read_frame, write_frame,
 };
 use zeroize::Zeroizing;
 
@@ -87,6 +87,19 @@ enum HostRequest {
         origin: String,
         title: String,
         username: String,
+        secret: Zeroizing<String>,
+    },
+    /// Whether the page should be trusted with logins (lookalikes, IP
+    /// addresses, plain http). `path` is the URL's path, from the browser.
+    Check {
+        origin: String,
+        #[serde(default)]
+        path: String,
+    },
+    /// Whether a password the user typed into the page is saved for
+    /// another site. Answers only that site, never the password.
+    Reuse {
+        origin: String,
         secret: Zeroizing<String>,
     },
     #[serde(rename = "fillIdentity")]
@@ -204,6 +217,11 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
             username,
             password: secret,
         },
+        HostRequest::Check { origin, path } => Request::CheckPage { origin, path },
+        HostRequest::Reuse { origin, secret } => Request::CheckReuse {
+            origin,
+            password: secret,
+        },
         HostRequest::FillIdentity { id: i, origin } => match id(&i) {
             Ok(id) => Request::IdentityForFill { id, origin },
             Err(e) => return json!({ "ok": false, "error": e }),
@@ -293,7 +311,21 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
         }
         Response::Generated(p) => json!({ "ok": true, "password": p.as_str() }),
         Response::ItemSaved { .. } => json!({ "ok": true, "saved": true }),
+        Response::PageCheck(w) => json!({ "ok": true, "warning": w.as_ref().map(warning_json) }),
+        Response::Reused(site) => json!({ "ok": true, "site": site }),
         _ => json!({ "ok": false, "error": "unexpected response from vaultd" }),
+    }
+}
+
+/// A page warning as the extension reads it.
+fn warning_json(w: &PageWarning) -> Value {
+    match w {
+        PageWarning::Lookalike { saved, why } => {
+            json!({ "kind": "lookalike", "saved": saved, "why": why.name() })
+        }
+        PageWarning::MixedScript => json!({ "kind": "mixedScript" }),
+        PageWarning::IpAddress => json!({ "kind": "ipAddress" }),
+        PageWarning::NotHttps => json!({ "kind": "notHttps" }),
     }
 }
 
@@ -633,6 +665,52 @@ mod tests {
             assert!(matches!(r, Request::FormItems { .. }));
             Response::Items(vec![])
         });
+    }
+
+    #[test]
+    fn page_checks_and_reuse_checks_go_out_as_plain_answers() {
+        use vault_ipc::Lookalike;
+        let req: HostRequest = serde_json::from_value(json!({
+            "type": "check", "origin": "https://paypa1.com", "path": "/signin",
+        }))
+        .unwrap();
+        let out = handle(req, &mut |r| {
+            let Request::CheckPage { origin, path } = r else {
+                panic!("CheckPage expected")
+            };
+            assert_eq!(
+                (origin.as_str(), path.as_str()),
+                ("https://paypa1.com", "/signin")
+            );
+            Response::PageCheck(Some(PageWarning::Lookalike {
+                saved: "paypal.com".into(),
+                why: Lookalike::Confusable,
+            }))
+        });
+        assert_eq!(
+            out["warning"],
+            json!({ "kind": "lookalike", "saved": "paypal.com", "why": "confusable" })
+        );
+        let req: HostRequest =
+            serde_json::from_value(json!({ "type": "check", "origin": "https://192.0.2.7" }))
+                .unwrap();
+        let out = handle(req, &mut |_| {
+            Response::PageCheck(Some(PageWarning::IpAddress))
+        });
+        assert_eq!(out["warning"]["kind"], "ipAddress");
+
+        let typed = "x".repeat(12);
+        let req: HostRequest = serde_json::from_value(json!({
+            "type": "reuse", "origin": "https://evil.example", "secret": typed,
+        }))
+        .unwrap();
+        let out = handle(req, &mut |r| {
+            assert!(
+                matches!(&r, Request::CheckReuse { password, .. } if password.as_str() == typed)
+            );
+            Response::Reused(Some("paypal.com".into()))
+        });
+        assert_eq!(out, json!({ "ok": true, "site": "paypal.com" }));
     }
 
     #[test]

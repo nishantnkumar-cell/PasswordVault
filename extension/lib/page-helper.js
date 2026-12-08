@@ -1,8 +1,9 @@
 // Runs in each https page's top frame, in the extension's isolated world,
-// only while the user has turned on suggestions or save offers. It tells the
-// background script when a login field gets the focus and when a login form
-// is sent, and shows the extension's own pages (suggest.html, save.html) in
-// a frame. It never receives a saved secret: fills come from the background
+// only while the user has turned on suggestions, save offers or phishing
+// warnings. It tells the background script when a login field gets the
+// focus, when a login form is sent and when the user typed a password, and
+// shows the extension's own pages (suggest.html, save.html, warn.html) in a
+// frame. It never receives a saved secret: fills come from the background
 // script, as with the popup.
 
 (() => {
@@ -58,23 +59,48 @@
   addEventListener("keydown", (e) => e.key === "Escape" && closePanel(), true);
 
   // --- Suggestions under a login field -----------------------------------
+  // Or, on a page vaultd flagged (a lookalike of a saved site, an IP
+  // address, plain http), the warning (warn.html) in their place.
   let shownFor = null;
+  const under = (el, height) => {
+    const box = el.getBoundingClientRect();
+    const width = Math.max(280, Math.min(380, box.width));
+    return {
+      left: `${Math.max(8, Math.min(box.left, innerWidth - width - 8))}px`,
+      top: `${Math.min(box.bottom + 6, innerHeight - height - 10)}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    };
+  };
   addEventListener(
     "focusin",
     async (e) => {
       const el = e.target;
       if (!loginField(el) || el === shownFor) return;
       const r = await send({ type: "focus" });
-      if (!r?.show || document.activeElement !== el) return;
+      if (!(r?.show || r?.warn) || document.activeElement !== el) return;
       shownFor = el;
-      const box = el.getBoundingClientRect();
-      const width = Math.max(280, Math.min(380, box.width));
-      openPanel("suggest.html", {
-        left: `${Math.max(8, Math.min(box.left, innerWidth - width - 8))}px`,
-        top: `${Math.min(box.bottom + 6, innerHeight - 200)}px`,
-        width: `${width}px`,
-        height: "190px",
-      });
+      if (r.warn) openPanel("warn.html", under(el, 210));
+      else openPanel("suggest.html", under(el, 190));
+    },
+    true,
+  );
+
+  // --- Warning about a password saved for another site --------------------
+  // Only the user's own typing or pasting is checked (lib/reuse-guard.js);
+  // the warning is the extension's frame, and nothing here says which site.
+  const reuseGuard = globalThis.__secretVaultReuse?.makeReuseGuard({
+    send: async (secret) => {
+      const field = document.activeElement;
+      const r = await send({ type: "typed", secret });
+      if (r?.warn && field instanceof HTMLInputElement) openPanel("warn.html", under(field, 210));
+    },
+  });
+  addEventListener(
+    "input",
+    (e) => {
+      const el = e.target;
+      if (reuseGuard && el instanceof HTMLInputElement && el.type === "password") reuseGuard(e, el);
     },
     true,
   );

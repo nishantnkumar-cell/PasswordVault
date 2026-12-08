@@ -6,8 +6,14 @@
 // only after the user confirms in vaultd's own window.
 
 import {
+  ACCESS_FEATURES,
   FEATURES,
   PASSKEY_REQUESTS,
+  featureSettings,
+  pageOf,
+  pageWarningText,
+  reuseLimiter,
+  reuseWarningText,
   PASSKEY_SITES,
   fromExtensionPage,
   fromPageHelper,
@@ -145,8 +151,11 @@ async function handle(msg) {
       return filled ? { ok: true, filled } : { ok: false, error: "no password field to fill on this page" };
     }
     case "list": {
-      const { origin } = await activeTab();
-      return { ...(await host({ type: "find", origin })), origin };
+      // With what vaultd thinks of the page: a lookalike of a saved site,
+      // an IP address or plain http gets a warning and no fill.
+      const { tab, origin } = await activeTab();
+      const [found, warning] = await Promise.all([host({ type: "find", origin }), pageWarning(tab)]);
+      return { ...found, origin, warning: pageWarningText(warning) };
     }
     case "search":
       return host({ type: "search", query: String(msg.query ?? "") });
@@ -192,6 +201,7 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
   for (const [page, handler] of [
     ["suggest.html", fromSuggest],
     ["save.html", fromSavePanel],
+    ["warn.html", fromWarnPanel],
   ]) {
     if (fromExtensionPage(sender, api.runtime.id, api.runtime.getURL(page))) {
       handler(msg, sender.tab).then(respond, (e) => respond({ ok: false, error: e.message }));
@@ -201,7 +211,7 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
   // The page helper (lib/page-helper.js) reports focus on a login field and
   // logins about to be sent; it never receives a secret.
   const helperOrigin = fromPageHelper(sender, api.runtime.id);
-  if (helperOrigin && ["focus", "submitted"].includes(msg?.type)) {
+  if (helperOrigin && ["focus", "submitted", "typed"].includes(msg?.type)) {
     fromHelper(msg, sender.tab, helperOrigin).then(respond, (e) => respond({ ok: false, error: e.message }));
     return true;
   }
@@ -228,12 +238,13 @@ async function fillAny(id) {
   return filled ? { ok: true, filled } : { ok: false, error: "no visible login form on this page" };
 }
 
-// Settings: what the user turned on (all off to start with). Each needs
-// access to websites; that access is asked for when one is turned on and
-// given back when the last is turned off.
+// Settings: what the user turned on (all off to start with, except the
+// phishing warnings). Each needs access to websites; that access is asked
+// for when one is turned on and given back when the last is turned off.
+// The warnings ride on that access and do not hold on to it.
 async function settings() {
   const stored = await api.storage.local.get(["features", "migrated"]);
-  const features = { ...Object.fromEntries(FEATURES.map((f) => [f, false])), ...(stored.features ?? {}) };
+  const features = featureSettings(stored.features);
   const access = await api.permissions.contains({ origins: PASSKEY_SITES });
   if (!stored.migrated) {
     // Before these settings, granting access was what turned passkeys on.
@@ -248,7 +259,7 @@ async function setFeature(feature, on) {
   const { features } = await settings();
   features[feature] = on;
   await api.storage.local.set({ features });
-  if (!Object.values(features).some(Boolean)) await api.permissions.remove({ origins: PASSKEY_SITES }).catch(() => {});
+  if (!ACCESS_FEATURES.some((f) => features[f])) await api.permissions.remove({ origins: PASSKEY_SITES }).catch(() => {});
   await syncScripts();
   return { ok: true, features };
 }
@@ -260,14 +271,14 @@ const SCRIPTS = {
     { id: "passkey-bridge", js: ["lib/passkey-bridge.js"] },
     { id: "passkey-page", js: ["lib/passkey-page.js"], world: "MAIN" },
   ],
-  helper: [{ id: "page-helper", js: ["lib/page-helper.js"], runAt: "document_idle" }],
+  helper: [{ id: "page-helper", js: ["lib/reuse-guard.js", "lib/page-helper.js"], runAt: "document_idle" }],
 };
 
 async function matchScripts() {
   const { features, access } = await settings();
   const want = [];
   if (access && features.passkeys) want.push(...SCRIPTS.passkeys);
-  if (access && (features.suggestions || features.save)) want.push(...SCRIPTS.helper);
+  if (access && (features.suggestions || features.save || features.warnings)) want.push(...SCRIPTS.helper);
   const ids = [...SCRIPTS.passkeys, ...SCRIPTS.helper].map((s) => s.id);
   const have = await api.scripting.getRegisteredContentScripts({ ids });
   if (have.length) await api.scripting.unregisterContentScripts({ ids: have.map((s) => s.id) });
@@ -309,10 +320,24 @@ const SAVE_WAIT_MS = 120_000;
 
 async function fromHelper(msg, tab, origin) {
   const { features } = await settings();
+  if (msg.type === "typed") return typedPassword(msg, tab, origin, features);
   if (msg.type === "focus") {
-    if (!features.suggestions || (await dismissed("noSuggestions", origin))) return { ok: true, show: false };
+    if (!features.suggestions && !features.warnings) return { ok: true, show: false };
     const status = await host({ type: "status" });
     if (!status.ok || !status.unlocked) return { ok: true, show: false };
+    // A flagged page: the warning instead of suggestions, once per page.
+    const key = `${tab.id} ${tab.url}`;
+    if (features.warnings && !warned.has(key)) {
+      const check = await pageWarning(tab);
+      const text = pageWarningText(check);
+      if (text) {
+        if (warned.size > 1000) warned.clear();
+        warned.add(key);
+        warnings.set(tab.id, { origin, ...text, site: check.kind === "lookalike" ? check.saved : null });
+        return { ok: true, show: false, warn: true };
+      }
+    }
+    if (!features.suggestions || (await dismissed("noSuggestions", origin))) return { ok: true, show: false };
     const found = await host({ type: "find", origin });
     return { ok: true, show: found.ok && found.items.some((i) => i.kind !== "passkey") };
   }
@@ -353,7 +378,62 @@ async function offerNeeded(entry) {
 
 // After a sign-in page sends its form the tab usually loads a new page: the
 // helper there asks whether a save offer is waiting for it.
-api.tabs.onRemoved.addListener((tabId) => pending.delete(tabId));
+api.tabs.onRemoved.addListener((tabId) => {
+  pending.delete(tabId);
+  warnings.delete(tabId);
+});
+
+// --- Phishing warnings ---------------------------------------------------
+//
+// vaultd decides (lookalikes of saved sites, IP addresses, plain http, and
+// passwords saved for another site); the warning is shown in the
+// extension's own frame (warn.html), so the page never reads it. The page
+// helper is only told "open the warning", never which site.
+
+// The warning waiting for each tab's warn.html, and pages already warned
+// about on focus.
+const warnings = new Map();
+const warned = new Set();
+const reuseAllowed = reuseLimiter();
+
+/** What vaultd says about the tab's page, or null. */
+async function pageWarning(tab) {
+  const page = pageOf(tab?.url);
+  if (!page) return null;
+  const r = await host({ type: "check", origin: page.origin, path: page.path });
+  return r.ok ? r.warning : null;
+}
+
+// A password the user typed into a page (lib/reuse-guard.js decides when).
+async function typedPassword(msg, tab, origin, features) {
+  const no = { ok: true, warn: false };
+  if (!features.warnings || typeof msg.secret !== "string" || !msg.secret || msg.secret.length > 1000) return no;
+  if (!reuseAllowed(tab.id)) return no;
+  const status = await host({ type: "status" });
+  if (!status.ok || !status.unlocked) return no;
+  const r = await host({ type: "reuse", origin, secret: msg.secret });
+  if (!r.ok || !r.site) return no;
+  warnings.set(tab.id, { origin, ...reuseWarningText(r.site), site: null });
+  return { ok: true, warn: true };
+}
+
+async function fromWarnPanel(msg, tab) {
+  const w = warnings.get(tab?.id);
+  const close = () => api.tabs.sendMessage(tab.id, { type: "closePanel" }, { frameId: 0 }).catch(() => {});
+  if (!w || originOf(tab.url) !== w.origin) {
+    await close();
+    return { ok: false, error: "no warning" };
+  }
+  if (msg.type === "details") return { ok: true, title: w.title, body: w.body, site: w.site };
+  if (msg.type === "go" && w.site) {
+    warnings.delete(tab.id);
+    await api.tabs.update(tab.id, { url: `https://${w.site}/` });
+    return { ok: true };
+  }
+  warnings.delete(tab.id);
+  await close();
+  return { ok: true };
+}
 
 async function fromSuggest(msg, tab) {
   const origin = originOf(tab?.url);

@@ -1,14 +1,14 @@
 //! Request handling: authorization, unlock with rate limiting, the vault
 //! operations, rollback refusal and idle lock.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vault_core::generator;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
-use vault_core::origin::may_fill;
+use vault_core::origin::{Origin, may_fill};
 use vault_core::{
     Factor, HwKey, ItemId, KdfCost, KeyslotMeta, OsRandom, ParkedKey, ParsedVault, PcrPolicy,
     SecureRandom, SlotId, Unlock, Vault,
@@ -17,8 +17,8 @@ use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
     ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response,
-    Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
+    ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request,
+    Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -26,7 +26,7 @@ use crate::approve::{Approver, PairPrompt, PasskeyAnswer};
 use crate::hw::Hardware;
 use crate::store::Store;
 use crate::sync::Folder;
-use crate::{passkeys, pgp, ssh};
+use crate::{passkeys, pgp, phishing, ssh};
 use vault_core::identity::Identity;
 
 /// Relying party ID for FIDO2 credentials created by this daemon.
@@ -76,6 +76,8 @@ pub struct Daemon {
     /// Shared collections, open while the vault is unlocked.
     shared: crate::shared::Shared,
     shared_check: Option<Instant>,
+    /// When the last password-reuse checks were made, for their rate limit.
+    reuse_checks: VecDeque<Instant>,
 }
 
 /// A locked vault's key kept for quick unlock (format.md section 4.6). The
@@ -201,6 +203,10 @@ fn kind(f: &Factor) -> &'static str {
 
 /// At most this many logins answer a search.
 const SEARCH_LIMIT: usize = 50;
+/// Password-reuse checks allowed per [`REUSE_WINDOW`], so a page cannot use
+/// them to guess at saved passwords.
+const REUSE_CHECKS: usize = 10;
+const REUSE_WINDOW: Duration = Duration::from_secs(60);
 
 /// What [`Daemon::begin_save_login`] did.
 pub enum SaveLogin {
@@ -315,6 +321,7 @@ impl Daemon {
             app_declined: HashMap::new(),
             shared: crate::shared::Shared::new(Path::new(".")),
             shared_check: None,
+            reuse_checks: VecDeque::new(),
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -1134,6 +1141,11 @@ impl Daemon {
         if item.kind != ItemKind::Login {
             return Err("that item is not a login".into());
         }
+        // Never on a lookalike, an IP address or plain http: the window
+        // would ask the user to approve the very fill phishing wants.
+        if let Some(w) = self.page_warning(origin, "")? {
+            return Err(refusal(&w));
+        }
         let a = self.claim_prompt(
             "filling a login on another website needs vaultd's confirmation window, which \
              this daemon cannot show",
@@ -1561,6 +1573,8 @@ impl Daemon {
                     | Request::SearchForFill { .. }
                     | Request::GetForFillElsewhere { .. }
                     | Request::SaveLogin { .. }
+                    | Request::CheckPage { .. }
+                    | Request::CheckReuse { .. }
                     | Request::PasskeyCreate { .. }
                     | Request::PasskeyGet { .. }
                     | Request::Generate { .. }
@@ -2352,11 +2366,72 @@ impl Daemon {
 
     fn fillable(&mut self, id: &ItemId, origin: &str) -> R<ItemData> {
         let item = self.item(id)?;
-        if item.kind == ItemKind::Login && item.urls.iter().any(|u| may_fill(u, origin)) {
-            Ok(item)
-        } else {
-            Err("this item is not bound to that site".into())
+        if item.kind != ItemKind::Login || !item.urls.iter().any(|u| may_fill(u, origin)) {
+            return Err("this item is not bound to that site".into());
         }
+        // A flagged page (a lookalike, an IP address, plain http) gets a
+        // login only when this one is saved for exactly its origin.
+        let exact = Origin::parse(origin).is_some_and(|page| {
+            item.urls
+                .iter()
+                .any(|u| Origin::parse(&u.url).as_ref() == Some(&page))
+        });
+        if !exact && let Some(w) = self.page_warning(origin, "")? {
+            return Err(refusal(&w));
+        }
+        Ok(item)
+    }
+
+    /// What [`phishing::check_page`] says about a page, against the URLs
+    /// of every saved login.
+    fn page_warning(&mut self, origin: &str, path: &str) -> R<Option<PageWarning>> {
+        let mut urls = Vec::new();
+        for (id, _) in self.all_ids()? {
+            let Ok(it) = self.item(&id) else { continue };
+            if it.kind == ItemKind::Login {
+                urls.extend(it.urls.iter().map(|u| u.url.clone()));
+            }
+        }
+        phishing::check_page(origin, path, urls.iter().map(String::as_str))
+    }
+
+    /// The site of a login saved for another site whose password is
+    /// `typed`; `None` when there is none, or when the same password is
+    /// saved for this page's own site too (reused on purpose).
+    fn reused_elsewhere(&mut self, origin: &str, typed: &str) -> R<Option<String>> {
+        let now = Instant::now();
+        while self
+            .reuse_checks
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= REUSE_WINDOW)
+        {
+            self.reuse_checks.pop_front();
+        }
+        if self.reuse_checks.len() >= REUSE_CHECKS {
+            return Err("too many password checks; try again in a minute".into());
+        }
+        self.reuse_checks.push_back(now);
+        let page = Origin::parse(origin).ok_or("that is not a web page")?;
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        let typed = phishing::Reuse::new(typed);
+        let (mut elsewhere, mut here) = (None, false);
+        // Every login is compared, match or not, so the time taken says
+        // nothing about where a match is.
+        for (id, _) in self.all_ids()? {
+            let Ok(it) = self.item(&id) else { continue };
+            if it.kind != ItemKind::Login || it.password.is_empty() {
+                continue;
+            }
+            let same = typed.matches(&it.password);
+            if it.urls.iter().any(|u| phishing::same_site(&page, &u.url)) {
+                here |= same;
+            } else if same && elsewhere.is_none() {
+                elsewhere = it.urls.iter().find_map(|u| phishing::site_name(&u.url));
+            }
+        }
+        Ok(elsewhere.filter(|_| !here))
     }
 
     fn summaries(&mut self, keep: impl Fn(&ItemData) -> bool) -> R<Vec<ItemSummary>> {
@@ -2754,6 +2829,12 @@ impl Daemon {
             Request::GetForFillElsewhere { .. } | Request::SaveLogin { .. } => {
                 Err("this goes through the server's confirmation window".into())
             }
+            Request::CheckPage { origin, path } => {
+                Ok(Response::PageCheck(self.page_warning(&origin, &path)?))
+            }
+            Request::CheckReuse { origin, password } => {
+                Ok(Response::Reused(self.reused_elsewhere(&origin, &password)?))
+            }
             Request::PasskeyCreate { .. } | Request::PasskeyGet { .. } => {
                 Err("passkeys go through the server's confirmation window".into())
             }
@@ -3047,6 +3128,24 @@ fn totp(item: &ItemData) -> R<Response> {
         code: Zeroizing::new(cfg.code_at(t).map_err(e)?),
         remaining: cfg.remaining(t),
     })
+}
+
+/// Why a flagged page gets no login, for the extension to show.
+fn refusal(w: &PageWarning) -> String {
+    match w {
+        PageWarning::Lookalike { saved, .. } => {
+            format!("not filled: this site only looks like {saved}, where your login is saved")
+        }
+        PageWarning::MixedScript => {
+            "not filled: this address mixes alphabets, a trick lookalike sites use".into()
+        }
+        PageWarning::IpAddress => {
+            "not filled: this page is a bare IP address and no login is saved for it".into()
+        }
+        PageWarning::NotHttps => {
+            "not filled: this page is not https and no login is saved for it".into()
+        }
+    }
 }
 
 /// Cards and identities are not bound to sites, so they are filled only into

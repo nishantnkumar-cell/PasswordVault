@@ -6,7 +6,7 @@
   "permissions": ["nativeMessaging", "activeTab", "scripting", "webNavigation", "storage"],
   "web_accessible_resources": [
     {
-      "resources": ["suggest.html", "suggest.js", "save.html", "save.js", "panel.css"],
+      "resources": ["suggest.html", "suggest.js", "save.html", "save.js", "warn.html", "warn.js", "panel.css"],
       "matches": ["https://*/*", "http://localhost/*"]
     }
   ],

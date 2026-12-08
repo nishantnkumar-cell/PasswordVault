@@ -307,6 +307,14 @@ pub enum Request {
         username: String,
         password: Secret,
     },
+    /// Whether the page at `origin` (with this URL `path`) should be trusted
+    /// with logins: answers [`Response::PageCheck`]. The caller must take
+    /// both from the browser, never from page content.
+    CheckPage { origin: String, path: String },
+    /// Whether `password`, typed by hand into a page at `origin`, is the
+    /// password of a login saved for another site (another registrable
+    /// domain): answers [`Response::Reused`] with that site. Rate-limited.
+    CheckReuse { origin: String, password: Secret },
     /// Current TOTP code for an item.
     Totp { id: ItemId },
     /// Generate a password.
@@ -973,6 +981,55 @@ pub enum Response {
     },
     /// The vault made no answer for the website.
     PasskeyRefused(PasskeyRefusal),
+    /// What [`Request::CheckPage`] found: `None` for a page that may be
+    /// trusted with the logins bound to it.
+    PageCheck(Option<PageWarning>),
+    /// What [`Request::CheckReuse`] found: the site the password is saved
+    /// for, if it is another one.
+    Reused(Option<String>),
+}
+
+/// Why a page is not trusted with logins (phishing defence, docs/browser.md).
+/// Logins are not filled on such a page unless one is saved for exactly its
+/// origin.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum PageWarning {
+    /// The address looks like `saved`, a site (registrable domain) with
+    /// saved logins, but is another one.
+    Lookalike { saved: String, why: Lookalike },
+    /// An internationalized address that mixes alphabets.
+    MixedScript,
+    /// The address is a bare IP address.
+    IpAddress,
+    /// Plain `http` (not `localhost`).
+    NotHttps,
+}
+
+/// How a page's address imitates a saved site's.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lookalike {
+    /// Looks the same: Unicode confusables (UTS #39 skeleton), digits for
+    /// letters (`paypa1`), `rn` for `m`.
+    Confusable,
+    /// Mixes alphabets and is close to the saved name.
+    MixedScript,
+    /// The saved name appears in front of, or in the path of, another site
+    /// (`paypal.com.evil.example`, `accounts-google.com.example`).
+    BrandElsewhere,
+    /// One or two letters away from the saved name.
+    Typo,
+}
+
+impl Lookalike {
+    /// The name the extension uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lookalike::Confusable => "confusable",
+            Lookalike::MixedScript => "mixedScript",
+            Lookalike::BrandElsewhere => "brandElsewhere",
+            Lookalike::Typo => "typo",
+        }
+    }
 }
 
 /// Write one frame: u32 little-endian length, then postcard bytes.

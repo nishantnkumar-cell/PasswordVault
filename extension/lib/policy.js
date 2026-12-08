@@ -47,8 +47,81 @@ export function framesWithOrigin(frames, origin) {
   return frames.filter((f) => f.frameId !== 0 && originOf(f.url) === origin).map((f) => f.frameId);
 }
 
-/** The settings the user turns on: all need access to websites. */
-export const FEATURES = ["suggestions", "save", "passkeys"];
+/**
+ * The settings. All but `warnings` start off and need access to websites,
+ * which the browser asks for when one is turned on; the phishing warnings
+ * start on and work whenever that access has been given.
+ */
+export const FEATURES = ["suggestions", "save", "passkeys", "warnings"];
+export const DEFAULT_ON = ["warnings"];
+/** The settings that hold on to access to websites while on. */
+export const ACCESS_FEATURES = ["suggestions", "save", "passkeys"];
+
+/** The settings as stored, with their defaults filled in. */
+export function featureSettings(stored) {
+  const defaults = Object.fromEntries(FEATURES.map((f) => [f, DEFAULT_ON.includes(f)]));
+  return { ...defaults, ...(stored ?? {}) };
+}
+
+/** The page origin and URL path, both from the URL the browser reported. */
+export function pageOf(url) {
+  const origin = originOf(url);
+  if (!origin) return null;
+  return { origin, path: new URL(url).pathname };
+}
+
+const PAGE_WARNINGS = {
+  lookalike: (w) => ({
+    title: `This is not ${w.saved}`,
+    body:
+      `This site's address looks like ${w.saved}, where you have a saved login, but it is a different site. ` +
+      "Secret Vault will not fill your login here. Do not type your password unless you are sure.",
+  }),
+  mixedScript: () => ({
+    title: "This address mixes alphabets",
+    body: "Its name uses letters from more than one alphabet, a trick lookalike sites use. Secret Vault will not fill a login here.",
+  }),
+  ipAddress: () => ({
+    title: "This page has no name, only an IP address",
+    body: "Secret Vault fills a login here only if you saved one for exactly this address.",
+  }),
+  notHttps: () => ({
+    title: "This page is not secure (no https)",
+    body: "Secret Vault fills a login here only if you saved one for exactly this address.",
+  }),
+};
+
+/** What to tell the user about a page vaultd flagged (`check`), or null. */
+export function pageWarningText(w) {
+  const text = w && PAGE_WARNINGS[w.kind];
+  return text ? text(w) : null;
+}
+
+/** What to tell the user who typed a password saved for `site`. */
+export function reuseWarningText(site) {
+  return {
+    title: `This is your password for ${site}`,
+    body: `This is your password for ${site}. Is this really ${site}? If not, do not sign in here, and change that password on ${site}.`,
+  };
+}
+
+/**
+ * Per-tab limit on password-reuse checks, on top of the page helper's and
+ * vaultd's: at most `max` in `windowMs`, at least `gapMs` apart.
+ */
+export function reuseLimiter({ max = 10, windowMs = 600_000, gapMs = 2000 } = {}) {
+  const seen = new Map();
+  return (tabId, now = Date.now()) => {
+    const times = (seen.get(tabId) ?? []).filter((t) => now - t < windowMs);
+    if (times.length >= max || (times.length && now - times.at(-1) < gapMs)) {
+      seen.set(tabId, times);
+      return false;
+    }
+    times.push(now);
+    seen.set(tabId, times);
+    return true;
+  };
+}
 
 /**
  * A message from one of this extension's pages shown in a frame of a tab

@@ -42,7 +42,7 @@ On an `https` page the popup also offers cards and addresses, but only when the 
 
 These need more than the popup's user gesture, so each is a setting that is
 off until the user turns it on (`FEATURES` in `lib/policy.js`, kept in
-`storage.local`). The first one turned on asks for access to all websites
+`storage.local`; the phishing warnings below are the exception). The first one turned on asks for access to all websites
 (`https://*/*` and `http://localhost/*`); turning the last one off gives that
 access back. Only what is on is registered in pages.
 
@@ -67,6 +67,75 @@ access back. Only what is on is registered in pages.
 - "Not on this site" and "Never for this site" are lists of origins in
   `storage.local`.
 
+## Phishing defence
+
+`vaultd` makes the decisions (`crates/vaultd/src/phishing.rs`); the extension
+only shows them. The setting **Phishing warnings** (`warnings` in
+`FEATURES`) is the one that starts on; it uses the access to websites the
+other settings ask for and does not keep that access by itself.
+
+- **Page check** (`CheckPage`, host message `check`): the background script
+  sends the tab's origin and URL path, both from the browser. `vaultd`
+  compares the page's registrable domain (eTLD+1, the `psl` crate) with
+  those of every saved login. A page with a login saved for exactly its
+  origin, or on a saved registrable domain over `https`, passes. Otherwise
+  it is a **lookalike** of a saved site when its own label (the part before
+  the public suffix):
+  - has the same UTS #39 skeleton (`unicode-security`), after lowercasing
+    and reading `0` as `o`, `1` and `i` as `l` and `rn` as `m`
+    (`xn--pple-43d.com`, `paypa1.com`, `rnicrosoft.com`): *confusable*;
+  - mixes alphabets beyond UTS #39's highly restrictive level and is within
+    two edits of the saved label: *mixedScript*;
+  - is within one edit (labels of 5 to 7 letters) or two (8 or more) of it,
+    counting a swap of neighbours as one: *typo*. Labels of four letters or
+    fewer allow no edits;
+  - or the saved registrable domain appears in front of the page's own
+    (`paypal.com.evil.example`), the saved label (five letters or more) is
+    one hyphen-separated word of a label in front of it or of the page's own
+    label (`accounts-google.com.example`, `paypal-secure.com`), or a path
+    segment is the saved domain (`/www.paypal.com/`): *brandElsewhere*.
+
+  A label that equals the saved one under another suffix (`amazon.de` for
+  `amazon.com`) is not a lookalike. Failing those, a bare IP address host, a
+  plain `http` page (other than `localhost`), or an `xn--` label that mixes
+  alphabets is flagged on its own. The answer names the saved registrable
+  domain and the kind.
+- **Enforcement**: `GetForFill` and `TotpForFill` refuse a flagged page
+  unless the item has a URL with exactly the page's origin, and
+  `GetForFillElsewhere` refuses any flagged page before its window opens, so
+  a user cannot be talked into approving the fill phishing wants. A
+  lookalike has no bound logins to begin with (origin policy); the check
+  stops the search-and-fill path and states the reason.
+- **Where it shows**: the popup puts the warning at the top of **This
+  site**. With the page helper running, focusing a login field on a flagged
+  page opens `warn.html` (once per page) instead of the suggestion list.
+- **Password reuse** (`CheckReuse`, host message `reuse`): `lib/reuse-guard.js`,
+  loaded with the page helper, starts a check only after a trusted `input`
+  event (typing, pasting, dropping; never a page script's event or the
+  extension's own fill), 800 ms after the last one, when the field still
+  holds what that input left, for at least 6 characters, at most 5 times a
+  page and 3 s apart. The background script allows 10 a tab per 10 minutes,
+  2 s apart, and `vaultd` 10 a minute in all. The password travels like a
+  save offer's (helper, background script, native host, `vaultd`), nothing
+  more. `vaultd` keeps only its SHA-256 digest (zeroized on drop), hashes
+  every saved login's password and compares digests with `subtle`'s
+  constant-time equality, going through every login whether or not one
+  matched. It answers the registrable domain of a login saved for another
+  site with that password, or nothing when the same password is also saved
+  for the page's own site.
+- **What the page can learn**: the helper's answer is only `warn: true`.
+  The text (*This is your password for paypal.com. Is this really
+  paypal.com?*) is held by the background script for the tab and handed only
+  to `warn.html`, the extension's page in a frame, by its extension URL; the
+  page cannot read the frame. The page can see that a frame appeared, which
+  says "this password is saved for some other site": the limits above keep
+  that from being a guessing tool, and the page already holds what the user
+  typed.
+- **False positives**: companies with several names (`paypal-community.com`)
+  and unrelated names a letter or two apart (between 5 and 7 letters one
+  edit, longer two) are flagged. The warning blocks only filling; the user
+  can still sign in by hand.
+
 ## Limits
 
 - The master password typed into the popup passes through the extension and the host. Unlocking with `vault unlock` in a terminal avoids that.
@@ -76,4 +145,6 @@ access back. Only what is on is registered in pages.
 
 ## Tests
 
-`npm test` in `extension/` runs the policy and form-matching tests. It needs Node.js 24 (the current LTS) or newer. `test/fill.browser.mjs` loads the extension in Chromium and checks that the login fill fills the real form and none of four decoy fields, and that card and address fills hit the right fields of a checkout form; it needs `playwright-core` and a full Chromium (see the file header).
+`npm test` in `extension/` runs the policy, form-matching and phishing-warning tests (the last drive `background.js` with a stand-in browser and host). It needs Node.js 24 (the current LTS) or newer. `test/fill.browser.mjs` loads the extension in Chromium and checks that the login fill fills the real form and none of four decoy fields, and that card and address fills hit the right fields of a checkout form; it needs `playwright-core` and a full Chromium (see the file header).
+
+`test/phishing.chromium.mjs` (run in CI) loads the extension with a stand-in native host that calls the page a lookalike of `paypal.com` and every typed password the one saved there. It checks that both warnings appear in `warn.html`, that the page can read neither the frame nor any mention of the site, and that a value the page sets itself (with its own `input` event) is never checked. The phishing patterns themselves are a table of real-world cases and true negatives in `phishing.rs`'s unit tests, and `vaultd`'s end-to-end tests check the refusals and the rate limit through an autofill token.

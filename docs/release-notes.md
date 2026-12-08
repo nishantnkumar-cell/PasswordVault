@@ -14,6 +14,29 @@ to work yet.
 
 ## Unreleased
 
+### Warnings about phishing sites and passwords from other sites
+
+- **The browser plugin warns on lookalike sites.** When a page's address
+  looks like a site you have a login for but is a different one (a Cyrillic
+  `а` in `аpple.com`, `paypa1.com`, `rnicrosoft.com`,
+  `paypal.com.evil.example`), it says *This is not paypal.com*, in the popup
+  and under the login field. The vault refuses to fill there, even from a
+  search. Pages on a bare IP address or plain `http` get a warning too and
+  are filled only with a login saved for exactly that address.
+- **It warns when you type a password saved for another site:** *This is
+  your password for paypal.com. Is this really paypal.com?* Only your own
+  typing is checked, and the website cannot read the warning.
+- Both are on to start with; turn them off with **Settings**, **Phishing
+  warnings**. The in-page warning needs the access to websites that
+  suggestions, save offers or passkeys ask for.
+- How to: [Phishing warnings](user-guide/04-browser-autofill.md#phishing-warnings).
+  Same on Linux, Windows and macOS, in Chrome, Edge and Firefox.
+- Known limits: a company with several names (`paypal-community.com`) or an
+  unrelated site a letter or two from a saved one can be flagged; the
+  warning only stops filling, so you can still sign in by hand. Lookalikes
+  of sites you have no login for, and one-letter changes to names of four
+  letters or fewer, are not caught.
+
 ### Passkeys on phones and tablets
 
 - **iPhone and iPad (iOS 17 or later) and Android (14 or later)** can save

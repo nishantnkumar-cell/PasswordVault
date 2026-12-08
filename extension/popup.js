@@ -175,6 +175,9 @@ async function showSite() {
     return;
   }
   $("site-state").textContent = r.origin?.startsWith("https:") ? "Unlocked · secure connection" : "Unlocked";
+  // vaultd flagged this page: a lookalike of a saved site, an IP address or plain http.
+  $("warning").hidden = !r.warning;
+  if (r.warning) $("warning").replaceChildren(el("b", { textContent: r.warning.title }), el("span", { textContent: r.warning.body }));
   const passkeys = r.items.filter((i) => i.kind === "passkey");
   const others = r.items.filter((i) => i.kind !== "passkey");
   logins.append(...others.map(loginRow));
@@ -228,6 +231,18 @@ async function showSettings(status) {
   const r = await ask({ type: "settings" });
   if (!r.ok) return;
   const ready = status?.passkeysReady === true;
+  // Phishing warnings start on and use the access the others were given.
+  const warnings = $("warnings");
+  warnings.setAttribute("aria-checked", String(r.features.warnings));
+  warnings.onclick = async () => {
+    const done = await ask({ type: "setFeature", feature: "warnings", on: !r.features.warnings });
+    if (!done.ok) return say(done.error);
+    say("Reload any open page to apply this there.");
+    showSettings(status);
+  };
+  $("warnings-text").textContent = r.access
+    ? "Warn on lookalike sites and when you type a password saved for another site."
+    : "Works once one of the settings above gives access to websites.";
   for (const feature of ["suggestions", "save", "passkeys"]) {
     const on = r.features[feature] && r.access;
     const sw = $(feature);
