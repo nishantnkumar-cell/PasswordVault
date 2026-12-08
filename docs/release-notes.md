@@ -14,6 +14,29 @@ to work yet.
 
 ## Unreleased
 
+### Every program hardens itself, and vaultd limits connections
+
+- **All the programs, not just vaultd, now keep secrets out of crash dumps.**
+  `vault`, the desktop app and its approval window, the browser helper,
+  `vault-gpg` and `vault-sync` turn off core dumps when they start. On Linux
+  other programs of your user can no longer attach a debugger or read their
+  memory, and their memory is kept out of swap where your memory lock limit
+  is unlimited; on macOS a debugger can't attach. Windows already did this
+  for the desktop app and approval window and now does it for every program.
+  Nothing to do; see [vaultd.md, Memory and session locking](vaultd.md#memory-and-session-locking).
+- **Fewer copies of passwords left in memory.** Items, messages between the
+  programs and vaultd, and the browser helper's replies are now written once
+  into a buffer that is wiped afterwards, instead of a growing one that left
+  pieces of the plaintext behind. Same on every system, phones included.
+- **vaultd serves at most 64 connections at once** and checks who is
+  connecting before it does anything else, so another user on the same
+  computer can't tie it up. vaultd also refuses to start if its socket or
+  socket folder belongs to someone else or is readable by others. See
+  [vaultd.md, Protocol](vaultd.md#protocol).
+- Known limit: on Linux, programs other than vaultd lock their memory only
+  when the memory lock limit is unlimited, and on Windows only vaultd does.
+  The desktop app's text boxes (egui) keep copies of what is typed in them.
+
 ### Passkeys on phones and tablets
 
 - **iPhone and iPad (iOS 17 or later) and Android (14 or later)** can save

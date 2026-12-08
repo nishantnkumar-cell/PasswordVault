@@ -47,7 +47,9 @@ CI builds both targets, joins them with `contrib/macos/universal.sh` (`lipo`) an
 
 `crates/vault-ipc`: each frame is a u32 little-endian length (max 16 MiB) and a postcard body. A client sends `Envelope { token, request }` and gets one `Response`.
 
-- The server checks the peer's UID with `SO_PEERCRED` and refuses every other UID.
+- The server checks the peer's UID (`SO_PEERCRED` on Linux, `getpeereid` on macOS; on Windows the user of the pipe client's process token) on the accepting thread, before it starts a thread for the connection, and answers every other user with "this vault belongs to another user". The daemon of the system unit serves only the UID named by `--owner-user`, so a person can reach only their own vault (one instance, socket and vault folder per person, below).
+- At most 64 connections are served at once per socket (the ssh-agent socket has its own 64), and at most 4 refusals are answered at once; past either, new connections are closed straight away, and vaultd says once in its log that the limit was reached. A connection with no request for 10 minutes is closed, as is one that does not read a response within 60 s (Unix). A frame over 16 MiB is answered with "frame too large" and the connection closed, before any of it is read.
+- At start vaultd checks that the socket and its folder belong to its own user, are not symbolic links, and have exactly the modes below (0600 and 0700, or 0666 and 0755 for the system unit, where the peer check is the gate). Otherwise it refuses to run.
 - `Status`, `Init` and `Pair` need no token, nor does `SetSync` while no vault exists (a new device joining a synced vault, docs/sync.md). `Pair` returns a 32-byte token; the daemon stores only its SHA-256. It is granted either by proving an unlock method (`method: Some`, which also unlocks) or, with `method: None`, by the user in an approval window the daemon opens itself (below).
 
 ## Pairing by approval
@@ -139,6 +141,12 @@ session bus and serves the freedesktop Secret Service API:
   ```
 
   Then sign out and back in (on WSL: `wsl --shutdown` from Windows, then start it again). `grep VmLck /proc/$(pidof vaultd)/status` shows how much is locked; 0 kB means it is not.
+- **The other programs.** `vault`, `vault-gui`, `vault-prompt`, `vault-native-host`, `vault-gpg` and `vault-sync` harden themselves first thing too (`vault_ipc::harden::harden_client`):
+  - Linux: no core dumps (`RLIMIT_CORE` 0) and not dumpable (`PR_SET_DUMPABLE` 0: other processes of your user cannot attach with ptrace or read `/proc/<pid>/mem`). Memory is locked with `mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)` only when `RLIMIT_MEMLOCK` is unlimited (after raising the soft limit to the hard one), as after the `memlock.conf` step above: under a finite limit an allocation past it would fail, so they run unlocked and say nothing.
+  - macOS: no core dumps and no debugger attach (`PT_DENY_ATTACH`). Swap is always encrypted.
+  - Windows: no Windows Error Reporting dumps or crash boxes, and a process ACL that keeps other programs of your user from reading memory (docs/windows.md, "Memory protection"); only vaultd locks its heap.
+  - A step that fails is reported once on standard error (vault-sync: in its log) and the program goes on.
+- **Freed memory.** Items, vault bodies, IPC frames and the browser helper's replies are encoded into one buffer sized in advance and wiped when dropped, so no partial copy of a password is left behind by a growing buffer; the helper also wipes each reply after sending it. egui, which draws the desktop app, keeps its own copies of text being typed and shown; those are not wiped.
 - With the default `logind` feature, the daemon listens on the system bus and locks when logind announces suspend (`PrepareForSleep`) or any session `Lock`. Signals from anything other than logind's bus name are ignored.
 
 ## Checking a FIDO2 key

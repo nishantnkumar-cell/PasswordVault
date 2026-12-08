@@ -1,9 +1,11 @@
-//! The socket server: one thread per connection, every connection checked
-//! against the peer's user before it reaches the daemon. A Unix socket
-//! (peer UID) or, on Windows, a named pipe (peer token's user SID).
+//! The socket server: one thread per connection, at most
+//! [`MAX_CONNECTIONS`] at once, every connection checked against the peer's
+//! user on the accepting thread before a thread is started for it. A Unix
+//! socket (peer UID) or, on Windows, a named pipe (peer token's user SID).
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -414,6 +416,105 @@ pub fn connection(mut s: impl Read + Write, daemon: &Shared, pid: Option<u32>) -
     }
 }
 
+/// Most connections from the owner served at once on one socket. Past it a
+/// new connection is closed at once, so another program cannot exhaust
+/// threads and memory by opening connections.
+pub const MAX_CONNECTIONS: usize = 64;
+/// Most connections from other users answered at once (with
+/// "this vault belongs to another user"); past it they are closed unanswered.
+pub const MAX_REFUSALS: usize = 4;
+/// An owner's connection closes after this long without a request.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// A response the client does not read within this long ends the connection.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a refused connection is given to read its answer.
+#[cfg(unix)]
+const REFUSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A pool of at most `max` connection slots, shared by the accepting thread
+/// and the connection threads.
+#[derive(Clone)]
+pub struct Slots {
+    used: Arc<AtomicUsize>,
+    max: usize,
+}
+
+/// One taken slot, given back when dropped (when its connection ends).
+pub struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Slots {
+    pub fn new(max: usize) -> Slots {
+        Slots {
+            used: Arc::new(AtomicUsize::new(0)),
+            max,
+        }
+    }
+
+    /// A slot, if one is free.
+    pub fn take(&self) -> Option<Slot> {
+        let mut n = self.used.load(Ordering::Acquire);
+        loop {
+            if n >= self.max {
+                return None;
+            }
+            match self
+                .used
+                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Slot(self.used.clone())),
+                Err(now) => n = now,
+            }
+        }
+    }
+
+    /// Slots in use now.
+    pub fn in_use(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+}
+
+/// What the accepting thread does with a new connection.
+pub enum Admit {
+    /// The owner: serve it on its own thread, holding the slot.
+    Serve(Slot),
+    /// Another user: answer with a refusal on its own thread.
+    Refuse(Slot),
+    /// Close it at once: the peer is unknown, or every slot is taken.
+    Close,
+}
+
+/// Decide about a connection from `peer` (`None`: the OS did not say who
+/// it is) before any thread is started for it. Only `owner` is served.
+pub fn admit<O: PartialEq>(peer: Option<&O>, owner: &O, conns: &Slots, refusals: &Slots) -> Admit {
+    match peer {
+        None => Admit::Close,
+        Some(p) if p == owner => match conns.take() {
+            Some(s) => Admit::Serve(s),
+            None => {
+                busy_warning();
+                Admit::Close
+            }
+        },
+        Some(_) => refusals.take().map_or(Admit::Close, Admit::Refuse),
+    }
+}
+
+/// Said once per run, the first time every slot is taken.
+fn busy_warning() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "vaultd: warning: {MAX_CONNECTIONS} connections are open; closing new ones until some end"
+        );
+    }
+}
+
 /// Lock the vault when idle. Runs on its own thread.
 pub fn idle_locker(daemon: Shared) {
     loop {
@@ -512,17 +613,25 @@ mod unix {
         nix::unistd::getuid().as_raw()
     }
 
+    /// The folder and socket modes for a daemon serving its own user, and
+    /// for one running as a separate system user (`shared`).
+    pub fn modes(shared: bool) -> (u32, u32) {
+        if shared {
+            (0o755, 0o666)
+        } else {
+            (0o700, 0o600)
+        }
+    }
+
     /// Bind the socket, replacing a stale one. A daemon serving its own user
     /// makes the socket 0600 in a 0700 directory. A daemon running as a
     /// separate system user (`shared`) must let the owner reach it, so the
     /// socket is 0666 in a 0755 directory and the peer-UID check in [`serve`]
-    /// is the gate.
+    /// is the gate. Either way the folder and socket must then belong to
+    /// this process's user with exactly those modes, or binding fails and
+    /// vaultd does not start ([`check_modes`]).
     pub fn bind(path: &Path, shared: bool) -> io::Result<UnixListener> {
-        let (dir_mode, sock_mode) = if shared {
-            (0o755, 0o666)
-        } else {
-            (0o700, 0o600)
-        };
+        let (dir_mode, sock_mode) = modes(shared);
         if path.exists() {
             if UnixStream::connect(path).is_ok() {
                 return Err(io::Error::other(
@@ -537,7 +646,37 @@ mod unix {
         }
         let l = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(sock_mode))?;
+        if let Some(dir) = path.parent() {
+            check_modes(dir, dir_mode, true)?;
+        }
+        check_modes(path, sock_mode, false)?;
         Ok(l)
+    }
+
+    /// Refuse a socket `path` (or its folder, `dir`) that is not owned by
+    /// this process's user, is a symbolic link, or whose permission bits
+    /// are not exactly `mode`.
+    pub fn check_modes(path: &Path, mode: u32, dir: bool) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path)?;
+        let what = if dir { "folder" } else { "socket" };
+        let bad = |why: String| {
+            Err(io::Error::other(format!(
+                "refusing to serve: the {what} {} {why}",
+                path.display()
+            )))
+        };
+        if m.file_type().is_symlink() || (dir && !m.is_dir()) {
+            return bad("is not a plain folder".into());
+        }
+        if m.uid() != nix::unistd::geteuid().as_raw() {
+            return bad(format!("belongs to UID {}, not to vaultd's user", m.uid()));
+        }
+        let got = m.mode() & 0o7777;
+        if got != mode {
+            return bad(format!("has mode {got:04o}, not {mode:04o}"));
+        }
+        Ok(())
     }
 
     /// A connection from the owner, with the peer's PID.
@@ -557,21 +696,51 @@ mod unix {
     where
         F: Fn(Conn, Option<u32>) + Send + Sync + Clone + 'static,
     {
+        serve_with(listener, owner, refusal, f, peer)
+    }
+
+    /// The accept loop, with the peer lookup passed in so that tests can
+    /// stand in for another user. The peer is checked here, on the accepting
+    /// thread, so neither other users nor too many connections start threads.
+    pub(super) fn serve_with<F, P>(
+        listener: UnixListener,
+        owner: Owner,
+        refusal: fn(&mut Conn),
+        f: F,
+        peer: P,
+    ) where
+        F: Fn(Conn, Option<u32>) + Send + Sync + Clone + 'static,
+        P: Fn(&UnixStream) -> Option<(u32, Option<u32>, PeerGuard)>,
+    {
+        let conns = Slots::new(MAX_CONNECTIONS);
+        let refusals = Slots::new(MAX_REFUSALS);
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { continue };
-            let f = f.clone();
-            std::thread::spawn(move || {
-                let Some((uid, pid, _guard)) = peer(&conn) else {
-                    return;
-                };
-                if uid != owner {
-                    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
-                    refusal(&mut conn);
-                    return;
+            let found = peer(&conn);
+            let (uid, pid, guard) = match found {
+                Some((uid, pid, guard)) => (Some(uid), pid, Some(guard)),
+                None => (None, None, None),
+            };
+            match admit(uid.as_ref(), &owner, &conns, &refusals) {
+                Admit::Serve(slot) => {
+                    let f = f.clone();
+                    let _ = conn.set_read_timeout(Some(IDLE_TIMEOUT));
+                    let _ = conn.set_write_timeout(Some(WRITE_TIMEOUT));
+                    std::thread::spawn(move || {
+                        let _keep = (slot, guard);
+                        f(conn, pid);
+                    });
                 }
-                let _ = conn.set_read_timeout(Some(Duration::from_secs(600)));
-                f(conn, pid);
-            });
+                Admit::Refuse(slot) => {
+                    let _ = conn.set_read_timeout(Some(REFUSE_TIMEOUT));
+                    let _ = conn.set_write_timeout(Some(REFUSE_TIMEOUT));
+                    std::thread::spawn(move || {
+                        let _slot = slot;
+                        refusal(&mut conn);
+                    });
+                }
+                Admit::Close => drop(conn),
+            }
         }
     }
 }
@@ -617,7 +786,9 @@ mod windows {
         first: Option<OwnedHandle>,
     }
 
-    // The security descriptor is only read, from the accept loop.
+    // SAFETY: the raw security descriptor is owned by the listener, freed
+    // only in Drop, and only read (by CreateNamedPipeW) from the one thread
+    // that runs the accept loop, so moving it to that thread is sound.
     unsafe impl Send for Listener {}
 
     impl Drop for Listener {
@@ -718,6 +889,8 @@ mod windows {
     where
         F: Fn(Conn, Option<u32>) + Send + Sync + Clone + 'static,
     {
+        let conns = Slots::new(MAX_CONNECTIONS);
+        let refusals = Slots::new(MAX_REFUSALS);
         loop {
             let h = match listener.first.take() {
                 Some(h) => h,
@@ -733,21 +906,30 @@ mod windows {
             use std::os::windows::io::AsRawHandle;
             // SAFETY: `h` is a pipe instance we own; blocks until a client connects.
             let ok = unsafe { ConnectNamedPipe(h.as_raw_handle() as _, null_mut()) };
+            // SAFETY: reads this thread's last error code; no arguments.
             if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
                 continue;
             }
             let mut conn = File::from(h);
-            let f = f.clone();
-            let owner = owner.clone();
-            std::thread::spawn(move || {
-                let pid = win::pipe_client_pid(&conn).ok();
-                let peer = pid.map(win::process_user);
-                if !matches!(peer, Some(Ok(u)) if u == owner) {
-                    refusal(&mut conn);
-                    return;
+            // The client's token, checked here before a thread is started.
+            let pid = win::pipe_client_pid(&conn).ok();
+            let user = pid.map(win::process_user).and_then(Result::ok);
+            match admit(user.as_ref(), &owner, &conns, &refusals) {
+                Admit::Serve(slot) => {
+                    let f = f.clone();
+                    std::thread::spawn(move || {
+                        let _slot = slot;
+                        f(conn, pid);
+                    });
                 }
-                f(conn, pid);
-            });
+                Admit::Refuse(slot) => {
+                    std::thread::spawn(move || {
+                        let _slot = slot;
+                        refusal(&mut conn);
+                    });
+                }
+                Admit::Close => drop(conn),
+            }
         }
     }
 }
@@ -761,5 +943,194 @@ mod pidfd_tests {
         // A process that has exited shows -1.
         assert_eq!(super::unix::pid_from_fdinfo("Pid:\t-1\n"), None);
         assert_eq!(super::unix::pid_from_fdinfo("nothing here"), None);
+    }
+}
+
+#[cfg(test)]
+mod admit_tests {
+    use super::*;
+
+    #[test]
+    fn other_users_are_refused_and_never_served() {
+        let (conns, refusals) = (Slots::new(2), Slots::new(1));
+        assert!(matches!(
+            admit(Some(&1001u32), &1000, &conns, &refusals),
+            Admit::Refuse(_)
+        ));
+        assert_eq!(conns.in_use(), 0);
+        // An unknown peer is closed, not served.
+        assert!(matches!(
+            admit(None, &1000u32, &conns, &refusals),
+            Admit::Close
+        ));
+    }
+
+    #[test]
+    fn connections_are_capped_and_slots_come_back() {
+        let (conns, refusals) = (Slots::new(2), Slots::new(1));
+        let a = admit(Some(&1000u32), &1000, &conns, &refusals);
+        let b = admit(Some(&1000u32), &1000, &conns, &refusals);
+        assert!(matches!((&a, &b), (Admit::Serve(_), Admit::Serve(_))));
+        assert!(matches!(
+            admit(Some(&1000u32), &1000, &conns, &refusals),
+            Admit::Close
+        ));
+        drop(a);
+        assert!(matches!(
+            admit(Some(&1000u32), &1000, &conns, &refusals),
+            Admit::Serve(_)
+        ));
+        // Refusals have their own, smaller pool.
+        let r = admit(Some(&7u32), &1000, &conns, &refusals);
+        assert!(matches!(r, Admit::Refuse(_)));
+        assert!(matches!(
+            admit(Some(&7u32), &1000, &conns, &refusals),
+            Admit::Close
+        ));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod socket_tests {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vaultd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn bind_makes_and_checks_private_modes() {
+        let dir = temp("modes");
+        let sock = dir.join("s/vaultd.sock");
+        let _l = bind(&sock, false).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(sock.parent().unwrap()), 0o700);
+        assert_eq!(mode(&sock), 0o600);
+        check_modes(sock.parent().unwrap(), 0o700, true).unwrap();
+        // A folder others can read is refused.
+        std::fs::set_permissions(
+            sock.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let e = check_modes(sock.parent().unwrap(), 0o700, true).unwrap_err();
+        assert!(e.to_string().contains("0755"), "{e}");
+        // So is a symbolic link in place of the folder.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(sock.parent().unwrap(), &link).unwrap();
+        assert!(check_modes(&link, 0o700, true).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The `n`th connection is served while `MAX_CONNECTIONS` are open; the
+    /// next is closed unanswered; another user is answered with a refusal.
+    #[test]
+    fn caps_connections_and_refuses_other_uids() {
+        let dir = temp("cap");
+        let sock = dir.join("vaultd.sock");
+        let l = bind(&sock, false).unwrap();
+        let me = current_user();
+        // Stand in for another user: every connection whose client wrote
+        // a 1 first claims UID me + 1.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release = Arc::new(Mutex::new(release_rx));
+        std::thread::spawn(move || {
+            unix::serve_with(
+                l,
+                me,
+                super::refuse,
+                move |mut c: Conn, _| {
+                    let _ = c.write_all(b"k");
+                    let _ = release.lock().unwrap().recv();
+                },
+                move |c: &UnixStream| {
+                    let mut b = [0u8; 1];
+                    let mut c = c;
+                    c.read_exact(&mut b).ok()?;
+                    let uid = if b[0] == 1 { me + 1 } else { me };
+                    #[cfg(target_os = "linux")]
+                    let guard = None;
+                    #[cfg(not(target_os = "linux"))]
+                    let guard = ();
+                    Some((uid, None, guard))
+                },
+            )
+        });
+        let connect = |first: u8| {
+            let mut c = UnixStream::connect(&sock).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            c.write_all(&[first]).unwrap();
+            c
+        };
+        // Another user gets the refusal frame.
+        let mut other = connect(1);
+        let r: Response = vault_ipc::read_frame(&mut other).unwrap();
+        assert!(matches!(r, Response::Error(m) if m.contains("another user")));
+
+        let mut open = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut c = connect(0);
+            let mut b = [0u8; 1];
+            c.read_exact(&mut b).unwrap();
+            assert_eq!(&b, b"k");
+            open.push(c);
+        }
+        // One more: closed without a byte.
+        let mut extra = connect(0);
+        let mut b = [0u8; 1];
+        assert_eq!(extra.read(&mut b).unwrap_or(0), 0);
+        // One ends: there is room again.
+        release_tx.send(()).unwrap();
+        drop(open.pop());
+        let mut served = false;
+        for _ in 0..50 {
+            let mut c = connect(0);
+            if c.read(&mut b).unwrap_or(0) == 1 {
+                served = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(served);
+        for _ in 0..=MAX_CONNECTIONS {
+            let _ = release_tx.send(());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_messages_end_the_connection() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let daemon: Shared = {
+            let dir = temp("big");
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = crate::store::Store::open(dir.join("v.svault"), dir.join("state")).unwrap();
+            Arc::new(Mutex::new(Daemon::new(
+                store,
+                crate::hw::Hardware {
+                    fido2: None,
+                    tpm: None,
+                    presence: None,
+                },
+                vault_core::KdfCost::MINIMUM,
+                Duration::from_secs(60),
+            )))
+        };
+        let t = std::thread::spawn(move || connection(server, &daemon, None));
+        client
+            .write_all(&((vault_ipc::MAX_FRAME + 1) as u32).to_le_bytes())
+            .unwrap();
+        let r: Response = vault_ipc::read_frame(&mut client).unwrap();
+        assert!(matches!(r, Response::Error(m) if m.contains("too large")));
+        assert!(t.join().unwrap().is_err());
+        let mut b = [0u8; 1];
+        assert_eq!(client.read(&mut b).unwrap(), 0);
     }
 }
