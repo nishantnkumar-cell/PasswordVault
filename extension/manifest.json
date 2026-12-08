@@ -3,7 +3,8 @@
   "name": "Secret Vault",
   "version": "0.2.0",
   "description": "Fills logins, cards and addresses from your local Secret Vault.",
-  "permissions": ["nativeMessaging", "activeTab", "scripting", "webNavigation", "storage", "notifications"],
+  "permissions": ["nativeMessaging", "activeTab", "scripting", "webNavigation", "storage"],
+  "optional_permissions": ["notifications"],
   "web_accessible_resources": [
     {
       "resources": ["suggest.html", "suggest.js", "save.html", "save.js", "panel.css"],

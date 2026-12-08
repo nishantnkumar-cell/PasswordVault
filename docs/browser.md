@@ -75,7 +75,10 @@ only shows them, and only where the page cannot see them. The setting
 
 - **Page check** (`CheckPage`, host message `check`): the background script
   sends the tab's origin, from the browser, when a page commits in a tab's
-  top frame (`webNavigation.onCommitted`) and when the popup opens. `vaultd`
+  top frame (`webNavigation.onCommitted`; only while access to websites is
+  given, and at most 20 a minute per tab, so one tab redirecting through
+  many sites cannot use up `vaultd`'s overall limit) and when the popup
+  opens. `vaultd`
   compares the page's registrable domain (eTLD+1 under the public suffix
   list, private section included, with the `psl` crate) with those of every
   saved login's URL, other than the page's own. The page is a
@@ -119,7 +122,11 @@ only shows them, and only where the page cannot see them. The setting
   `lib/reuse-guard.js`, loaded with the page helper, acts only on trusted
   `input` events (typing, pasting, dropping; never a page script's event or
   the extension's own fill). It reads the field once, in that event's
-  handler, and checks that value 800 ms after the user stops, for at least
+  handler. That does not stop a page from choosing the value checked: its
+  own capture-phase listener, registered first, can change the field before
+  that read. The check is no guessing tool only because nothing the page
+  can observe depends on the answer (below). It checks the value 800 ms
+  after the user stops, for at least
   6 characters, at most 5 times a page and 3 s apart. The background script
   allows 10 per origin (taken from the browser's tab data) per 10 minutes,
   2 s apart, and 30 in all; `vaultd` allows 6 a minute per site and 20 in
@@ -133,11 +140,15 @@ only shows them, and only where the page cannot see them. The setting
   unless the page imitates the site it matched.
 - **Where it shows**: a red `!` badge on the toolbar button for that tab, a
   banner at the top of the popup's **This site**, and one browser
-  notification per warning while the tab stays on that origin
-  (`notifications` permission). Nothing is put into the page, and the page
+  notification per warning while the tab stays on that origin.
+  `notifications` is an optional permission, asked for when the user turns
+  the warnings on or presses **Also notify me** under a warning in the
+  popup; without it, the badge and the banner remain. Nothing is put into
+  the page, and the page
   helper's answer to `typed` is `{ ok: true }` whatever `vaultd` said, so a
-  page can learn nothing about the vault from a warning. The reuse warning
-  needs the page helper, so access to websites; the page check does not.
+  page can learn nothing about the vault from a warning. Both checks need
+  access to websites: without it the plugin sends `vaultd` nothing about
+  the pages visited, and the popup alone checks the page it is opened on.
 - **False positives**: companies with several names (`paypal-community.com`)
   and unrelated names a letter or two apart (between 5 and 7 letters one
   edit, longer two) are flagged. The warning blocks only filling another

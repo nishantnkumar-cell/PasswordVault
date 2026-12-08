@@ -267,6 +267,16 @@ impl Request {
     }
 }
 
+/// The heading for a login saved or changed on a page that looks like the
+/// saved site `like`.
+fn lookalike_heading(update: bool, item: &str, like: &str) -> String {
+    if update {
+        format!("Change the password of {item} on a site that looks like {like}?")
+    } else {
+        format!("Save {item} on a site that looks like {like}?")
+    }
+}
+
 /// The window's state; `answer` is set once the user (or the clock) decides.
 pub struct Prompt {
     request: Request,
@@ -363,10 +373,11 @@ impl Prompt {
                 }
                 Ask::FillCard { card, .. } => format!("Fill {card}?"),
                 Ask::Login {
+                    update,
                     item,
                     like: Some(like),
                     ..
-                } => format!("Save {item} on a site that looks like {like}?"),
+                } => lookalike_heading(*update, item, like),
                 Ask::Login {
                     update: false,
                     item,
@@ -405,6 +416,7 @@ impl Prompt {
                     );
                 }
                 Ask::Login {
+                    update,
                     origin,
                     like: Some(like),
                     ..
@@ -412,10 +424,15 @@ impl Prompt {
                     wrap(
                         ui,
                         RichText::new(format!(
-                            "\u{201c}{}\u{201d} asked to save this login for a page on the \
-                             address below. It looks like {like}, where you already have a \
-                             login, but it is a different site:",
-                            r.client
+                            "\u{201c}{}\u{201d} asked to {} for a page on the address \
+                             below. It looks like {like}, where you already have a login, but \
+                             it is a different site:",
+                            r.client,
+                            if *update {
+                                "change this login's password"
+                            } else {
+                                "save this login"
+                            }
                         ))
                         .color(theme::TEXT),
                     );
@@ -660,6 +677,14 @@ mod tests {
         assert!(!allow_ready(Some(Duration::ZERO)));
         assert!(!allow_ready(Some(ALLOW_DELAY - Duration::from_millis(1))));
         assert!(allow_ready(Some(ALLOW_DELAY)));
+    }
+
+    #[test]
+    fn a_lookalike_update_says_change_password() {
+        assert!(
+            lookalike_heading(true, "Pay", "paypal.com").starts_with("Change the password of Pay")
+        );
+        assert!(lookalike_heading(false, "Pay", "paypal.com").starts_with("Save Pay"));
     }
 
     #[test]

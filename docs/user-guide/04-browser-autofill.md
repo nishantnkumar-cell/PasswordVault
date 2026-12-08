@@ -272,7 +272,7 @@ If you have logins saved for two sites that look alike, both warn: *This site
 looks like paypal.com*. One of them may be a fake, so check the address.
 
 **Where you see it.** The Secret Vault button in the toolbar turns red with
-**!**, a notification names the real site, and the popup shows the warning at
+**!**, a notification names the real site (if you allowed notifications), and the popup shows the warning at
 the top of **This site**. Nothing appears inside the web page itself, so the
 site cannot see or hide the warning, or learn anything about your vault
 from it.
@@ -296,15 +296,19 @@ Vault window asks first, naming the page and the site it looks like. Allow
 only if you are sure the page is real.
 
 Both warnings are on to start with. To turn them off, open **Settings** and
-turn off **Phishing warnings**. The warning about a typed password needs the
-access to websites that **Suggestions in pages**, **Offer to save logins**
-or **Passkeys** asks for; lookalike warnings work without it.
+turn off **Phishing warnings**. They work once you have given the access to
+websites that **Suggestions in pages**, **Offer to save logins** or
+**Passkeys** asks for; without it, only the popup checks the page you open
+it on. Notifications are optional: the browser asks when you turn the
+warnings on, or press **Also notify me** under a warning in the popup.
+Without them you still get the red **!** and the popup banner.
 
 Things to know:
 
 - Only your own typing is checked, a moment after you stop, at most a few
-  times per page and site. Passwords the plugin fills, and anything the page
-  puts in the field itself, are not checked.
+  times per page and site. Passwords the plugin fills are not checked. A
+  page can still change the field as you type; it learns nothing either
+  way, because nothing it can see depends on the answer.
 - A warning can be wrong. A company that uses several names (for example
   `paypal-community.com` next to `paypal.com`) can look like a lookalike,
   and two unrelated sites can be a letter apart. If you are sure, sign in

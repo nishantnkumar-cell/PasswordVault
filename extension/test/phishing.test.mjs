@@ -112,14 +112,18 @@ test("only the user's own typing is checked, once they stop", () => {
   assert.deepEqual(g.sent.at(-1), "pasted-secret");
 });
 
-test("the value is read only in the trusted event, so a page cannot swap it", () => {
+// This proves only that the field is read once, in the handler: a page's
+// own capture listener that runs first can still change the value before
+// that read. What keeps the check from being a guessing tool is that the
+// page can observe nothing that depends on its answer (tests below).
+test("the value is read once, in the trusted event's handler, not later", () => {
   const g = guard();
   const f = g.field();
   g.user(f, "typed-by-user");
   const reads = f.reads;
-  f.value = "set-by-the-page";
+  f.value = "changed-later";
   g.advance(1000);
-  assert.deepEqual(g.sent, ["typed-by-user"], "the user's own value, not the page's");
+  assert.deepEqual(g.sent, ["typed-by-user"], "the value read in the handler");
   assert.equal(f.reads, reads, "no read after the event");
 });
 
@@ -143,7 +147,7 @@ test("short values, too many checks and checks too close together", () => {
 
 // --- The background script, with a stand-in browser and host -------------
 
-async function background({ check, reused }) {
+async function background({ check, reused, access = true, notify = true }) {
   const listeners = [];
   const committed = [];
   const asked = [];
@@ -169,7 +173,7 @@ async function background({ check, reused }) {
         return { ok: false, error: "unexpected" };
       },
     },
-    permissions: { onAdded: event(), onRemoved: event(), contains: async () => true },
+    permissions: { onAdded: event(), onRemoved: event(), contains: async (q) => (q.permissions ? notify : access) },
     storage: { onChanged: event(), local: { get: async () => store, set: async () => {} } },
     tabs: {
       onRemoved: event(),
@@ -261,4 +265,30 @@ test("the helper's answer to a typed password is the same whatever vaultd says",
   assert.deepEqual(await quiet.send({ type: "typed", secret: "q".repeat(14) }, sender), { ok: true });
   await quiet.settle();
   assert.equal(quiet.asked.length, asked);
+});
+
+const lookalike = { kind: "lookalike", saved: "paypal.com", why: "confusable", alsoSaved: false };
+
+test("without access to websites nothing is sent to vaultd or notified", async () => {
+  const bg = await background({ check: lookalike, reused: "paypal.com", access: false });
+  await bg.navigate(tab);
+  assert.deepEqual(bg.asked, []);
+  assert.equal(bg.notes.length, 0);
+  assert.ok(!bg.badges.some((b) => b.text === "!"));
+});
+
+test("without the notifications permission the badge still warns", async () => {
+  const bg = await background({ check: lookalike, reused: null, notify: false });
+  await bg.navigate(tab);
+  assert.deepEqual(bg.badges.at(-1), { tabId: 7, text: "!" });
+  assert.equal(bg.notes.length, 0);
+});
+
+test("one tab cannot use up the page checks of the others", async () => {
+  const bg = await background({ check: null, reused: null });
+  for (let i = 0; i < 30; i++) await bg.navigate({ id: 3, url: `https://s${i}.redirect.example/` });
+  const checks = () => bg.asked.filter((m) => m.type === "check").length;
+  assert.equal(checks(), 20, "at most 20 a minute for one tab");
+  await bg.navigate({ id: 4, url: "https://other.example/" });
+  assert.equal(checks(), 21, "another tab is still checked");
 });

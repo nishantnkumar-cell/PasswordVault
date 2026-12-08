@@ -380,9 +380,15 @@ api.tabs.onRemoved.addListener((tabId) => {
 // page helper gets the same answer whatever vaultd said, so no page can
 // learn anything about the vault from a warning.
 
+/** Page checks one tab may ask for per minute. */
+const TAB_CHECKS = 20;
+
 // The warnings of each tab, until it loads another page.
 const alerts = new Map();
 const reuseAllowed = reuseLimiter();
+// Page checks per tab: one tab redirecting through many sites cannot use up
+// vaultd's overall limit (120 a minute) and silence the warnings of others.
+const tabChecksAllowed = reuseLimiter({ max: TAB_CHECKS, overall: Infinity, windowMs: 60_000, gapMs: 0 });
 
 /** What vaultd says about a page, or null. */
 async function pageWarning(url) {
@@ -401,10 +407,13 @@ async function raise(tabId, origin, kind, text) {
   // The browser clears a tab's badge when it loads a page: set it each time.
   await api.action?.setBadgeBackgroundColor?.({ tabId, color: "#c62828" }).catch(() => {});
   await api.action?.setBadgeText?.({ tabId, text: "!" }).catch(() => {});
-  // One notification per warning while the tab stays on this site.
-  if (already) return;
+  // One notification per warning while the tab stays on this site, and
+  // only if the user gave the optional permission (the popup offers it).
+  if (already || !api.notifications) return;
+  const allowed = await api.permissions.contains({ permissions: ["notifications"] }).catch(() => false);
+  if (!allowed) return;
   await api.notifications
-    ?.create(`secret-vault-${tabId}-${kind}`, {
+    .create(`secret-vault-${tabId}-${kind}`, {
       type: "basic",
       iconUrl: api.runtime.getURL("icons/icon-128.png"),
       title: `Secret Vault: ${text.title}`,
@@ -423,8 +432,11 @@ api.webNavigation?.onCommitted.addListener(async ({ tabId, frameId, url }) => {
     await api.action?.setBadgeText?.({ tabId, text: "" }).catch(() => {});
   }
   if (!origin) return;
-  const { features } = await settings();
-  if (!features.warnings) return;
+  // Only while the user has given access to websites: without it, the
+  // plugin sends vaultd nothing about the pages visited.
+  const { features, access } = await settings();
+  if (!features.warnings || !access) return;
+  if (!tabChecksAllowed(tabId)) return;
   const text = pageWarningText(await pageWarning(url));
   if (text) await raise(tabId, origin, "page", text);
 });

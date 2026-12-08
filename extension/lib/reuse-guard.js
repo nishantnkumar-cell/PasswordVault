@@ -7,8 +7,10 @@
 // a check happens only:
 // - after a real input event from the user (`isTrusted`: typing, pasting or
 //   dropping), never after a page script's event or the extension's fill;
-// - on the value read in that event's handler, synchronously: what a page
-//   script puts in the field afterwards is never read;
+// - on the value read once, in that event's handler. This does not stop a
+//   page from choosing the value: its own capture listener can run first
+//   and change the field. The check is no guessing tool only because the
+//   page can observe nothing that depends on the answer;
 // - once the user stops typing for `debounceMs`, for at least `minLength`
 //   characters, at most `maxPerPage` times per page and `minGapMs` apart.
 // Nothing comes back: the background script shows any warning on the
@@ -26,6 +28,7 @@
       if (!event || event.isTrusted !== true) return;
       if (typeof event.inputType === "string" && !INPUT_TYPES.test(event.inputType)) return;
       // The only read of the field: here, in the trusted event's handler.
+      // (A page listener that ran first may already have changed it.)
       const typed = field.value;
       if (timer !== null) clearTimer(timer);
       timer = null;
