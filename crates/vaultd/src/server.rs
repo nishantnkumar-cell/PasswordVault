@@ -428,7 +428,6 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// A response the client does not read within this long ends the connection.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a refused connection is given to read its answer.
-#[cfg(unix)]
 const REFUSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A pool of at most `max` connection slots, shared by the accepting thread
@@ -525,7 +524,6 @@ pub fn idle_locker(daemon: Shared) {
 
 #[cfg(unix)]
 mod unix {
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::*;
@@ -631,8 +629,47 @@ mod unix {
     /// this process's user with exactly those modes, or binding fails and
     /// vaultd does not start ([`check_modes`]).
     pub fn bind(path: &Path, shared: bool) -> io::Result<UnixListener> {
+        use nix::fcntl::{OFlag, open};
+        use nix::sys::stat::{FchmodatFlags, Mode, fchmod, fchmodat};
         let (dir_mode, sock_mode) = modes(shared);
-        if path.exists() {
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("the socket path has no file name"))?;
+        // A symbolic link in place of the folder is refused before anything
+        // is created or changed, so the target of a link is never touched.
+        let real_folder = || match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.file_type().is_symlink() => Err(io::Error::other(format!(
+                "refusing to serve: the socket folder {} is a symbolic link; remove the link \
+                 (vaultd makes the folder itself) or give --socket a path in a real folder",
+                dir.display()
+            ))),
+            Ok(m) if !m.is_dir() => Err(io::Error::other(format!(
+                "refusing to serve: {} is not a folder",
+                dir.display()
+            ))),
+            other => other.map(drop),
+        };
+        match real_folder() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(dir)?;
+                real_folder()?;
+            }
+            r => r?,
+        }
+        // Change the mode through the folder itself, opened without
+        // following a link, never through its path.
+        let dir_fd = open(
+            dir,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))?;
+        fchmod(&dir_fd, Mode::from_bits_truncate(dir_mode as _)).map_err(io::Error::from)?;
+        if std::fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).is_ok() {
                 return Err(io::Error::other(
                     "another vaultd is listening on this socket",
@@ -640,15 +677,15 @@ mod unix {
             }
             std::fs::remove_file(path)?;
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(dir_mode))?;
-        }
         let l = UnixListener::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(sock_mode))?;
-        if let Some(dir) = path.parent() {
-            check_modes(dir, dir_mode, true)?;
-        }
+        fchmodat(
+            &dir_fd,
+            name,
+            Mode::from_bits_truncate(sock_mode as _),
+            FchmodatFlags::FollowSymlink,
+        )
+        .map_err(io::Error::from)?;
+        check_modes(dir, dir_mode, true)?;
         check_modes(path, sock_mode, false)?;
         Ok(l)
     }
@@ -872,8 +909,91 @@ mod windows {
         Ok(l)
     }
 
-    /// A connection from the owner, with the peer's PID.
-    pub type Conn = File;
+    /// A served pipe. Named pipes opened for synchronous I/O have no read
+    /// timeout, so each read and write records when it started, and a
+    /// watchdog thread ([`watch`]) cancels one that waits too long with
+    /// `CancelSynchronousIo`; the connection then ends.
+    pub struct Conn {
+        file: File,
+        io: Arc<PipeIo>,
+        read_limit: Duration,
+    }
+
+    /// The read or write in progress on a pipe: when it started, and how
+    /// long it may take.
+    #[derive(Default)]
+    pub struct PipeIo(Mutex<Option<(std::time::Instant, Duration)>>);
+
+    impl PipeIo {
+        fn begin(&self, limit: Duration) {
+            *self.0.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((std::time::Instant::now(), limit));
+        }
+        fn end(&self) {
+            *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        /// Whether the operation in progress has run past its limit.
+        fn overdue(&self) -> bool {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some_and(|(at, limit)| at.elapsed() > limit)
+        }
+    }
+
+    impl Conn {
+        fn new(file: File, read_limit: Duration) -> (Conn, Arc<PipeIo>) {
+            let io = Arc::new(PipeIo::default());
+            (
+                Conn {
+                    file,
+                    io: io.clone(),
+                    read_limit,
+                },
+                io,
+            )
+        }
+    }
+
+    impl Read for Conn {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.io.begin(self.read_limit);
+            let r = self.file.read(buf);
+            self.io.end();
+            r
+        }
+    }
+
+    impl Write for Conn {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.io.begin(WRITE_TIMEOUT);
+            let r = self.file.write(buf);
+            self.io.end();
+            r
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    /// Run `work` on its own thread and cancel its pipe I/O once an
+    /// operation is overdue. The thread handle stays valid while the
+    /// `JoinHandle` is held, so the cancel can never reach another thread.
+    fn watch(io: Arc<PipeIo>, work: impl FnOnce() + Send + 'static) {
+        let worker = std::thread::spawn(work);
+        std::thread::spawn(move || {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::IO::CancelSynchronousIo;
+            while !worker.is_finished() {
+                std::thread::sleep(Duration::from_secs(1));
+                if io.overdue() {
+                    // SAFETY: the worker's thread handle, kept open by
+                    // `worker`; the call only aborts its blocking I/O.
+                    unsafe { CancelSynchronousIo(worker.as_raw_handle() as _) };
+                }
+            }
+        });
+    }
 
     /// Accept connections forever, handing each one from the owner to `f`
     /// on its own thread.
@@ -910,20 +1030,22 @@ mod windows {
             if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
                 continue;
             }
-            let mut conn = File::from(h);
+            let conn = File::from(h);
             // The client's token, checked here before a thread is started.
             let pid = win::pipe_client_pid(&conn).ok();
             let user = pid.map(win::process_user).and_then(Result::ok);
             match admit(user.as_ref(), &owner, &conns, &refusals) {
                 Admit::Serve(slot) => {
                     let f = f.clone();
-                    std::thread::spawn(move || {
+                    let (conn, io) = Conn::new(conn, IDLE_TIMEOUT);
+                    watch(io, move || {
                         let _slot = slot;
                         f(conn, pid);
                     });
                 }
                 Admit::Refuse(slot) => {
-                    std::thread::spawn(move || {
+                    let (mut conn, io) = Conn::new(conn, REFUSE_TIMEOUT);
+                    watch(io, move || {
                         let _slot = slot;
                         refusal(&mut conn);
                     });
@@ -1026,6 +1148,22 @@ mod socket_tests {
         let link = dir.join("link");
         std::os::unix::fs::symlink(sock.parent().unwrap(), &link).unwrap();
         assert!(check_modes(&link, 0o700, true).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refuses_a_symlinked_socket_folder_and_leaves_its_target_alone() {
+        let dir = temp("link");
+        let target = dir.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.join("vault");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let e = bind(&link.join("vaultd.sock"), false).unwrap_err();
+        assert!(e.to_string().contains("symbolic link"), "{e}");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "the link's target was changed");
+        assert!(!target.join("vaultd.sock").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

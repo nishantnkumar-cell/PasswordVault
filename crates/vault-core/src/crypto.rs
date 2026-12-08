@@ -120,19 +120,22 @@ pub(crate) fn open(
     commit: &[u8; 32],
     ciphertext: &[u8],
     aad: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, OpenError> {
+) -> Result<vault_secmem::SecretVec, OpenError> {
+    use chacha20poly1305::aead::AeadInOut;
     if !hmac_verify(&commit_key(key), &[nonce], commit) {
         return Err(OpenError::WrongKey);
     }
     let cipher = XChaCha20Poly1305::new(&(*enc_key(key).as_bytes()).into());
+    let Some(split) = ciphertext.len().checked_sub(TAG_LEN) else {
+        return Err(OpenError::Corrupt);
+    };
+    let (body, tag) = ciphertext.split_at(split);
+    let tag = chacha20poly1305::Tag::try_from(tag).map_err(|_| OpenError::Corrupt)?;
+    // Decrypted in place, in locked memory that is wiped on drop (also when
+    // the tag does not match).
+    let mut out = vault_secmem::SecretVec::from_slice(body);
     cipher
-        .decrypt(
-            &XNonce::from(*nonce),
-            Payload {
-                msg: ciphertext,
-                aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| OpenError::Corrupt)
+        .decrypt_inout_detached(&XNonce::from(*nonce), aad, out.as_mut_slice().into(), &tag)
+        .map_err(|_| OpenError::Corrupt)?;
+    Ok(out)
 }

@@ -8,6 +8,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+/// Locked, wiped-on-drop bytes: decrypted items come back in one.
+pub use vault_secmem::SecretVec;
+
 mod clock;
 pub mod collection;
 mod crypto;

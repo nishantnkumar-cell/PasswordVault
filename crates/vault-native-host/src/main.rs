@@ -297,7 +297,7 @@ fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value 
     }
 }
 
-fn read_message(r: &mut impl Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+fn read_message(r: &mut impl Read) -> io::Result<Option<vault_core::SecretVec>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len) {
         Ok(()) => {}
@@ -311,7 +311,7 @@ fn read_message(r: &mut impl Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
             "message too large",
         ));
     }
-    let mut buf = Zeroizing::new(vec![0u8; len]);
+    let mut buf = vault_core::SecretVec::zeroed(len);
     r.read_exact(&mut buf)?;
     Ok(Some(buf))
 }
@@ -331,12 +331,13 @@ impl Write for Counter {
 
 /// `v` as JSON in one exactly sized, wiped buffer: `serde_json::to_vec`
 /// grows its `Vec` and leaves copies of passwords in freed memory.
-fn to_json(v: &Value) -> io::Result<Zeroizing<Vec<u8>>> {
+fn to_json(v: &Value) -> io::Result<vault_core::SecretVec> {
     let mut n = Counter(0);
     serde_json::to_writer(&mut n, v)?;
-    let mut bytes = Zeroizing::new(Vec::with_capacity(n.0));
-    serde_json::to_writer(&mut *bytes, v)?;
-    debug_assert_eq!(bytes.capacity(), n.0, "JSON buffer was reallocated");
+    // Locked where the system allows, and wiped on drop.
+    let mut bytes = vault_core::SecretVec::with_capacity(n.0);
+    serde_json::to_writer(&mut bytes, v)?;
+    debug_assert_eq!(bytes.len(), n.0, "JSON size estimate was wrong");
     Ok(bytes)
 }
 
@@ -592,7 +593,7 @@ mod tests {
     fn replies_encode_exactly_and_are_wiped() {
         let mut v = json!({ "ok": true, "password": "hunter2", "list": [{ "code": "123456" }] });
         let bytes = to_json(&v).unwrap();
-        assert_eq!(bytes.capacity(), bytes.len());
+        assert!(bytes.is_locked() || cfg!(not(any(target_os = "linux", windows))));
         assert_eq!(bytes.as_slice(), serde_json::to_vec(&v).unwrap().as_slice());
         wipe(&mut v);
         assert_eq!(v["password"], json!(""));

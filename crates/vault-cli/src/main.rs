@@ -6,7 +6,7 @@ mod cloud;
 mod health;
 mod share;
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -426,33 +426,60 @@ fn secret(prompt: &str) -> Secret {
     if io::stdin().is_terminal() {
         Zeroizing::new(rpassword::prompt_password(prompt).unwrap_or_else(|e| die(e)))
     } else {
-        Zeroizing::new(line_from_stdin())
+        line_from_stdin()
     }
 }
 
-fn line_from_stdin() -> String {
-    // Room for any password up front: a growing String would leave copies
-    // of a piped secret in freed memory.
-    let mut s = String::with_capacity(4096);
-    io::stdin()
-        .lock()
-        .read_line(&mut s)
-        .unwrap_or_else(|e| die(e));
-    s.truncate(s.trim_end_matches(['\n', '\r']).len());
+/// Standard input as a file of its own (a duplicate descriptor), read
+/// without the standard library's shared buffer, which would keep a copy
+/// of a piped password until the program ends.
+fn raw_stdin() -> std::fs::File {
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsHandle::as_handle(&io::stdin()).try_clone_to_owned();
+    std::fs::File::from(owned.unwrap_or_else(|e| die(e)))
+}
+
+/// One line from standard input, read a byte at a time straight from the
+/// descriptor into locked memory, so nothing past the line is consumed and
+/// no unwiped copy is left: a longer line regrows the buffer by copying and
+/// wiping the old one ([`vault_core::SecretVec`]).
+fn line_from_stdin() -> Secret {
+    use std::io::Read;
+    let mut input = raw_stdin();
+    let mut line = vault_core::SecretVec::with_capacity(256);
+    let mut byte = Zeroizing::new([0u8; 1]);
+    loop {
+        match input.read(&mut byte[..]) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => line.push(byte[0]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => die(e),
+        }
+    }
+    let mut text = std::str::from_utf8(&line).unwrap_or_else(|_| die("the input is not UTF-8"));
+    text = text.trim_end_matches('\r');
     // Windows PowerShell 5.1 starts piped text with a byte-order mark, which
     // would otherwise become part of the password and never match a typed one.
-    if s.starts_with('\u{feff}') {
-        s.drain(..'\u{feff}'.len_utf8());
-    }
-    s
+    text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // One exactly sized allocation, wiped on drop.
+    let mut out = Zeroizing::new(String::with_capacity(text.len()));
+    out.push_str(text);
+    out
 }
 
 fn ask(prompt: &str) -> String {
     if io::stdin().is_terminal() {
         print!("{prompt}");
         io::stdout().flush().ok();
+        let mut s = String::new();
+        io::stdin().read_line(&mut s).unwrap_or_else(|e| die(e));
+        s.truncate(s.trim_end_matches(['\n', '\r']).len());
+        return s;
     }
-    line_from_stdin()
+    line_from_stdin().to_string()
 }
 
 fn new_password(prompt: &str) -> Secret {

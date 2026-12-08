@@ -974,17 +974,17 @@ pub enum Response {
     PasskeyRefused(PasskeyRefusal),
 }
 
-/// Encode `value` with postcard into one exactly sized buffer that is wiped
-/// when dropped. `postcard::to_allocvec` grows its `Vec` as it goes, and
-/// each reallocation leaves a partial plaintext copy in freed memory; this
-/// never reallocates.
+/// Encode `value` with postcard into one exactly sized buffer, locked in
+/// RAM where the system allows and wiped when dropped. `postcard::to_allocvec`
+/// grows its `Vec` as it goes, and each reallocation leaves a partial
+/// plaintext copy in freed memory; this never reallocates.
 pub fn to_secret_vec<T: Serialize + ?Sized>(
     value: &T,
-) -> Result<Zeroizing<Vec<u8>>, postcard::Error> {
+) -> Result<vault_core::SecretVec, postcard::Error> {
     let n = postcard::experimental::serialized_size(value)?;
-    let out = postcard::to_extend(value, Vec::with_capacity(n))?;
-    debug_assert_eq!(out.capacity(), n, "encoding buffer was reallocated");
-    Ok(Zeroizing::new(out))
+    let out = postcard::to_extend(value, vault_core::SecretVec::with_capacity(n))?;
+    debug_assert_eq!(out.len(), n, "postcard size estimate was wrong");
+    Ok(out)
 }
 
 /// Write one frame: u32 little-endian length, then postcard bytes.
@@ -1012,7 +1012,8 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<T> {
             "frame too large",
         ));
     }
-    let mut buf = Zeroizing::new(vec![0u8; len]);
+    // Locked and wiped on drop: frames carry passwords and items.
+    let mut buf = vault_core::SecretVec::zeroed(len);
     r.read_exact(&mut buf)?;
     postcard::from_bytes(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -1092,7 +1093,7 @@ mod tests {
         };
         let resp = Response::Item { id: [1; 16], item };
         let bytes = to_secret_vec(&resp).unwrap();
-        assert_eq!(bytes.capacity(), bytes.len());
+        assert!(bytes.capacity() >= bytes.len() && bytes.capacity() < bytes.len() + (64 << 10));
         assert_eq!(
             bytes.as_slice(),
             postcard::to_allocvec(&resp).unwrap().as_slice()

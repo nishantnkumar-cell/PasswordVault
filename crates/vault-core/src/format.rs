@@ -246,10 +246,24 @@ pub(crate) fn encode<T: Serialize + ?Sized>(v: &T) -> Vec<u8> {
     encode_after(&[], v)
 }
 
-/// [`encode`] into a buffer that is wiped when dropped: items, vault
+/// [`encode`] into locked memory that is wiped when dropped: items, vault
 /// bodies and anything else holding plaintext secrets.
-pub(crate) fn encode_secret<T: Serialize + ?Sized>(v: &T) -> zeroize::Zeroizing<Vec<u8>> {
-    zeroize::Zeroizing::new(encode_after(&[], v))
+pub(crate) fn encode_secret<T: Serialize + ?Sized>(v: &T) -> vault_secmem::SecretVec {
+    encode_secret_after(&[], v)
+}
+
+/// `prefix` and the encoding of `v` in one exactly sized, locked buffer.
+pub(crate) fn encode_secret_after<T: Serialize + ?Sized>(
+    prefix: &[u8],
+    v: &T,
+) -> vault_secmem::SecretVec {
+    let n = postcard::experimental::serialized_size(v).expect("sizing cannot fail");
+    let cap = prefix.len() + n;
+    let mut out = vault_secmem::SecretVec::with_capacity(cap);
+    out.extend_from_slice(prefix);
+    let out = postcard::to_extend(v, out).expect("serializing to memory cannot fail");
+    debug_assert_eq!(out.len(), cap, "postcard size estimate was wrong");
+    out
 }
 
 /// `prefix` followed by the encoding of `v`, in one exactly sized

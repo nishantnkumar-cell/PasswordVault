@@ -107,8 +107,9 @@ pub struct ItemData {
 }
 
 /// A private key held in the vault. Stored unencrypted inside the item: the
-/// vault's own encryption protects it.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Zeroize)]
+/// vault's own encryption protects it. Wiped on drop, also on its own
+/// (outside an [`ItemData`]).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub enum KeyData {
     /// An SSH key, in OpenSSH private key format without a passphrase.
     Ssh {
@@ -419,13 +420,13 @@ impl crate::Resolve for ItemMerge {
             .map_or(i64::MIN, |i| i64::try_from(i.modified).unwrap_or(i64::MAX))
     }
 
-    fn conflict_copy(&self, data: &[u8]) -> zeroize::Zeroizing<Vec<u8>> {
+    fn conflict_copy(&self, data: &[u8]) -> crate::SecretVec {
         match ItemData::from_bytes(data) {
             Ok(mut item) => {
                 item.title.push_str(" (conflict)");
                 item.to_bytes()
             }
-            Err(_) => zeroize::Zeroizing::new(data.to_vec()),
+            Err(_) => crate::SecretVec::from_slice(data),
         }
     }
 }
@@ -557,9 +558,10 @@ impl ItemData {
     }
 
     /// Encode for [`crate::Vault::put_item`].
-    pub fn to_bytes(&self) -> zeroize::Zeroizing<Vec<u8>> {
-        // One exactly sized buffer: no unwiped temporary and no reallocation.
-        zeroize::Zeroizing::new(crate::format::encode_after(&[ITEM_SCHEMA_V3], self))
+    pub fn to_bytes(&self) -> crate::SecretVec {
+        // One exactly sized, locked buffer: no unwiped temporary and no
+        // reallocation.
+        crate::format::encode_secret_after(&[ITEM_SCHEMA_V3], self)
     }
 
     /// Decode bytes from [`crate::Vault::get_item`]. Schema 1 and 2 items
@@ -790,13 +792,14 @@ mod tests {
     }
 
     #[test]
-    fn item_bytes_are_one_exact_allocation() {
-        // A reallocated buffer would leave copies of the plaintext behind.
+    fn item_bytes_are_one_allocation_of_their_own() {
+        // A reallocated buffer would leave copies of the plaintext behind;
+        // the encoding is sized first and written once into its own pages.
         let mut item = ItemData::new(ItemKind::Login, "bank");
         item.password = "p".repeat(5000);
         item.notes = "n".repeat(70_000);
         let bytes = item.to_bytes();
-        assert_eq!(bytes.capacity(), bytes.len());
+        assert!(bytes.capacity() >= bytes.len() && bytes.capacity() < bytes.len() + (64 << 10));
         assert!(ItemData::from_bytes(&bytes).unwrap() == item);
     }
 

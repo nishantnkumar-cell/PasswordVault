@@ -453,6 +453,65 @@ mod tests {
         assert!(command_of(std::process::id()).is_some());
     }
 
+    /// Run in a child by `hardened_clients_stay_identifiable`: harden like
+    /// a client (or like vaultd), say so, and wait to be looked at.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run as a child process by hardened_clients_stay_identifiable"]
+    fn hardened_child() {
+        match std::env::var("VAULTD_TEST_CHILD").as_deref() {
+            Ok("client") => vault_ipc::harden::harden_client("child"),
+            Ok("daemon") => drop(vault_ipc::harden::deny_dumps()),
+            _ => return,
+        }
+        println!("hardened-ready");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+    }
+
+    /// vaultd names a connecting program by its executable; a client's
+    /// start-up hardening must not hide it (Linux: no PR_SET_DUMPABLE 0).
+    #[cfg(unix)]
+    #[test]
+    fn hardened_clients_stay_identifiable() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let spawn = |mode: &str| {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "approve::tests::hardened_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("VAULTD_TEST_CHILD", mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            while out.read_line(&mut line).unwrap() > 0 && !line.contains("hardened-ready") {
+                line.clear();
+            }
+            assert!(line.contains("hardened-ready"), "child did not start");
+            (child, out)
+        };
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let (mut child, _out) = spawn("client");
+        assert_eq!(program_of(child.id()), Some(me));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        // The check is real: a non-dumpable process (vaultd) hides its exe.
+        #[cfg(target_os = "linux")]
+        {
+            let (mut child, _out) = spawn("daemon");
+            assert_eq!(program_of(child.id()), None);
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn passkey_window_answers() {

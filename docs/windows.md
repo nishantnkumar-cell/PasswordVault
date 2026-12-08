@@ -213,7 +213,11 @@ nothing is unlocked on free; large blocks go back to the system with their
 lock, small ones are reused. Thread stacks are not locked; keys pass through
 them only briefly. If a block cannot be locked, vaultd's log says how many
 at start-up. The desktop app and the approval window do not lock their heap:
-egui allocates on every frame, and they hold only what is on screen.
+egui allocates on every frame, and they hold only what is on screen. Every program keeps keys, decrypted items and its
+messages to and from vaultd in `vault_secmem::SecretVec` buffers instead:
+pages of their own, `VirtualLock`ed and wiped and unlocked when dropped. A
+named pipe has no read timeout, so vaultd runs a watchdog per connection
+that cancels a read or write past its limit (`CancelSynchronousIo`).
 
 What it does not cover:
 

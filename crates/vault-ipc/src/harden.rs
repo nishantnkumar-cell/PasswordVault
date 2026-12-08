@@ -3,13 +3,14 @@
 //! and vault-sync. Each calls [`harden_client`] (vaultd its own stronger
 //! variant) first thing in `main`, before it reads a password or a key.
 //!
-//! - Linux: no core dumps (`RLIMIT_CORE` 0), not dumpable (`PR_SET_DUMPABLE`
-//!   0, which also stops `ptrace` and `/proc/<pid>/mem` reads by other
-//!   processes of the same user), and all memory locked out of swap with
-//!   `mlockall` when the memory lock limit is unlimited.
-//! - macOS: no core dumps and no debugger attach (`PT_DENY_ATTACH`). macOS
-//!   has no `mlockall`, but always encrypts swap with a key that never
-//!   leaves the kernel.
+//! - Linux: no core dumps (`RLIMIT_CORE` 0), and all memory locked out of
+//!   swap with `mlockall` when the memory lock limit is unlimited. Only
+//!   vaultd also makes itself not dumpable (`PR_SET_DUMPABLE` 0): a client
+//!   must stay identifiable by its `/proc/<pid>/exe`. Secrets themselves sit
+//!   in locked buffers (`vault_secmem::SecretVec`) whatever the limit.
+//! - macOS: no core dumps and, in release builds, no debugger attach
+//!   (`PT_DENY_ATTACH`). macOS has no `mlockall`, but always encrypts swap
+//!   with a key that never leaves the kernel.
 //! - Windows: no crash dumps or Windows Error Reporting, and a process ACL
 //!   that stops memory reads by other programs (`harden_process`); vaultd
 //!   also locks its heap with `LockedAlloc` (docs/windows.md, "Memory
@@ -41,7 +42,7 @@ pub fn client_steps() -> Vec<String> {
     #[cfg(unix)]
     {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-        let mut warn = deny_dumps();
+        let mut warn = client_dumps();
         #[cfg(target_os = "linux")]
         match lock_all_memory(u64::MAX, true) {
             // A finite limit (8 MiB on most systems) is normal for desktop
