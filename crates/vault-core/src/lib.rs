@@ -20,6 +20,7 @@ mod merge;
 pub mod origin;
 pub mod passkey;
 mod recovery;
+pub mod release;
 mod rng;
 mod secret;
 pub mod totp;
