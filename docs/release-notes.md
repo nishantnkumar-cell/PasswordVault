@@ -257,8 +257,8 @@ to work yet.
   account ID and the token.
 - **Fixed:** an account without a workers.dev name now gets the advice to pick
   one, not only Cloudflare's error code.
-- Known limit: the upload still has not been tried against a real Cloudflare
-  account by this project.
+- Since tried: the upload and sync work against a real Cloudflare account,
+  between Linux, macOS and an iPhone (checked December 2026).
 
 ### A fault in the curve library (AVX-512 only)
 
