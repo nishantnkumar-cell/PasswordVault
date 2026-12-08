@@ -68,8 +68,7 @@ impl Identity {
     }
 
     fn mldsa(&self) -> ml_dsa::KeyPair<MlDsa65> {
-        let xi = self.part(b"mldsa");
-        MlDsa65::key_gen_internal(&ml_dsa::B32::from(*xi))
+        mldsa_key_pair(&self.part(b"mldsa"))
     }
 
     fn ed25519(&self) -> ed25519_dalek::SigningKey {
@@ -80,7 +79,7 @@ impl Identity {
     pub fn public(&self) -> PublicIdentity {
         PublicIdentity {
             kem: self.kem().public_key(),
-            mldsa: self.mldsa().verifying_key().encode().to_vec(),
+            mldsa: mldsa_public(&self.mldsa()),
             ed25519: self.ed25519().verifying_key().to_bytes(),
         }
     }
@@ -88,16 +87,70 @@ impl Identity {
     /// Sign `msg` for `context` with both keys. The signature only verifies
     /// if both halves do.
     pub(crate) fn sign(&self, context: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> {
-        let m = signed_message(context, msg);
-        let pq = self
-            .mldsa()
-            .signing_key()
-            .sign_deterministic(&m, context)
-            .map_err(|_| Error::Malformed)?;
-        let mut sig = pq.encode().to_vec();
-        sig.extend_from_slice(&self.ed25519().sign(&m).to_bytes());
-        Ok(sig)
+        hybrid_sign(&self.mldsa(), &self.ed25519(), context, msg)
     }
+}
+
+/// The ML-DSA-65 key pair from its 32-byte seed (xi).
+pub(crate) fn mldsa_key_pair(xi: &[u8; 32]) -> ml_dsa::KeyPair<MlDsa65> {
+    MlDsa65::key_gen_internal(&ml_dsa::B32::from(*xi))
+}
+
+/// The encoded ML-DSA-65 verifying key of a key pair.
+pub(crate) fn mldsa_public(kp: &ml_dsa::KeyPair<MlDsa65>) -> Vec<u8> {
+    kp.verifying_key().encode().to_vec()
+}
+
+/// Sign `msg` for `context` with both keys: ML-DSA-65 then Ed25519, over the
+/// same domain-separated message. Shared by sharing identities and release
+/// keys (crate::release).
+pub(crate) fn hybrid_sign(
+    mldsa: &ml_dsa::KeyPair<MlDsa65>,
+    ed: &ed25519_dalek::SigningKey,
+    context: &[u8],
+    msg: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let m = signed_message(context, msg);
+    let pq = mldsa
+        .signing_key()
+        .sign_deterministic(&m, context)
+        .map_err(|_| Error::Malformed)?;
+    let mut sig = pq.encode().to_vec();
+    sig.extend_from_slice(&ed.sign(&m).to_bytes());
+    Ok(sig)
+}
+
+/// Check a [`hybrid_sign`] signature: both halves must verify.
+pub(crate) fn hybrid_verify(
+    mldsa: &[u8],
+    ed25519: &[u8; 32],
+    context: &[u8],
+    msg: &[u8],
+    sig: &[u8],
+) -> bool {
+    if sig.len() != SIGNATURE_LEN || mldsa.len() != MLDSA_VK_LEN {
+        return false;
+    }
+    let m = signed_message(context, msg);
+    let Ok(vk_bytes) = EncodedVerifyingKey::<MlDsa65>::try_from(mldsa) else {
+        return false;
+    };
+    let vk = ml_dsa::VerifyingKey::<MlDsa65>::decode(&vk_bytes);
+    let Ok(sig_pq) = EncodedSignature::<MlDsa65>::try_from(&sig[..MLDSA_SIG_LEN]) else {
+        return false;
+    };
+    let Some(sig_pq) = Signature::<MlDsa65>::decode(&sig_pq) else {
+        return false;
+    };
+    if !vk.verify_with_context(&m, context, &sig_pq) {
+        return false;
+    }
+    let Ok(ed) = ed25519_dalek::VerifyingKey::from_bytes(ed25519) else {
+        return false;
+    };
+    let ed_sig =
+        ed25519_dalek::Signature::from_bytes(sig[MLDSA_SIG_LEN..].try_into().expect("64 bytes"));
+    ed.verify_strict(&m, &ed_sig).is_ok() && ed.verify(&m, &ed_sig).is_ok()
 }
 
 fn signed_message(context: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -149,30 +202,7 @@ impl PublicIdentity {
 
     /// Verify a signature made with [`Identity::sign`] for `context`.
     pub(crate) fn verify(&self, context: &[u8], msg: &[u8], sig: &[u8]) -> bool {
-        if sig.len() != SIGNATURE_LEN || self.mldsa.len() != MLDSA_VK_LEN {
-            return false;
-        }
-        let m = signed_message(context, msg);
-        let Ok(vk_bytes) = EncodedVerifyingKey::<MlDsa65>::try_from(self.mldsa.as_slice()) else {
-            return false;
-        };
-        let vk = ml_dsa::VerifyingKey::<MlDsa65>::decode(&vk_bytes);
-        let Ok(sig_pq) = EncodedSignature::<MlDsa65>::try_from(&sig[..MLDSA_SIG_LEN]) else {
-            return false;
-        };
-        let Some(sig_pq) = Signature::<MlDsa65>::decode(&sig_pq) else {
-            return false;
-        };
-        if !vk.verify_with_context(&m, context, &sig_pq) {
-            return false;
-        }
-        let Ok(ed) = ed25519_dalek::VerifyingKey::from_bytes(&self.ed25519) else {
-            return false;
-        };
-        let ed_sig = ed25519_dalek::Signature::from_bytes(
-            sig[MLDSA_SIG_LEN..].try_into().expect("64 bytes"),
-        );
-        ed.verify_strict(&m, &ed_sig).is_ok() && ed.verify(&m, &ed_sig).is_ok()
+        hybrid_verify(&self.mldsa, &self.ed25519, context, msg, sig)
     }
 }
 

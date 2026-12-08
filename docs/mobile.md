@@ -220,9 +220,14 @@ app, so **every release must be signed with this one key, forever**. If
 it is lost, nobody can update their installed app; they have to uninstall
 (losing anything not synced) and install again.
 
-The key is kept in two GitHub Actions secrets, never in the repository.
-`.github/workflows/release.yml` decodes it for the `android` job only, runs
-`mobile/scripts/build-android-release.sh`, and deletes it. The script
+The key is kept in two GitHub Actions secrets of the protected `release`
+environment, never in the repository. The environment is limited to `main`
+and `v*` tags, so runs from other branches or pull requests cannot read the
+secrets ([contrib/release/README.md](../contrib/release/README.md#the-release-environment)).
+`.github/workflows/release.yml` passes them only to the `android` job's
+signing step, which writes the keystore under `$RUNNER_TEMP` with
+`umask 077`, runs `mobile/scripts/build-android-release.sh`, and deletes it
+on exit, even if the build fails. The script
 refuses an APK signed with a debug key and puts the certificate's SHA-256
 fingerprint in the release description. Without the secrets, a release is
 still published, without the APK, and the run shows a warning. The Mobile
@@ -245,8 +250,9 @@ computer with a JDK:
 3. Back it up: paste that text and the password into a secure note in your
    vault, and keep a copy of the `.jks` file somewhere off this computer
    (for example a USB stick). GitHub never shows a secret again.
-4. On GitHub open the repository's **Settings > Secrets and variables >
-   Actions** and click **New repository secret** twice:
+4. On GitHub open the repository's **Settings > Environments > release**
+   and, under **Environment secrets**, click **Add environment secret**
+   twice (or `gh secret set NAME --env release`):
    - `ANDROID_KEYSTORE_BASE64`: paste the text from step 2.
    - `ANDROID_KEYSTORE_PASSWORD`: the password from step 1.
 
@@ -268,6 +274,10 @@ mobile/scripts/build-android-release.sh /tmp/secret-vault-android.apk
 `versionCode` comes from the version (0.2.0 is 200), so betas of a version
 share the code of the final release; Android installs those over each other
 but refuses an older version over a newer one.
+
+To check the secrets without publishing, run the **Release signing dry run**
+workflow from `main` (`gh workflow run release-signing-dry-run.yml`): it
+builds and signs the APK with them and runs `apksigner verify --print-certs`.
 
 ### iOS
 
