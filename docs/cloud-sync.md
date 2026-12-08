@@ -108,6 +108,35 @@ update is `git pull` and `docker compose up -d --build`. The CI job
 `sync-server` builds the image and checks, with curl, that it serves TLS
 with its own authority and keeps the same fingerprint across a restart.
 
+## TLS: post-quantum only
+
+Every connection `vault-cloud` makes goes through one set of TLS settings,
+`crates/vault-cloud/src/tls.rs`: the Cloudflare API during setup and
+updates, the server's HTTPS calls, the live-update WebSocket, and the
+`/ca.pem` download from an own server. The phone apps use the same code
+through `vault-mobile`, so iPhone, iPad and Android are the same.
+
+- **TLS 1.3 only.** The crypto provider (rustls with aws-lc-rs) has only
+  TLS 1.3 cipher suites, so TLS 1.2 is never offered, even by ureq, which
+  asks rustls for every version.
+- **X25519MLKEM768 only.** The hybrid of X25519 and ML-KEM-768 is the one key
+  exchange group offered. There is no classical fallback: a recording of
+  the traffic stays closed unless both are broken.
+- A server that cannot do this fails with *this server does not support
+  post-quantum encryption*, never with a weaker connection. Cloudflare's
+  edge (`api.cloudflare.com`, `workers.dev`) has it; the ignored test
+  `cloudflare_speaks_post_quantum_tls` checks it
+  (`cargo test -p vault-cloud --lib cloudflare_speaks -- --ignored`).
+  Every [vault-server](https://github.com/nishantnkumar-cell/vault-server)
+  version has it (hybrid first); its next release offers nothing else and
+  so refuses vault versions from before this change, so update the devices
+  before that server. The CI job `sync-server` connects to the Docker
+  image with these settings.
+- Certificates are not post-quantum yet: Cloudflare's are web ones (ECDSA or
+  RSA), an own server's authority is EC P-256. They only prove who the
+  server is at connection time, so a recording cannot be opened with them
+  later.
+
 ## Settings in the vault
 
 The settings live in the vault's encrypted body as the setting

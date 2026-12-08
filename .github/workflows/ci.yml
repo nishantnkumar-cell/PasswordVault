@@ -105,6 +105,9 @@ jobs:
           docker exec sync show
           docker cp sync:/data/tls/ca.pem "$RUNNER_TEMP/ca.pem"
           curl -fsS --cacert "$RUNNER_TEMP/ca.pem" --resolve sync.example.com:8443:127.0.0.1 https://sync.example.com:8443/ | grep -q secret-vault-sync
+          # The vault's own TLS settings: TLS 1.3 and X25519MLKEM768 only.
+          (cd ../.. && VAULT_TEST_SERVER=https://127.0.0.1:8443/ VAULT_TEST_CA="$RUNNER_TEMP/ca.pem" \
+            cargo test -p vault-cloud --lib --locked own_server_speaks -- --ignored)
           before=$(docker exec sync show | grep fingerprint)
           docker rm -f sync
           docker run -d --name sync -p 8443:8443 -e SYNC_HOSTS=sync.example.com -v sync-data:/data secret-vault-sync:ci

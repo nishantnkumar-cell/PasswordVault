@@ -31,6 +31,7 @@ use vault_ipc::Secret;
 
 pub mod flows;
 pub mod share;
+pub mod tls;
 
 /// The sync server, uploaded as it is by [`Cloudflare::deploy`].
 pub const WORKER_JS: &str = include_str!("../../../server/sync/src/index.js");
@@ -71,14 +72,14 @@ fn err(s: impl Into<String>) -> Error {
 }
 
 fn agent(ca: Option<&OwnCa>) -> Agent {
-    let mut tls = ureq::tls::TlsConfig::builder();
+    let mut cfg = tls::ureq_config();
     if let Some(ca) = ca {
-        tls = tls.root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
+        cfg = cfg.root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
             ureq::tls::Certificate::from_der(ca.der.as_ref()).to_owned(),
         ])));
     }
     Agent::config_builder()
-        .tls_config(tls.build())
+        .tls_config(cfg.build())
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
         .user_agent(concat!("secret-vault/", env!("CARGO_PKG_VERSION")))
@@ -87,6 +88,9 @@ fn agent(ca: Option<&OwnCa>) -> Agent {
 }
 
 fn net(e: ureq::Error) -> Error {
+    if let Some(m) = tls::explain(&e) {
+        return err(m);
+    }
     err(format!("could not reach the server: {e}"))
 }
 
@@ -203,11 +207,7 @@ impl OwnCa {
             ));
         }
         let unchecked: Agent = Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(true)
-                    .build(),
-            )
+            .tls_config(tls::ureq_config().disable_verification(true).build())
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .build()
@@ -238,13 +238,7 @@ impl OwnCa {
         roots
             .add(self.der.clone())
             .map_err(|e| err(format!("unusable certificate: {e}")))?;
-        Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| err(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+        tls::client_config(roots)
     }
 }
 
@@ -702,9 +696,13 @@ impl Mailbox {
         stream
             .set_read_timeout(Some(read_timeout))
             .map_err(|e| err(e.to_string()))?;
+        // Always our own TLS settings (tls.rs), never tungstenite's default.
         let connector = match (&self.ca, tls) {
             (Some(ca), true) => Some(tungstenite::Connector::Rustls(Arc::new(ca.rustls()?))),
-            _ => None,
+            (None, true) => Some(tungstenite::Connector::Rustls(Arc::new(
+                tls::public_client_config()?,
+            ))),
+            (_, false) => None,
         };
         // The server only ever sends a short version notice: a large message is
         // not worth holding in memory.
@@ -712,7 +710,13 @@ impl Mailbox {
             .max_message_size(Some(MAX_NOTICE))
             .max_frame_size(Some(MAX_NOTICE));
         let (ws, _) = tungstenite::client_tls_with_config(req, stream, Some(small), connector)
-            .map_err(|e| err(format!("could not watch the mailbox: {e}")))?;
+            .map_err(|e| match &e {
+                tungstenite::HandshakeError::Failure(f) => match tls::explain_ws(f) {
+                    Some(m) => err(m),
+                    None => err(format!("could not watch the mailbox: {e}")),
+                },
+                _ => err(format!("could not watch the mailbox: {e}")),
+            })?;
         Ok(ws)
     }
 }

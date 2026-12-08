@@ -1,0 +1,408 @@
+//! Every TLS connection Secret Vault makes for cloud sync: the Cloudflare
+//! API, the sync server's HTTPS calls and its live-update WebSocket, on the
+//! desktop and, through vault-mobile, on the phones.
+//!
+//! All of them use [`provider`]: aws-lc-rs, TLS 1.3 only, and the hybrid
+//! X25519MLKEM768 key exchange (X25519 plus ML-KEM-768) as the only group.
+//! There is no classical fallback, so traffic recorded today cannot be
+//! decrypted later by a quantum computer. A server that cannot do this is
+//! refused with [`NO_POST_QUANTUM`] (see [`explain`]).
+
+use std::io;
+use std::sync::{Arc, OnceLock};
+
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls::{AlertDescription, ClientConfig, RootCertStore};
+
+/// What the user sees when a server cannot do post-quantum TLS.
+pub const NO_POST_QUANTUM: &str = "this server does not support post-quantum encryption (TLS 1.3 with the X25519MLKEM768 key exchange), so Secret Vault will not connect to it; if it is your own server, update it";
+
+/// The only crypto this crate's TLS uses: aws-lc-rs with X25519MLKEM768 as
+/// the one key exchange group, and TLS 1.3 cipher suites only (so even a
+/// library that asks for TLS 1.2 as well, as ureq does, gets TLS 1.3).
+pub fn provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| {
+            let mut p = aws_lc_rs::default_provider();
+            p.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+            p.cipher_suites
+                .retain(|s| s.version() == &rustls::version::TLS13);
+            Arc::new(p)
+        })
+        .clone()
+}
+
+/// A rustls client trusting `roots`, built on [`provider`] and TLS 1.3.
+pub fn client_config(roots: RootCertStore) -> crate::Result<ClientConfig> {
+    Ok(ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| crate::Error(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
+/// A rustls client trusting the public web authorities (Cloudflare).
+pub fn public_client_config() -> crate::Result<ClientConfig> {
+    client_config(RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    })
+}
+
+/// ureq's TLS settings on [`provider`]. ureq builds its own rustls client
+/// from these; the provider is what limits it to TLS 1.3 and the hybrid.
+pub fn ureq_config() -> ureq::tls::TlsConfigBuilder {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(provider())
+}
+
+/// Whether a TLS failure means the server has no X25519MLKEM768 or no
+/// TLS 1.3: it refused our only offer, or answered with something else.
+pub fn refused_post_quantum(e: &rustls::Error) -> bool {
+    matches!(
+        e,
+        rustls::Error::AlertReceived(
+            AlertDescription::HandshakeFailure
+                | AlertDescription::ProtocolVersion
+                | AlertDescription::InsufficientSecurity
+                | AlertDescription::IllegalParameter
+        ) | rustls::Error::PeerIncompatible(_)
+    )
+}
+
+fn io_refused_post_quantum(e: &io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(refused_post_quantum)
+}
+
+/// [`NO_POST_QUANTUM`] if a ureq failure is a server without post-quantum TLS.
+pub fn explain(e: &ureq::Error) -> Option<&'static str> {
+    let pq = match e {
+        ureq::Error::Rustls(e) => refused_post_quantum(e),
+        ureq::Error::Io(e) => io_refused_post_quantum(e),
+        _ => false,
+    };
+    pq.then_some(NO_POST_QUANTUM)
+}
+
+/// [`NO_POST_QUANTUM`] if a WebSocket failure is a server without
+/// post-quantum TLS.
+pub fn explain_ws(e: &tungstenite::Error) -> Option<&'static str> {
+    let pq = match e {
+        tungstenite::Error::Tls(tungstenite::error::TlsError::Rustls(e)) => refused_post_quantum(e),
+        tungstenite::Error::Io(e) => io_refused_post_quantum(e),
+        _ => false,
+    };
+    pq.then_some(NO_POST_QUANTUM)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_only_the_hybrid_group_and_tls_1_3() {
+        let p = provider();
+        let groups: Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768]);
+        assert!(!p.cipher_suites.is_empty());
+        assert!(
+            p.cipher_suites
+                .iter()
+                .all(|s| s.version() == &rustls::version::TLS13 && s.tls13().is_some())
+        );
+        for cfg in [
+            client_config(RootCertStore::empty()).unwrap(),
+            public_client_config().unwrap(),
+        ] {
+            let groups: Vec<_> = cfg
+                .crypto_provider()
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect();
+            assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768]);
+            assert!(
+                cfg.crypto_provider()
+                    .cipher_suites
+                    .iter()
+                    .all(|s| s.version() == &rustls::version::TLS13)
+            );
+        }
+        // Even asked for every version (as ureq does), the builder has only
+        // TLS 1.3 suites to offer.
+        assert!(
+            ClientConfig::builder_with_provider(provider())
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn names_a_server_without_post_quantum_tls() {
+        for e in [
+            rustls::Error::AlertReceived(AlertDescription::HandshakeFailure),
+            rustls::Error::AlertReceived(AlertDescription::ProtocolVersion),
+            rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoKxGroupsInCommon),
+        ] {
+            assert_eq!(
+                explain(&ureq::Error::Rustls(e.clone())),
+                Some(NO_POST_QUANTUM)
+            );
+            assert_eq!(
+                explain(&ureq::Error::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    e.clone()
+                ))),
+                Some(NO_POST_QUANTUM)
+            );
+            assert_eq!(
+                explain_ws(&tungstenite::Error::Tls(e.into())),
+                Some(NO_POST_QUANTUM)
+            );
+        }
+        assert_eq!(
+            explain(&ureq::Error::Rustls(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer
+            ))),
+            None
+        );
+        assert_eq!(explain(&ureq::Error::HostNotFound), None);
+    }
+
+    // ---- Against local servers ----
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::version::{TLS12, TLS13};
+    use rustls::{
+        NamedGroup, ProtocolVersion, ServerConfig, ServerConnection, SupportedProtocolVersion,
+    };
+
+    type Seen = std::result::Result<(ProtocolVersion, NamedGroup), String>;
+
+    struct Local {
+        base: String,
+        ca: String,
+        seen: JoinHandle<Seen>,
+    }
+
+    /// A one-connection TLS server with its own authority, offering `groups`
+    /// and `versions`; it answers one HTTP request with 200 "ok" and reports
+    /// what the handshake agreed on.
+    fn serve(
+        groups: Vec<&'static dyn SupportedKxGroup>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> Local {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let chain: Vec<CertificateDer<'static>> = vec![leaf.der().clone(), ca.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let mut p = aws_lc_rs::default_provider();
+        p.kx_groups = groups;
+        let cfg = Arc::new(
+            ServerConfig::builder_with_provider(Arc::new(p))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(chain, key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("https://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().map_err(|e| e.to_string())?;
+            tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut conn = ServerConnection::new(cfg).unwrap();
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp).map_err(|e| e.to_string())?;
+            }
+            let agreed = (
+                conn.protocol_version().unwrap(),
+                conn.negotiated_key_exchange_group().unwrap().name(),
+            );
+            let mut s = rustls::StreamOwned::new(conn, tcp);
+            let mut req = Vec::new();
+            let mut b = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") && s.read(&mut b).map_err(|e| e.to_string())? == 1 {
+                req.push(b[0]);
+            }
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+            let _ = s.flush();
+            s.conn.send_close_notify();
+            let _ = s.flush();
+            Ok(agreed)
+        });
+        Local {
+            base,
+            ca: ca.pem(),
+            seen,
+        }
+    }
+
+    fn mailbox(l: &Local) -> crate::Mailbox {
+        crate::Mailbox::new(
+            &l.base,
+            "0123456789abcdef0123456789abcdef",
+            "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+            Some(&l.ca),
+        )
+        .unwrap()
+    }
+
+    /// Today's vault-server: hybrid first, classical groups after it.
+    fn hybrid_server() -> Local {
+        serve(
+            vec![
+                aws_lc_rs::kx_group::X25519MLKEM768,
+                aws_lc_rs::kx_group::X25519,
+                aws_lc_rs::kx_group::SECP256R1,
+            ],
+            &[&TLS13],
+        )
+    }
+
+    /// A server with only classical key exchange, TLS 1.2 and 1.3.
+    fn classical_server() -> Local {
+        serve(
+            vec![aws_lc_rs::kx_group::X25519, aws_lc_rs::kx_group::SECP256R1],
+            &[&TLS13, &TLS12],
+        )
+    }
+
+    #[test]
+    fn https_to_a_hybrid_server_uses_ml_kem_and_tls_1_3() {
+        let l = hybrid_server();
+        let ca = crate::OwnCa::from_pem(&l.ca).unwrap();
+        let mut r = crate::agent(Some(&ca)).get(&l.base).call().unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(crate::read_text(&mut r), "ok");
+        assert_eq!(
+            l.seen.join().unwrap().unwrap(),
+            (ProtocolVersion::TLSv1_3, NamedGroup::X25519MLKEM768)
+        );
+    }
+
+    #[test]
+    fn websocket_to_a_hybrid_server_uses_ml_kem_and_tls_1_3() {
+        let l = hybrid_server();
+        // The test server is not a WebSocket server: only the TLS under it
+        // matters here.
+        let e = mailbox(&l).watch(Duration::from_secs(10)).err().unwrap();
+        assert_ne!(e.0, NO_POST_QUANTUM);
+        assert_eq!(
+            l.seen.join().unwrap().unwrap(),
+            (ProtocolVersion::TLSv1_3, NamedGroup::X25519MLKEM768)
+        );
+    }
+
+    #[test]
+    fn https_to_a_classical_server_is_refused_with_a_clear_message() {
+        let l = classical_server();
+        let e = mailbox(&l).get(None).err().unwrap();
+        assert_eq!(e.0, NO_POST_QUANTUM);
+        assert!(l.seen.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn websocket_to_a_classical_server_is_refused_with_a_clear_message() {
+        let l = classical_server();
+        let e = mailbox(&l).watch(Duration::from_secs(10)).err().unwrap();
+        assert_eq!(e.0, NO_POST_QUANTUM);
+        assert!(l.seen.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_tls_1_2_server_is_refused_even_with_ml_kem_offered() {
+        let l = serve(
+            vec![
+                aws_lc_rs::kx_group::X25519MLKEM768,
+                aws_lc_rs::kx_group::X25519,
+            ],
+            &[&TLS12],
+        );
+        let e = mailbox(&l).get(None).err().unwrap();
+        assert_eq!(e.0, NO_POST_QUANTUM);
+        assert!(l.seen.join().unwrap().is_err());
+    }
+
+    /// An own server (the Docker image, vault-server) at the address in
+    /// `VAULT_TEST_SERVER`, with its authority in the PEM file named by
+    /// `VAULT_TEST_CA`, takes our only offer. CI's `sync-server` job runs it
+    /// against the Docker image.
+    #[test]
+    #[ignore = "needs a running server"]
+    fn own_server_speaks_post_quantum_tls() {
+        let server = std::env::var("VAULT_TEST_SERVER").expect("VAULT_TEST_SERVER");
+        let pem = std::fs::read_to_string(std::env::var("VAULT_TEST_CA").expect("VAULT_TEST_CA"))
+            .unwrap();
+        let ca = crate::OwnCa::from_pem(&pem).unwrap();
+        let r = crate::agent(Some(&ca))
+            .get(&server)
+            .call()
+            .map_err(crate::net)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
+    /// Cloudflare (the API that deploys the Worker, and the `workers.dev`
+    /// edge that serves it) speaks X25519MLKEM768 with TLS 1.3. Needs the
+    /// internet, so run it by hand:
+    /// `cargo test -p vault-cloud cloudflare_speaks -- --ignored`.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn cloudflare_speaks_post_quantum_tls() {
+        let agent = crate::agent(None);
+        // /cdn-cgi/trace reports the connection as Cloudflare saw it.
+        let mut r = agent
+            .get("https://cloudflare.com/cdn-cgi/trace")
+            .call()
+            .unwrap();
+        let trace = crate::read_text(&mut r);
+        println!("{trace}");
+        assert!(trace.lines().any(|l| l == "tls=TLSv1.3"), "{trace}");
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
+        // Any answer at all means the handshake, offering only the hybrid,
+        // worked.
+        for url in [
+            "https://api.cloudflare.com/client/v4",
+            "https://workers.dev/",
+        ] {
+            if let Err(e) = agent.get(url).call() {
+                panic!("{url}: {}", crate::net(e));
+            }
+        }
+        // The live-update WebSocket's TLS, through tungstenite.
+        let tcp = std::net::TcpStream::connect(("workers.dev", 443)).unwrap();
+        match tungstenite::client_tls_with_config(
+            "wss://workers.dev/",
+            tcp,
+            None,
+            Some(tungstenite::Connector::Rustls(Arc::new(
+                public_client_config().unwrap(),
+            ))),
+        ) {
+            // Not a WebSocket endpoint: an HTTP answer still means TLS worked.
+            Ok(_) | Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(_))) => {}
+            Err(e) => panic!("wss://workers.dev: {e}"),
+        }
+    }
+}

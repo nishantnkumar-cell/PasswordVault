@@ -14,6 +14,30 @@ to work yet.
 
 ## Unreleased
 
+### Cloud sync is post-quantum only
+
+- Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
+  key exchange only** (X25519 combined with the post-quantum ML-KEM-768).
+  Before, the vault offered only classical key exchange, and TLS 1.2 too, so
+  someone recording your sync traffic today could have opened it with a
+  future quantum computer. That traffic is the encrypted vault file and
+  device tokens, never a password or key. There is no fallback: a server that
+  can't do this is refused with "this server does not support post-quantum
+  encryption".
+- This covers the desktop (Linux, Windows and macOS), the sync helper and
+  the iPhone, iPad and Android apps, which share the same code; Cloudflare
+  setup and updates go the same way.
+- **Cloudflare:** nothing to do; Cloudflare already speaks it.
+- **Your own vault-server:** every version already speaks it, so this
+  version of the vault works with it as it is. The next vault-server goes
+  further and refuses classical connections, which means older vault
+  versions: **update the vault on every device and phone first, then
+  vault-server.** See [How it works](cloud-sync.md#tls-post-quantum-only).
+- **Docker server:** checked against these settings in CI.
+- Known limit: server certificates are still classical (EC P-256 for your
+  own server). They only prove who the server is while connecting, so a
+  recording can't be opened with them later.
+
 ### Passkeys on phones and tablets
 
 - **iPhone and iPad (iOS 17 or later) and Android (14 or later)** can save
