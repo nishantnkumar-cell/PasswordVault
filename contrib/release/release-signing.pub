@@ -1,0 +1,4 @@
+# Secret Vault release signing key (ML-DSA-65 + Ed25519). Not set yet: the
+# owner replaces PLACEHOLDER with the output of `vault release-key new`
+# (contrib/release/README.md). Until then `vault verify-release` refuses to run.
+PLACEHOLDER

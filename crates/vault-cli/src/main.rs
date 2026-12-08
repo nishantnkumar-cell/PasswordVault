@@ -4,6 +4,7 @@
 
 mod cloud;
 mod health;
+mod release;
 mod share;
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -164,6 +165,12 @@ APP PASSWORDS (Linux)          what apps keep through the Secret Service (vaultd
   apps revoke PROGRAM|--all    take an approval back; the program is asked again next time
   apps import                  copy every password from GNOME Keyring or KWallet into the
                                vault (run it before vaultd takes over the Secret Service)
+
+DOWNLOADS
+  verify-release SHA256SUMS.txt SHA256SUMS.txt.sig [FILE..]
+                               check the release's checksum file is signed with the Secret
+                               Vault release key (ML-DSA-65 and Ed25519), then each FILE
+                               against it (user guide, chapter 11)
 
 ENVIRONMENT
   VAULT_SOCKET                 socket or pipe [default: $XDG_RUNTIME_DIR/vault/vaultd.sock,
@@ -1495,6 +1502,9 @@ fn main() {
         "apps" => apps(rest),
         "cloud" => cloud::cloud(rest),
         "share" => share::share(rest),
+        "verify-release" => release::verify_release(rest),
+        // Hidden: for the release owner and the release workflow.
+        "release-key" => release::release_key(rest),
         "code" | "codes" => code(rest),
         "ssh" => ssh(rest),
         "pgp" => pgp(rest),

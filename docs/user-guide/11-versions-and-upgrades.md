@@ -64,6 +64,7 @@ No GitHub account is needed. Each release has:
 | `secret-vault-<version>-android.apk` | Android 9 and newer, phones and tablets ([chapter 14](14-phone-apps.md#android)); from 0.2.0-beta.2 on |
 | `libwebauthn-<version>.crate`, `pxp-<version>.crate`, `wayland-protocols-plasma-<version>.crate` | Not needed to install: the unchanged source of the LGPL libraries in the Linux programs ([licence](08-troubleshooting.md#licence)); from 0.2.0-beta.3 on |
 | `SHA256SUMS.txt` | A fingerprint of every file above, to check a download (below) |
+| `SHA256SUMS.txt.sig` | A post-quantum signature over `SHA256SUMS.txt`, to prove it came from this project (below); from the first release after the owner set the signing key |
 
 The release's description is that version's section of the
 [release notes](../release-notes.md): what's new and what differs between
@@ -115,6 +116,50 @@ folder, open a terminal there, and run:
   `Get-FileHash .\SecretVault-Setup-0.2.0.exe` prints a long hash; check it
   is the same as the one on the `SecretVault-Setup-0.2.0.exe` line of
   `SHA256SUMS.txt` (capital or small letters don't matter).
+
+### Checking the signature (optional, recommended)
+
+The fingerprints above come from the same page as the files, so on their
+own they show a download arrived intact, not who made it. Releases made
+after the project's signing key was set also have `SHA256SUMS.txt.sig`: a
+signature over `SHA256SUMS.txt` made with two algorithms at once,
+ML-DSA-65 (designed to resist future quantum computers) and Ed25519. Both
+must check out, so the signature stays good unless both are broken. The
+public key is built into the `vault` program, so a copy of Secret Vault you
+already trust can check a new download before you run it.
+
+Put `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and the downloads in one folder,
+open a terminal there, and run (the same on Linux, macOS and Windows):
+
+```sh
+vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig secret-vault_0.3.0_amd64.deb
+```
+
+It prints `Good signature on SHA256SUMS.txt (ML-DSA-65 and Ed25519).`, then
+`OK` next to each file you named, and exits with status 0. Anything else
+exits with status 1 and says what failed:
+
+- `BAD SIGNATURE`: the checksum file was not signed with the project's key,
+  or was changed after signing. Do not install anything from that page.
+- `... DOES NOT MATCH the signed checksum`: that file is damaged or was
+  changed. Download it again; do not run it.
+- `... is not listed in the checksum file`: the file is not part of this
+  release (check its name).
+- `this build has no release signing key`: your `vault` was built before the
+  key was set, so it cannot check signatures. Use the fingerprints and the
+  attestation below instead.
+
+Known limits:
+
+- You need Secret Vault already installed to check a signature, so it helps
+  most when upgrading. For a first install, use the attestation below.
+- On Windows, `vault` works in PowerShell if you ticked *Add the vault
+  command to PATH* during setup; otherwise run it from the install folder,
+  for example `& "$env:LOCALAPPDATA\Programs\Secret Vault\vault.exe"`
+  ([Installing on Windows](windows-install.md)).
+- The Android app's own signature stays Android's classical one (Android
+  only accepts EC or RSA there), so check the `.apk` with `vault
+  verify-release` on a computer before copying it to the phone.
 
 ### Proving where a download came from (optional)
 
@@ -283,7 +328,10 @@ Nothing is published until the tag is pushed.
 3. Push both: `git push origin main v0.2.0`.
 4. The **Release** workflow builds every package from the tag, checks that
    the tag matches the version in `Cargo.toml` and that all six downloads
-   were built, adds `SHA256SUMS.txt`, and publishes them on the Releases
+   were built, adds `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`
+   (when the RELEASE_SIGNING_SEED secret is set, see
+   [contrib/release/README.md](../../contrib/release/README.md); otherwise
+   the run shows a warning), and publishes them on the Releases
    page with that version's release notes. It takes about 20 minutes; follow
    it on the [Actions tab](https://github.com/nishantnkumar-cell/PasswordVault/actions/workflows/release.yml).
    Anyone can download a release without a GitHub account, because the

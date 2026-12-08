@@ -152,7 +152,8 @@ The attacker copies the vault file today (for example from a sync folder or a ba
 | Pairing, browser host, IPC | Random tokens over local sockets, no public keys | M |
 | Cloud sync (docs/cloud-sync.md) | Ciphertext and random tokens over TLS. A recorded TLS session could be decrypted later if its key exchange was classical (rustls offers the X25519MLKEM768 hybrid; whether it is used depends on Cloudflare's edge), but it carries only the encrypted vault file and tokens | M for the vault; tokens accepted |
 | Shared collections (docs/sharing.md) | Collection key wrapped per member with X-Wing (ML-KEM-768 + X25519); member list signed with ML-DSA-65 + Ed25519, both halves required. Breaking one of the two algorithms is not enough | M |
-| Device enrollment, phone pairing, hybrid post-quantum release signing (release downloads already carry GitHub build attestations) | Not built. Must use hybrid PQ when built: X-Wing for key transport, ML-DSA-65 + Ed25519 for signatures (brief section 11) | Open |
+| Release downloads | `SHA256SUMS.txt` is signed with a hybrid ML-DSA-65 + Ed25519 release key (`SHA256SUMS.txt.sig`, context `secret-vault/release/v1`, the sharing identity's construction); `vault verify-release` checks both halves with the public key built into the program, then each file's SHA-256. It covers the Android APK, whose own signature has to stay Android's classical EC/RSA scheme. GitHub build attestations remain as a second, classical check. A release made before the owner set the key, or with RELEASE_SIGNING_SEED unset, has no signature; a stolen seed lets an attacker sign until a new key ships in a new release | M |
+| Device enrollment, phone pairing | Not built. Must use hybrid PQ when built: X-Wing for key transport, ML-DSA-65 + Ed25519 for signatures (brief section 11) | Open |
 
 ### A8, members of a shared collection
 

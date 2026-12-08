@@ -6,6 +6,9 @@
 # The Android app is attached as an APK signed with the release key from the
 # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets; without them
 # the release is published without it (docs/mobile.md#release-signing).
+# SHA256SUMS.txt is signed (SHA256SUMS.txt.sig, ML-DSA-65 + Ed25519) with the
+# RELEASE_SIGNING_SEED secret; without it the release has no signature
+# (contrib/release/README.md).
 name: Release
 
 on:
@@ -93,9 +96,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/*"
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Release notes and checksums
         run: |
           version=$(contrib/release/version.sh --build)
           if [[ "$version" == *-* ]]; then
@@ -145,4 +146,35 @@ jobs:
           # SHA-256 of every file, so a download can be checked before it is run.
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
           ls -l dist && cat dist/SHA256SUMS.txt
-          gh release create "v$version" dist/* --title "$title" --notes-file notes.md --verify-tag $prerelease
+          {
+            echo "VAULT_VERSION=$version"
+            echo "RELEASE_TITLE=$title"
+            echo "RELEASE_PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+      # A detached hybrid ML-DSA-65 + Ed25519 signature over SHA256SUMS.txt,
+      # which `vault verify-release` checks with the key built into the
+      # program (contrib/release/README.md). It covers every download,
+      # including the APK, whose own signature has to stay Android's classical
+      # one. Made with the `vault` from this release's Linux tarball, which
+      # refuses a seed that is not the committed public key's. Skipped, with
+      # a warning on the run, when the secret is not set.
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_SEED: ${{ secrets.RELEASE_SIGNING_SEED }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_SEED" ]; then
+            echo "::warning title=No release signature::RELEASE_SIGNING_SEED is not set, so this release has no SHA256SUMS.txt.sig (contrib/release/README.md)"
+            exit 0
+          fi
+          bin=$(mktemp -d)
+          tar -C "$bin" -xzf "dist/secret-vault-$VAULT_VERSION-linux-x86_64.tar.gz"
+          vault=$(echo "$bin"/*/bin/vault)
+          test -x "$vault" || { echo "no vault program in the Linux tarball" >&2; exit 1; }
+          "$vault" release-key sign dist/SHA256SUMS.txt --out dist/SHA256SUMS.txt.sig
+          (cd dist && "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig $(awk '{print $2}' SHA256SUMS.txt))
+          rm -rf "$bin"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VAULT_VERSION" dist/* --title "$RELEASE_TITLE" --notes-file notes.md --verify-tag $RELEASE_PRERELEASE
