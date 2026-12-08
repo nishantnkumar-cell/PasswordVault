@@ -8,9 +8,16 @@
 //!   (`MADV_DONTDUMP`) and zeroed in a forked child (`MADV_WIPEONFORK`).
 //!   [`SecretVec::hidden`] first tries `memfd_secret` (Linux 5.14 and later,
 //!   on by default since 6.5), whose pages are locked and removed from the
-//!   kernel's own map. The kernel cannot read them either, so a hidden
-//!   buffer must never be handed to a system call (`write`, `read`): use it
-//!   for keys only. While any such page exists the kernel will not hibernate.
+//!   kernel's own map; that shared mapping is not inherited by a forked
+//!   child at all (`MADV_DONTFORK`). The kernel cannot read these pages, so
+//!   a hidden buffer must never be handed to a system call (`write`,
+//!   `read`): use it for keys only. While any such page exists the kernel
+//!   will not hibernate. Where the call is missing (`ENOSYS`), refused by a
+//!   seccomp filter (`EPERM`, as `SystemCallErrorNumber=EPERM` in the
+//!   systemd units makes it) or without 1 MiB of lock limit to spare (a
+//!   secret page past the limit is a SIGBUS on first touch, not an error),
+//!   the buffer falls back to locked anonymous pages. A filter that kills on unknown calls would
+//!   kill the process instead: the units list `memfd_secret`.
 //! - macOS and other Unix systems: `mlock`.
 //! - Windows: `VirtualAlloc` and `VirtualLock`.
 //!
@@ -111,6 +118,13 @@ impl SecretVec {
     /// Whether the memory is locked in RAM.
     pub fn is_locked(&self) -> bool {
         matches!(self.mem, Mem::Pages { locked: true, .. })
+    }
+
+    /// Where the bytes are and how many there are room for (tests only).
+    #[cfg(test)]
+    fn raw(&self) -> (*const u8, usize) {
+        let all = self.mem.all();
+        (all.as_ptr(), all.len())
     }
 
     /// Whether the kernel cannot read this memory (`memfd_secret`).
@@ -238,11 +252,21 @@ impl Drop for Mem {
     fn drop(&mut self) {
         self.all_mut().zeroize();
         if let Mem::Pages {
-            ptr, size, locked, ..
+            ptr,
+            size,
+            locked,
+            hidden,
         } = *self
         {
+            if hidden {
+                sys::hidden_released(size);
+            }
             if locked {
                 sys::unlock(ptr, size);
+            }
+            #[cfg(test)]
+            if tests::KEEP_MAPPED.with(|k| k.get()) {
+                return; // Leaked on purpose, so a test can look at it.
             }
             sys::unmap(ptr, size);
         }
@@ -297,9 +321,18 @@ impl Clone for SecretVec {
     }
 }
 
+/// Constant time in the contents (the lengths are not secret).
 impl PartialEq for SecretVec {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+        self.ct_eq(other)
+    }
+}
+
+impl SecretVec {
+    /// Compare contents in constant time; lengths are compared first.
+    pub fn ct_eq(&self, other: &[u8]) -> bool {
+        use subtle::ConstantTimeEq;
+        self.len == other.len() && bool::from(self.as_slice().ct_eq(other))
     }
 }
 
@@ -376,6 +409,18 @@ mod sys {
     /// map. `None` where the kernel lacks it or the lock limit is reached.
     #[cfg(target_os = "linux")]
     pub fn map_hidden(size: usize) -> Option<NonNull<u8>> {
+        if !lock_budget_allows(size) {
+            return None;
+        }
+        let p = map_hidden_now(size);
+        if p.is_none() {
+            hidden_released(size);
+        }
+        p
+    }
+
+    #[cfg(target_os = "linux")]
+    fn map_hidden_now(size: usize) -> Option<NonNull<u8>> {
         // SAFETY: memfd_secret takes a flags word and returns a new fd.
         let fd = unsafe { libc::syscall(libc::SYS_memfd_secret, libc::O_CLOEXEC) };
         let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0)?;
@@ -401,17 +446,74 @@ mod sys {
         if p == libc::MAP_FAILED {
             return None;
         }
-        // The pages are faulted in on first touch, which fails (SIGBUS) past
-        // the lock limit: touch them now, while a failure can still be
-        // refused. mlock does that, and reports the limit.
-        // SAFETY: the mapping just made, `size` bytes.
-        if unsafe { libc::mlock(p, size) } != 0 {
+        // A forked child gets no mapping of the key pages at all (this is a
+        // shared mapping, where MADV_WIPEONFORK does not apply). If that
+        // cannot be set, do not use the mapping.
+        // SAFETY: advice on the mapping just made.
+        if unsafe { libc::madvise(p, size, libc::MADV_DONTFORK) } != 0 {
             // SAFETY: as above.
             unsafe { libc::munmap(p, size) };
             return None;
         }
+        // The mapping is locked by the kernel itself (VM_LOCKED; mlock on it
+        // fails with ENOMEM). Fault every page in now, within the budget
+        // checked above, rather than on first use of a key.
+        let page = page_size();
+        for off in (0..size).step_by(page) {
+            // SAFETY: inside the mapping just made, which is writable.
+            unsafe { std::ptr::write_volatile(p.cast::<u8>().add(off), 0) };
+        }
         NonNull::new(p.cast())
     }
+
+    /// Bytes of secret memory this process holds now.
+    #[cfg(target_os = "linux")]
+    static HIDDEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Take `size` bytes of this process's secret-memory budget, if there
+    /// is room. Secret memory is charged to the user's RLIMIT_MEMLOCK
+    /// (shared by all their processes, and not shown in `VmLck`) only when a
+    /// page is first touched, and past the limit that touch is a SIGBUS. So
+    /// a process uses at most a quarter of its limit, and at most 1 MiB
+    /// (256 keys), leaving the rest for everyone else; unlimited: 64 MiB.
+    #[cfg(target_os = "linux")]
+    fn lock_budget_allows(size: usize) -> bool {
+        use std::sync::atomic::Ordering;
+        let mut r = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: an out-pointer to a local.
+        if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut r) } != 0 {
+            return false;
+        }
+        let cap = if r.rlim_cur == libc::RLIM_INFINITY {
+            64 << 20
+        } else {
+            usize::try_from(r.rlim_cur / 4)
+                .unwrap_or(usize::MAX)
+                .min(1 << 20)
+        };
+        let mut used = HIDDEN.load(Ordering::Acquire);
+        loop {
+            let Some(n) = used.checked_add(size).filter(|n| *n <= cap) else {
+                return false;
+            };
+            match HIDDEN.compare_exchange_weak(used, n, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
+    }
+
+    /// Give back budget taken by [`lock_budget_allows`].
+    #[cfg(target_os = "linux")]
+    pub fn hidden_released(size: usize) {
+        HIDDEN.fetch_sub(size, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn hidden_released(_size: usize) {}
 
     #[cfg(not(target_os = "linux"))]
     pub fn map_hidden(_size: usize) -> Option<NonNull<u8>> {
@@ -471,6 +573,8 @@ mod sys {
         None
     }
 
+    pub fn hidden_released(_size: usize) {}
+
     pub fn lock(p: NonNull<u8>, size: usize) -> bool {
         // SAFETY: `p..p+size` is a committed region of ours.
         unsafe { VirtualLock(p.as_ptr().cast(), size) != 0 }
@@ -501,6 +605,7 @@ mod sys {
     pub fn map_hidden(_size: usize) -> Option<NonNull<u8>> {
         None
     }
+    pub fn hidden_released(_size: usize) {}
     pub fn lock(_p: NonNull<u8>, _size: usize) -> bool {
         false
     }
@@ -510,7 +615,37 @@ mod sys {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    /// Tests that use up the secret-memory budget run one at a time.
+    #[cfg(target_os = "linux")]
+    static BUDGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    thread_local! {
+        /// Keep dropped pages mapped (leaked) so a test can check they were wiped.
+        pub(crate) static KEEP_MAPPED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the bytes at `p` are all zero. The pages must still be mapped.
+    fn all_zero((p, n): (*const u8, usize)) -> bool {
+        // SAFETY: the caller kept the pages mapped (KEEP_MAPPED); volatile
+        // so the reads are not assumed from earlier writes.
+        (0..n).all(|i| unsafe { std::ptr::read_volatile(p.add(i)) } == 0)
+    }
+
+    /// The soft RLIMIT_MEMLOCK, or `None` for unlimited.
+    #[cfg(target_os = "linux")]
+    fn memlock_limit() -> Option<u64> {
+        let mut r = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: an out-pointer to a local.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut r) }, 0);
+        (r.rlim_cur != libc::RLIM_INFINITY).then_some(r.rlim_cur)
+    }
 
     #[test]
     fn grows_and_keeps_its_bytes() {
@@ -524,21 +659,174 @@ mod tests {
         v.truncate(2);
         assert_eq!(v.as_slice(), b"ab");
         assert_eq!(v.clone(), SecretVec::from_slice(b"ab"));
+        assert!(v.ct_eq(b"ab") && !v.ct_eq(b"ac") && !v.ct_eq(b"abc"));
         assert_eq!(format!("{v:?}"), "SecretVec(2 bytes)");
+    }
+
+    #[test]
+    fn wiped_after_drop_and_after_regrow() {
+        KEEP_MAPPED.with(|k| k.set(true));
+        let mut v = SecretVec::with_capacity(16);
+        v.extend_from_slice(&[0xAA; 16]);
+        let before = v.raw();
+        assert!(!all_zero(before));
+        // Regrowing moves the bytes and wipes the old pages.
+        v.extend_from_slice(&[0xBB; 100_000]);
+        assert_ne!(v.raw().0, before.0);
+        assert!(all_zero(before), "old pages not wiped on regrow");
+        let after = v.raw();
+        drop(v);
+        assert!(all_zero(after), "pages not wiped on drop");
+        // Truncation wipes the tail.
+        let mut t = SecretVec::from_slice(&[7; 64]);
+        t.truncate(8);
+        let (p, _) = t.raw();
+        assert!(all_zero((p.wrapping_add(8), 56)));
+        KEEP_MAPPED.with(|k| k.set(false));
     }
 
     #[test]
     fn small_buffers_are_locked_where_the_limit_allows() {
         let v = SecretVec::from_slice(&[7; 32]);
         assert!(v.capacity() >= 32);
-        // A page or two is well inside even an 8 MiB limit; on Unix and
-        // Windows it is locked unless the limit is zero.
-        #[cfg(any(target_os = "linux", windows))]
-        assert!(v.is_locked());
+        // A page is well inside a limit of 1 MiB or more; under a smaller
+        // one (0 on some CI runners) it may be unlocked, which is allowed.
+        #[cfg(target_os = "linux")]
+        if memlock_limit().is_none_or(|l| l >= 1 << 20) {
+            assert!(v.is_locked());
+        }
         let mut h = SecretVec::hidden(32);
         h.extend_from_slice(&[9; 32]);
         assert_eq!(h.as_slice(), &[9; 32]);
         assert!(h.is_locked() || !h.is_hidden());
+    }
+
+    /// Whether this kernel gives out `memfd_secret` memory to us now.
+    #[cfg(target_os = "linux")]
+    fn memfd_secret_works() -> bool {
+        // SAFETY: as in `sys::map_hidden`; the fd is closed at once.
+        let fd = unsafe { libc::syscall(libc::SYS_memfd_secret, libc::O_CLOEXEC) };
+        if fd < 0 {
+            return false;
+        }
+        // SAFETY: our own new fd.
+        unsafe { libc::close(fd as i32) };
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keys_are_hidden_where_the_kernel_allows() {
+        let _one = BUDGET.lock().unwrap_or_else(|p| p.into_inner());
+        if !memfd_secret_works() || memlock_limit().is_some_and(|l| l < 1 << 20) {
+            eprintln!("skipped: memfd_secret is not available here");
+            return;
+        }
+        let mut h = SecretVec::hidden(32);
+        h.extend_from_slice(&[5; 32]);
+        assert!(h.is_hidden() && h.is_locked());
+        assert_eq!(h.as_slice(), &[5; 32]);
+    }
+
+    /// Many keys past the lock limit: the later ones fall back to plain
+    /// pages instead of a SIGBUS on first touch.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn many_hidden_keys_never_crash() {
+        let _one = BUDGET.lock().unwrap_or_else(|p| p.into_inner());
+        let n = match memlock_limit() {
+            Some(l) => (l as usize / 4096 + 64).min(20_000),
+            None => 256,
+        };
+        let keys: Vec<SecretVec> = (0..n)
+            .map(|i| {
+                let mut k = SecretVec::hidden(32);
+                k.extend_from_slice(&[i as u8; 32]);
+                k
+            })
+            .collect();
+        assert!(keys.iter().enumerate().all(|(i, k)| k[0] == i as u8));
+    }
+
+    /// A forked child sees zeros in plain buffers and no mapping at all for
+    /// hidden ones.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_forked_child_does_not_get_the_secrets() {
+        let mut plain = SecretVec::with_capacity(32);
+        plain.extend_from_slice(&[0x5A; 32]);
+        let mut hidden = SecretVec::hidden(32);
+        hidden.extend_from_slice(&[0x5A; 32]);
+        let (pp, _) = plain.raw();
+        let (hp, hn) = hidden.raw();
+        let hidden_pages = hidden.is_hidden();
+        // SAFETY: the child only reads memory, calls madvise and _exit,
+        // all async-signal-safe; it never returns into the test harness.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: still mapped in the child (WIPEONFORK zeroes it).
+            let plain_zero = (0..32).all(|i| unsafe { std::ptr::read_volatile(pp.add(i)) } == 0);
+            // A missing mapping makes madvise fail with ENOMEM.
+            // SAFETY: madvise only reports on the range.
+            let hidden_gone =
+                !hidden_pages || unsafe { libc::madvise(hp as *mut _, hn, libc::MADV_NORMAL) } != 0;
+            let ok = plain_zero && hidden_gone;
+            // SAFETY: leave the child at once.
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        // SAFETY: waiting for our own child.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "the child could read secret pages"
+        );
+        assert_eq!(plain.as_slice(), &[0x5A; 32], "the parent keeps its copy");
+    }
+
+    /// Run in a child by `works_unlocked_past_the_lock_limit`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run as a child process by works_unlocked_past_the_lock_limit"]
+    fn lock_limit_child() {
+        if std::env::var_os("VAULT_SECMEM_TEST_CHILD").is_none() {
+            return;
+        }
+        let zero = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: a pointer to a local.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &zero) }, 0);
+        let mut v = SecretVec::from_slice(&[1; 100]);
+        let mut h = SecretVec::hidden(32);
+        h.extend_from_slice(&[2; 32]);
+        v.extend_from_slice(&[3; 5000]);
+        assert!(!v.is_locked() && !h.is_hidden());
+        assert_eq!(&v[..100], &[1; 100]);
+        assert_eq!(h.as_slice(), &[2; 32]);
+        println!("lock-limit-ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn works_unlocked_past_the_lock_limit() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::lock_limit_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("VAULT_SECMEM_TEST_CHILD", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("lock-limit-ok"),
+            "{text}"
+        );
     }
 
     #[test]

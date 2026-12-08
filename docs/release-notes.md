@@ -28,7 +28,10 @@ to work yet.
   afterwards, on Linux, macOS and Windows, within the usual memory lock limit.
   On Linux 5.14 and later the keys are also hidden from the kernel
   (`memfd_secret`); while the vault is unlocked the computer won't
-  hibernate (suspend still works).
+  hibernate (suspend still works): lock first, see
+  [Lock and unlock](user-guide/02-unlocking.md#lock-and-unlock). The
+  systemd units now allow that call, and any call a unit does not list
+  fails instead of stopping vaultd.
 - **Fewer copies of passwords left in memory.** These are written once into
   a buffer of the right size instead of a growing one that left pieces of the
   plaintext behind, and stored SSH, OpenPGP and passkey private keys are
