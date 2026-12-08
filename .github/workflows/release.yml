@@ -6,6 +6,10 @@
 # The Android app is attached as an APK signed with the release key from the
 # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets; without them
 # the release is published without it (docs/mobile.md#release-signing).
+# SHA256SUMS.txt is signed (SHA256SUMS.txt.sig, ML-DSA-65 + Ed25519) with the
+# RELEASE_SIGNING_SEED secret; without it the release has no signature
+# (contrib/release/README.md). These secrets are in the protected `release`
+# environment, which only main and v* tags can use.
 name: Release
 
 on:
@@ -23,16 +27,19 @@ jobs:
 
   # The Android APK, signed with the release key. Skipped, with a warning on
   # the run, when the secrets are not set.
+  # The secrets live in the protected `release` environment (main and v*
+  # tags only; contrib/release/README.md), and reach only the step that
+  # signs.
   android:
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      VAULT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      VAULT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    environment: release
     steps:
       - name: Release key
+        env:
+          # Only whether they are set, not the secrets themselves.
+          HAVE_SECRETS: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$VAULT_ANDROID_KEYSTORE_PASSWORD" ]; then
+          if [ "$HAVE_SECRETS" != true ]; then
             echo "::warning title=No Android APK::ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD are not set, so this release has no Android app (docs/mobile.md#release-signing)"
             echo "HAVE_KEY=false" >> "$GITHUB_ENV"
           else
@@ -57,13 +64,18 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: Build and sign the APK
         if: env.HAVE_KEY == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VAULT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VAULT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           export VAULT_VERSION=$(contrib/release/version.sh --build)
           export ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}
           export VAULT_ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
-          base64 -d <<<"$KEYSTORE_BASE64" > "$VAULT_ANDROID_KEYSTORE"
+          trap 'rm -f "$VAULT_ANDROID_KEYSTORE"' EXIT
+          (umask 077 && base64 -d <<<"$KEYSTORE_BASE64" > "$VAULT_ANDROID_KEYSTORE")
+          unset KEYSTORE_BASE64
           mobile/scripts/build-android-release.sh "dist/secret-vault-$VAULT_VERSION-android.apk"
-          rm -f "$VAULT_ANDROID_KEYSTORE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.HAVE_KEY == 'true'
         with:
@@ -73,6 +85,8 @@ jobs:
   publish:
     needs: [packages, android]
     runs-on: ubuntu-latest
+    # For RELEASE_SIGNING_SEED, which only the signing step gets.
+    environment: release
     permissions:
       contents: write
       # Signed build provenance for every download (GitHub artifact attestations).
@@ -93,9 +107,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/*"
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Release notes and checksums
         run: |
           version=$(contrib/release/version.sh --build)
           if [[ "$version" == *-* ]]; then
@@ -145,4 +157,39 @@ jobs:
           # SHA-256 of every file, so a download can be checked before it is run.
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
           ls -l dist && cat dist/SHA256SUMS.txt
-          gh release create "v$version" dist/* --title "$title" --notes-file notes.md --verify-tag $prerelease
+          {
+            echo "VAULT_VERSION=$version"
+            echo "RELEASE_TITLE=$title"
+            echo "RELEASE_PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+      # A detached hybrid ML-DSA-65 + Ed25519 signature over SHA256SUMS.txt,
+      # which `vault verify-release` checks with the key built into the
+      # program (contrib/release/README.md). It covers every download,
+      # including the APK, whose own signature has to stay Android's classical
+      # one. Made with the `vault` from this release's Linux tarball, which
+      # refuses a seed that is not the committed public key's. Skipped, with
+      # a warning on the run, when the secret is not set.
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_SEED: ${{ secrets.RELEASE_SIGNING_SEED }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_SEED" ]; then
+            echo "::warning title=No release signature::RELEASE_SIGNING_SEED is not set, so this release has no SHA256SUMS.txt.sig (contrib/release/README.md)"
+            exit 0
+          fi
+          seed="$RUNNER_TEMP/release-signing.seed"
+          bin=$(mktemp -d)
+          trap 'rm -f "$seed"; rm -rf "$bin"' EXIT
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_SEED" > "$seed")
+          unset RELEASE_SIGNING_SEED
+          tar -C "$bin" -xzf "dist/secret-vault-$VAULT_VERSION-linux-x86_64.tar.gz"
+          vault=$(echo "$bin"/*/bin/vault)
+          test -x "$vault" || { echo "no vault program in the Linux tarball" >&2; exit 1; }
+          "$vault" release-key sign dist/SHA256SUMS.txt --seed-file "$seed" --out dist/SHA256SUMS.txt.sig
+          rm -f "$seed"
+          (cd dist && "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig --all)
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VAULT_VERSION" dist/* --title "$RELEASE_TITLE" --notes-file notes.md --verify-tag $RELEASE_PRERELEASE
