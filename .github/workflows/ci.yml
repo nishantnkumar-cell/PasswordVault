@@ -105,6 +105,7 @@ jobs:
           test "$(docker inspect -f '{{.Config.User}}' secret-vault-sync:ci)" = 10001:10001
           # No shell in the image.
           refused() { if "$@"; then echo "should have failed: $*" >&2; exit 1; fi; }
+          trap 'for c in sync old; do docker logs "$c" 2>&1 | grep -v "admin key" | tail -40 || true; done' EXIT
           refused docker run --rm --entrypoint /bin/sh secret-vault-sync:ci -c true
           cargo test -p vault-cloud --lib --locked --no-run
           start() { # name port volume

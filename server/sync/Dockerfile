@@ -34,7 +34,8 @@ COPY --from=workerd /build/workerd /usr/local/bin/workerd
 # for amd64 and arm64 alike).
 RUN set -eu; \
     r=/rootfs; \
-    install -d "$r/usr/local/bin" "$r/app" "$r/data" "$r/etc"; \
+    install -d "$r/usr/local/bin" "$r/app" "$r/etc"; \
+    install -d -o 10001 -g 10001 -m 700 /datadir/data; \
     install -d -m 1777 "$r/tmp"; \
     install -m 755 target/release/vault-sync-front /usr/local/bin/workerd "$r/usr/local/bin/"; \
     ln -s vault-sync-front "$r/usr/local/bin/show"; \
@@ -49,7 +50,8 @@ RUN set -eu; \
 
 FROM scratch
 COPY --from=build /rootfs/ /
-COPY --from=build --chown=10001:10001 --chmod=700 /rootfs/data /data
+# /data itself owned by the server's user, so a new volume is writable.
+COPY --from=build --chown=10001:10001 /datadir/ /
 ENV PATH=/usr/local/bin
 USER 10001:10001
 VOLUME /data
