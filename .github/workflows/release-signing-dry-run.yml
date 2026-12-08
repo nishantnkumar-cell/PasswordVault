@@ -6,7 +6,9 @@
 #  - android: builds and signs the release APK with ANDROID_KEYSTORE_BASE64,
 #    ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS, as release.yml does,
 #    then checks its signature with apksigner.
-# Unlike release.yml, a missing secret fails the run here.
+# Unlike release.yml, a missing secret fails the run here. The secrets are in
+# the protected `release` environment; as defence in depth the jobs that use
+# them only run on main, and the `branch` job fails the run anywhere else.
 name: Release signing dry run
 
 on:
@@ -16,8 +18,21 @@ permissions:
   contents: read
 
 jobs:
-  release-key:
+  branch:
     runs-on: ubuntu-latest
+    steps:
+      - name: Only from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error title=Not main::run the signing dry run from main, not $GITHUB_REF"
+            exit 1
+          fi
+
+  release-key:
+    needs: branch
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,11 +51,18 @@ jobs:
             exit 1
           fi
           vault=$PWD/target/release/vault
-          d=$(mktemp -d) && cd "$d"
+          seed="$RUNNER_TEMP/release-signing.seed"
+          d=$(mktemp -d)
+          trap 'rm -f "$seed"; rm -rf "$d"' EXIT
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_SEED" > "$seed")
+          unset RELEASE_SIGNING_SEED
+          cd "$d"
           echo "Secret Vault release signing dry run $GITHUB_RUN_ID" > dummy.txt
           sha256sum -- dummy.txt > SHA256SUMS.txt
-          "$vault" release-key sign SHA256SUMS.txt --out SHA256SUMS.txt.sig
+          "$vault" release-key sign SHA256SUMS.txt --seed-file "$seed" --out SHA256SUMS.txt.sig
+          rm -f "$seed"
           "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig dummy.txt
+          "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig --all
           # And a changed download is caught.
           echo tampered >> dummy.txt
           if "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig dummy.txt; then
@@ -50,15 +72,17 @@ jobs:
           echo "The release signing key works."
 
   android:
+    needs: branch
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      VAULT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      VAULT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    environment: release
     steps:
       - name: Release key
+        env:
+          # Only whether they are set, not the secrets themselves.
+          HAVE_SECRETS: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$VAULT_ANDROID_KEYSTORE_PASSWORD" ]; then
+          if [ "$HAVE_SECRETS" != true ]; then
             echo "::error title=No Android release key::ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD are not set (docs/mobile.md#release-signing)"
             exit 1
           fi
@@ -76,13 +100,18 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Build and sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VAULT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VAULT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           export VAULT_VERSION=$(contrib/release/version.sh --build)
           export ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}
           export VAULT_ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
-          base64 -d <<<"$KEYSTORE_BASE64" > "$VAULT_ANDROID_KEYSTORE"
+          trap 'rm -f "$VAULT_ANDROID_KEYSTORE"' EXIT
+          (umask 077 && base64 -d <<<"$KEYSTORE_BASE64" > "$VAULT_ANDROID_KEYSTORE")
+          unset KEYSTORE_BASE64
           mobile/scripts/build-android-release.sh "$RUNNER_TEMP/dry-run.apk"
-          rm -f "$VAULT_ANDROID_KEYSTORE"
       - name: Check the APK signature
         run: |
           sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}

@@ -4,12 +4,15 @@
 //! program. Both halves must verify, so a download stays trusted while either
 //! algorithm holds.
 //!
-//! The key is the same construction as a sharing identity (format.md 3.2,
-//! [`crate::identity`]): one 32-byte seed from which both signing keys are
-//! derived. Signatures are made under their own context,
-//! [`CONTEXT`], which goes into both the signed message and ML-DSA's context
-//! string, so a release signature can never pass as a sharing signature or
-//! the other way round.
+//! The signature is the sharing identity's hybrid construction
+//! ([`crate::identity`], format.md 3.2): ML-DSA-65 || Ed25519 over the same
+//! domain-separated message. The key is one 32-byte seed from which both
+//! signing keys are derived with release-only HKDF labels
+//! (`secret-vault/release-key/v1/mldsa`, `.../ed25519`), so a release seed
+//! never gives a sharing identity's keys. Signatures are made under their own
+//! context, [`CONTEXT`], which goes into both the signed message and ML-DSA's
+//! context string, so a release signature can never pass as a sharing
+//! signature or the other way round.
 
 use core::fmt;
 
@@ -17,8 +20,9 @@ use data_encoding::{BASE64, HEXLOWER_PERMISSIVE};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::identity::{Identity, PublicIdentity, SIGNATURE_LEN};
-use crate::rng::{self, SecureRandom};
+use crate::crypto;
+use crate::identity::{self, SIGNATURE_LEN};
+use crate::rng::SecureRandom;
 
 /// The signing context of release signatures.
 pub const CONTEXT: &[u8] = b"secret-vault/release/v1";
@@ -50,6 +54,8 @@ pub enum ReleaseError {
     BadSignature,
     /// A line of the checksum file is not `HASH  NAME`.
     BadSumsLine(usize),
+    /// The checksum file lists this name more than once.
+    DuplicateName(String),
     /// The file is not listed in the checksum file.
     NotListed(String),
     /// The file's SHA-256 differs from the listed one.
@@ -75,8 +81,12 @@ impl fmt::Display for ReleaseError {
                 "BAD SIGNATURE: the checksum file was not signed by the Secret Vault release key, \
                  or it was changed after signing"
             ),
-            ReleaseError::BadSumsLine(n) => {
-                write!(f, "line {n} of the checksum file is not \"SHA256  NAME\"")
+            ReleaseError::BadSumsLine(n) => write!(
+                f,
+                "line {n} of the checksum file is not \"SHA256  NAME\" with a plain file name"
+            ),
+            ReleaseError::DuplicateName(name) => {
+                write!(f, "the checksum file lists {name} more than once")
             }
             ReleaseError::NotListed(name) => {
                 write!(f, "{name} is not listed in the checksum file")
@@ -89,56 +99,76 @@ impl fmt::Display for ReleaseError {
     }
 }
 
+/// HKDF info prefix of the release key's parts; distinct from the sharing
+/// identity's `vault/identity/v1/`.
+const KEY_LABEL: &[u8] = b"secret-vault/release-key/v1/";
+
 /// The owner's secret release signing key.
 pub struct ReleaseSigner {
-    id: Identity,
+    seed: Zeroizing<[u8; 32]>,
 }
 
 impl ReleaseSigner {
     /// A new random key.
     pub fn generate(rng: &mut dyn SecureRandom) -> Result<ReleaseSigner, crate::Error> {
-        Ok(ReleaseSigner::from_seed(rng::array(rng)?))
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.fill(seed.as_mut())?;
+        Ok(ReleaseSigner::from_seed(seed))
     }
 
     /// The key with this seed.
-    pub fn from_seed(seed: [u8; 32]) -> ReleaseSigner {
-        ReleaseSigner {
-            id: Identity::from_seed(seed),
-        }
+    pub fn from_seed(seed: Zeroizing<[u8; 32]>) -> ReleaseSigner {
+        ReleaseSigner { seed }
     }
 
     /// The key from its seed as 64 hex digits (surrounding whitespace is
     /// ignored), as kept in the RELEASE_SIGNING_SEED secret.
     pub fn from_seed_hex(text: &str) -> Result<ReleaseSigner, ReleaseError> {
-        let bytes = Zeroizing::new(
-            HEXLOWER_PERMISSIVE
-                .decode(text.trim().as_bytes())
-                .map_err(|_| ReleaseError::BadSeed)?,
-        );
-        let seed: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
+        let text = text.trim().as_bytes();
+        if HEXLOWER_PERMISSIVE.decode_len(text.len()) != Ok(32) {
+            return Err(ReleaseError::BadSeed);
+        }
+        let mut seed = Zeroizing::new([0u8; 32]);
+        HEXLOWER_PERMISSIVE
+            .decode_mut(text, seed.as_mut())
             .map_err(|_| ReleaseError::BadSeed)?;
         Ok(ReleaseSigner::from_seed(seed))
     }
 
     /// The seed as 64 lowercase hex digits, to store as a secret.
     pub fn seed_hex(&self) -> Zeroizing<String> {
-        Zeroizing::new(HEXLOWER_PERMISSIVE.encode(self.id.seed()))
+        Zeroizing::new(HEXLOWER_PERMISSIVE.encode(self.seed.as_ref()))
+    }
+
+    fn part(&self, label: &[u8]) -> Zeroizing<[u8; 32]> {
+        let k = crypto::hkdf(self.seed.as_ref(), None, &[KEY_LABEL, label]);
+        Zeroizing::new(*k.as_bytes())
+    }
+
+    fn mldsa(&self) -> ml_dsa::KeyPair<ml_dsa::MlDsa65> {
+        identity::mldsa_key_pair(&self.part(b"mldsa"))
+    }
+
+    fn ed25519(&self) -> ed25519_dalek::SigningKey {
+        // SigningKey zeroizes itself on drop (ed25519-dalek's zeroize feature).
+        ed25519_dalek::SigningKey::from_bytes(&self.part(b"ed25519"))
     }
 
     /// The public key, to commit and build into the program.
     pub fn public_key(&self) -> ReleasePublicKey {
-        let p = self.id.public();
         ReleasePublicKey {
-            mldsa: p.mldsa,
-            ed25519: p.ed25519,
+            mldsa: identity::mldsa_public(&self.mldsa()),
+            ed25519: self.ed25519().verifying_key().to_bytes(),
         }
     }
 
     /// The detached hybrid signature over `msg` (the checksum file).
     pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, crate::Error> {
-        self.id.sign(CONTEXT, msg)
+        self.sign_with_context(CONTEXT, msg)
+    }
+
+    fn sign_with_context(&self, context: &[u8], msg: &[u8]) -> Result<Vec<u8>, crate::Error> {
+        identity::hybrid_sign(&self.mldsa(), &self.ed25519(), context, msg)
     }
 }
 
@@ -213,16 +243,15 @@ impl ReleasePublicKey {
         if sig.len() != RELEASE_SIGNATURE_LEN {
             return Err(ReleaseError::BadSignatureLength);
         }
-        let p = PublicIdentity {
-            kem: Vec::new(),
-            mldsa: self.mldsa.clone(),
-            ed25519: self.ed25519,
-        };
-        if p.verify(CONTEXT, msg, sig) {
+        if self.verify_with_context(CONTEXT, msg, sig) {
             Ok(())
         } else {
             Err(ReleaseError::BadSignature)
         }
+    }
+
+    fn verify_with_context(&self, context: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+        identity::hybrid_verify(&self.mldsa, &self.ed25519, context, msg, sig)
     }
 }
 
@@ -235,14 +264,12 @@ pub struct SumsEntry {
     pub name: String,
 }
 
-/// Parse a `sha256sum` checksum file: `HASH  NAME` or `HASH *NAME` per line.
-/// Blank lines are skipped.
+/// Parse a `sha256sum` checksum file: `HASH  NAME` or `HASH *NAME` per line,
+/// where NAME is a plain file name (no folders). Any other line, including a
+/// blank one, and a name listed twice are errors.
 pub fn parse_sums(text: &str) -> Result<Vec<SumsEntry>, ReleaseError> {
-    let mut out = Vec::new();
+    let mut out: Vec<SumsEntry> = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
         let bad = || ReleaseError::BadSumsLine(i + 1);
         let (hash, rest) = line.split_once(' ').ok_or_else(bad)?;
         let name = rest
@@ -253,8 +280,16 @@ pub fn parse_sums(text: &str) -> Result<Vec<SumsEntry>, ReleaseError> {
             .decode(hash.as_bytes())
             .map_err(|_| bad())?;
         let sha256: [u8; 32] = bytes.as_slice().try_into().map_err(|_| bad())?;
-        if name.is_empty() {
+        if name.is_empty()
+            || name != name.trim()
+            || name.contains(['/', '\\'])
+            || name == "."
+            || name == ".."
+        {
             return Err(bad());
+        }
+        if out.iter().any(|e| e.name == name) {
+            return Err(ReleaseError::DuplicateName(name.to_string()));
         }
         out.push(SumsEntry {
             sha256,
@@ -301,37 +336,54 @@ impl FileHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collection::SIGN_CONTEXT as SHARING_CONTEXT;
+    use crate::identity::Identity;
 
     const SUMS: &[u8] =
         b"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  test.txt\n";
+    const MLDSA_SIG_LEN: usize = RELEASE_SIGNATURE_LEN - 64;
 
-    fn signer() -> ReleaseSigner {
-        // A throwaway key for tests only.
-        ReleaseSigner::from_seed([7; 32])
+    /// A throwaway key for tests only.
+    fn signer(b: u8) -> ReleaseSigner {
+        ReleaseSigner::from_seed(Zeroizing::new([b; 32]))
     }
 
     #[test]
     fn round_trip() {
-        let s = signer();
+        let s = signer(7);
         let pk = s.public_key();
         let sig = s.sign(SUMS).unwrap();
         assert_eq!(sig.len(), RELEASE_SIGNATURE_LEN);
         pk.verify(SUMS, &sig).unwrap();
         // Through the text forms the owner and CI use.
-        let s2 = ReleaseSigner::from_seed_hex(&s.seed_hex()).unwrap();
+        let s2 = ReleaseSigner::from_seed_hex(&format!(" {}\n", s.seed_hex().as_str())).unwrap();
         assert_eq!(s2.public_key(), pk);
         let pk2 = ReleasePublicKey::from_text(&pk.to_text()).unwrap();
         assert_eq!(pk2, pk);
         pk2.verify(SUMS, &sig).unwrap();
         assert_eq!(pk.fingerprint().len(), 64);
+        let r = ReleaseSigner::generate(&mut crate::OsRandom).unwrap();
+        assert_ne!(r.public_key(), pk);
+    }
+
+    #[test]
+    fn release_key_is_not_a_sharing_identity() {
+        // The same seed gives unrelated keys as a release key and as a
+        // sharing identity (distinct HKDF labels).
+        for b in [0u8, 7, 255] {
+            let release = signer(b).public_key();
+            let id = Identity::from_seed([b; 32]).public();
+            assert_ne!(release.mldsa, id.mldsa);
+            assert_ne!(release.ed25519, id.ed25519);
+        }
     }
 
     #[test]
     fn one_byte_tamper_of_each_half_fails() {
-        let s = signer();
+        let s = signer(7);
         let pk = s.public_key();
         let sig = s.sign(SUMS).unwrap();
-        for i in [0, 1000, MLDSA_SIG_LEN_FOR_TESTS - 1] {
+        for i in [0, 1000, MLDSA_SIG_LEN - 1] {
             let mut t = sig.clone();
             t[i] ^= 1;
             assert_eq!(
@@ -340,7 +392,7 @@ mod tests {
                 "ML-DSA byte {i}"
             );
         }
-        for i in [MLDSA_SIG_LEN_FOR_TESTS, RELEASE_SIGNATURE_LEN - 1] {
+        for i in [MLDSA_SIG_LEN, RELEASE_SIGNATURE_LEN - 1] {
             let mut t = sig.clone();
             t[i] ^= 1;
             assert_eq!(
@@ -354,15 +406,13 @@ mod tests {
         assert_eq!(pk.verify(&msg, &sig), Err(ReleaseError::BadSignature));
     }
 
-    const MLDSA_SIG_LEN_FOR_TESTS: usize = RELEASE_SIGNATURE_LEN - 64;
-
     #[test]
     fn one_half_alone_fails() {
-        let s = signer();
+        let s = signer(7);
         let pk = s.public_key();
         let sig = s.sign(SUMS).unwrap();
-        let ml_only = &sig[..MLDSA_SIG_LEN_FOR_TESTS];
-        let ed_only = &sig[MLDSA_SIG_LEN_FOR_TESTS..];
+        let ml_only = &sig[..MLDSA_SIG_LEN];
+        let ed_only = &sig[MLDSA_SIG_LEN..];
         assert_eq!(
             pk.verify(SUMS, ml_only),
             Err(ReleaseError::BadSignatureLength)
@@ -373,33 +423,49 @@ mod tests {
         );
         // Padded to full length with the other half zeroed.
         let mut ml_padded = sig.clone();
-        ml_padded[MLDSA_SIG_LEN_FOR_TESTS..].fill(0);
+        ml_padded[MLDSA_SIG_LEN..].fill(0);
         assert_eq!(pk.verify(SUMS, &ml_padded), Err(ReleaseError::BadSignature));
         let mut ed_padded = sig.clone();
-        ed_padded[..MLDSA_SIG_LEN_FOR_TESTS].fill(0);
+        ed_padded[..MLDSA_SIG_LEN].fill(0);
         assert_eq!(pk.verify(SUMS, &ed_padded), Err(ReleaseError::BadSignature));
         // A valid half from another key does not help.
-        let other = ReleaseSigner::from_seed([8; 32]).sign(SUMS).unwrap();
+        let other = signer(8).sign(SUMS).unwrap();
         let mut mixed = sig.clone();
-        mixed[MLDSA_SIG_LEN_FOR_TESTS..].copy_from_slice(&other[MLDSA_SIG_LEN_FOR_TESTS..]);
+        mixed[MLDSA_SIG_LEN..].copy_from_slice(&other[MLDSA_SIG_LEN..]);
         assert_eq!(pk.verify(SUMS, &mixed), Err(ReleaseError::BadSignature));
     }
 
     #[test]
     fn wrong_context_fails() {
-        let s = signer();
+        let s = signer(7);
         let pk = s.public_key();
-        // The same key signing for sharing (or any other context).
-        let sharing = s.id.sign(b"vault/collection/v1", SUMS).unwrap();
+        // The release key signing in the sharing context does not pass as a
+        // release signature.
+        let sharing = s.sign_with_context(SHARING_CONTEXT, SUMS).unwrap();
         assert_eq!(pk.verify(SUMS, &sharing), Err(ReleaseError::BadSignature));
-        // And a release signature does not pass in another context.
+        // A release signature does not pass in the sharing context, nor in a
+        // later release context.
         let sig = s.sign(SUMS).unwrap();
-        let p = s.id.public();
-        assert!(p.verify(CONTEXT, SUMS, &sig));
-        assert!(!p.verify(b"secret-vault/release/v2", SUMS, &sig));
+        assert!(pk.verify_with_context(CONTEXT, SUMS, &sig));
+        assert!(!pk.verify_with_context(SHARING_CONTEXT, SUMS, &sig));
+        assert!(!pk.verify_with_context(b"secret-vault/release/v2", SUMS, &sig));
+        // A sharing identity's signature, in either context, under its own
+        // keys, is not a release signature for the release key.
+        let id = Identity::from_seed([7; 32]);
+        let idp = id.public();
+        for ctx in [SHARING_CONTEXT, CONTEXT] {
+            let isig = id.sign(ctx, SUMS).unwrap();
+            assert!(idp.verify(ctx, SUMS, &isig));
+            assert_eq!(pk.verify(SUMS, &isig), Err(ReleaseError::BadSignature));
+        }
+        // And the identity rejects a release signature in both contexts.
+        assert!(!idp.verify(CONTEXT, SUMS, &sig));
+        assert!(!idp.verify(SHARING_CONTEXT, SUMS, &sig));
         // A different key fails.
-        let other = ReleaseSigner::from_seed([9; 32]).public_key();
-        assert_eq!(other.verify(SUMS, &sig), Err(ReleaseError::BadSignature));
+        assert_eq!(
+            signer(9).public_key().verify(SUMS, &sig),
+            Err(ReleaseError::BadSignature)
+        );
     }
 
     #[test]
@@ -423,6 +489,8 @@ mod tests {
             Err(e) => panic!("contrib/release/release-signing.pub: {e}"),
         }
         assert!(ReleaseSigner::from_seed_hex("abcd").is_err());
+        assert!(ReleaseSigner::from_seed_hex(&"zz".repeat(32)).is_err());
+        assert!(ReleaseSigner::from_seed_hex(&"00".repeat(33)).is_err());
     }
 
     #[test]
@@ -444,8 +512,34 @@ mod tests {
             check_file(&sums, "other.txt", &good),
             Err(ReleaseError::NotListed("other.txt".into()))
         );
-        assert_eq!(parse_sums("nothex  a\n"), Err(ReleaseError::BadSumsLine(1)));
-        let star = parse_sums(&format!("{} *b.bin\n", "00".repeat(32))).unwrap();
+    }
+
+    #[test]
+    fn sums_parsing_is_strict() {
+        let h = "00".repeat(32);
+        let star = parse_sums(&format!("{h} *b.bin\n")).unwrap();
         assert_eq!(star[0].name, "b.bin");
+        assert_eq!(
+            parse_sums(&format!("{h}  a\n{h}  b\n{h}  a\n")),
+            Err(ReleaseError::DuplicateName("a".into()))
+        );
+        for (text, line) in [
+            ("nothex  a\n".to_string(), 1),
+            (format!("{h} a\n"), 1),
+            (format!("{h}  \n"), 1),
+            (format!("{h}  a\n\n"), 2),
+            (format!("{h}  a\n{h}  ../x\n"), 2),
+            (format!("{h}  dir/x\n"), 1),
+            (format!("{h}  dir\\x\n"), 1),
+            (format!("{h}  ..\n"), 1),
+            (format!("{h}  a \n"), 1),
+            (format!("{}  a\n", "00".repeat(31)), 1),
+        ] {
+            assert_eq!(
+                parse_sums(&text),
+                Err(ReleaseError::BadSumsLine(line)),
+                "{text:?}"
+            );
+        }
     }
 }

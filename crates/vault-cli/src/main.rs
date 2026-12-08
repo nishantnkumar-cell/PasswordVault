@@ -167,10 +167,11 @@ APP PASSWORDS (Linux)          what apps keep through the Secret Service (vaultd
                                vault (run it before vaultd takes over the Secret Service)
 
 DOWNLOADS
-  verify-release SHA256SUMS.txt SHA256SUMS.txt.sig [FILE..]
+  verify-release SHA256SUMS.txt SHA256SUMS.txt.sig FILE..|--all
                                check the release's checksum file is signed with the Secret
                                Vault release key (ML-DSA-65 and Ed25519), then each FILE
-                               against it (user guide, chapter 11)
+                               against it; --all: every listed file in the same folder
+                               (user guide, chapter 11)
 
 ENVIRONMENT
   VAULT_SOCKET                 socket or pipe [default: $XDG_RUNTIME_DIR/vault/vaultd.sock,

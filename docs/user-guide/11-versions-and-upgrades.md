@@ -135,9 +135,17 @@ open a terminal there, and run (the same on Linux, macOS and Windows):
 vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig secret-vault_0.3.0_amd64.deb
 ```
 
+Or, to check every file of the release that is in that folder, use `--all`
+instead of file names:
+
+```sh
+vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig --all
+```
+
 It prints `Good signature on SHA256SUMS.txt (ML-DSA-65 and Ed25519).`, then
-`OK` next to each file you named, and exits with status 0. Anything else
-exits with status 1 and says what failed:
+`OK` next to each file it checked, and exits with status 0. With neither file
+names nor `--all` it refuses to run, so it never says "good" without
+checking a file. Anything else exits with status 1 and says what failed:
 
 - `BAD SIGNATURE`: the checksum file was not signed with the project's key,
   or was changed after signing. Do not install anything from that page.
@@ -145,6 +153,10 @@ exits with status 1 and says what failed:
   changed. Download it again; do not run it.
 - `... is not listed in the checksum file`: the file is not part of this
   release (check its name).
+- `none of the files ... is in the same folder`: with `--all`, put the
+  downloads next to `SHA256SUMS.txt`.
+- `lists ... more than once` or `line N of the checksum file`: the checksum
+  file is damaged; download it again.
 - `this build has no release signing key`: your `vault` was built before the
   key was set, so it cannot check signatures. Use the fingerprints and the
   attestation below instead.
@@ -329,7 +341,8 @@ Nothing is published until the tag is pushed.
 4. The **Release** workflow builds every package from the tag, checks that
    the tag matches the version in `Cargo.toml` and that all six downloads
    were built, adds `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`
-   (when the RELEASE_SIGNING_SEED secret is set, see
+   (when the RELEASE_SIGNING_SEED secret of the `release` environment is
+   set, see
    [contrib/release/README.md](../../contrib/release/README.md); otherwise
    the run shows a warning), and publishes them on the Releases
    page with that version's release notes. It takes about 20 minutes; follow

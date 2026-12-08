@@ -34,11 +34,12 @@ signature and shows a warning.
 
    It prints the key's SHA-256 fingerprint on the terminal; note it.
 
-2. Put the seed in the repository secret RELEASE_SIGNING_SEED (read from the
-   file, so it never appears on the command line or in shell history):
+2. Put the seed in the secret RELEASE_SIGNING_SEED of the protected
+   `release` environment (see below), reading it from the file so it never
+   appears on the command line or in shell history:
 
    ```sh
-   gh secret set RELEASE_SIGNING_SEED --repo nishantnkumar-cell/PasswordVault \
+   gh secret set RELEASE_SIGNING_SEED --env release --repo nishantnkumar-cell/PasswordVault \
        < ~/secret-vault-release.seed
    ```
 
@@ -53,18 +54,34 @@ signature and shows a warning.
 5. Check the secrets without publishing: once that is merged, run the
    **Release signing dry run** workflow
    (`gh workflow run release-signing-dry-run.yml --repo nishantnkumar-cell/PasswordVault`).
-   It signs a dummy file with RELEASE_SIGNING_SEED and verifies it with the
-   committed key, and builds and signs the Android APK with the Android
+   Run it from `main` (it refuses any other branch). It signs a dummy file
+   with RELEASE_SIGNING_SEED and verifies it with the committed key, and builds and signs the Android APK with the Android
    secrets and checks it with `apksigner`.
+
+### The `release` environment
+
+The signing secrets (RELEASE_SIGNING_SEED, ANDROID_KEYSTORE_BASE64,
+ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS) are kept in a GitHub
+**environment** named `release`, not as repository secrets. The environment
+is limited to the `main` branch and `v*` tags (Settings > Environments >
+release > Deployment branches and tags), so a workflow run from any other
+branch, or from a pull request, cannot read them. Only the jobs that sign
+(`android` and `publish` in release.yml, and the two jobs of the dry run) use
+`environment: release`. The dry run also refuses to run unless started from
+`main`. To move secrets that are still repository secrets, set each one
+again with `gh secret set NAME --env release ...`, then delete the repository
+copy with `gh secret delete NAME`.
 
 ### How CI uses it
 
-The `publish` job of `.github/workflows/release.yml` passes the secret to one
-step only, through the environment. That step takes `vault` from the
-release's own Linux tarball and runs `vault release-key sign`, which reads the
-seed from RELEASE_SIGNING_SEED (never from the command line) and refuses a
-seed whose public key is not the committed one, then checks the new signature
-with `vault verify-release`.
+Within those jobs each secret reaches only the one step that needs it,
+through that step's `env:`. The keystore and the seed are written to a file
+under `$RUNNER_TEMP` with `umask 077`, removed by a `trap ... EXIT` even when
+the step fails, and the variable is unset. The `publish` job takes `vault`
+from the release's own Linux tarball and runs
+`vault release-key sign SHA256SUMS.txt --seed-file FILE`, which refuses a seed
+whose public key is not the committed one, then checks every download with
+`vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig --all`.
 
 ### Changing or losing the key
 

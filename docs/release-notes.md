@@ -21,9 +21,9 @@ to work yet.
   `SHA256SUMS.txt` made with ML-DSA-65 (built to resist quantum computers)
   and Ed25519 together. Both must check out.
 - How: with Secret Vault installed, put the files in one folder and run
-  `vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig FILE...`. It says
-  `Good signature` and `OK` for each file, or exits with an error that says
-  what failed. See [Checking the signature](user-guide/11-versions-and-upgrades.md#checking-the-signature-optional-recommended).
+  `vault verify-release SHA256SUMS.txt SHA256SUMS.txt.sig FILE...` (or
+  `--all` for every release file in that folder). It says `Good signature`
+  and `OK` for each file, or exits with an error that says what failed. See [Checking the signature](user-guide/11-versions-and-upgrades.md#checking-the-signature-optional-recommended).
 - Same command on Linux, Windows and macOS. The Android app keeps Android's
   own (classical) signature, which phones require; `SHA256SUMS.txt.sig`
   covers the `.apk` too, so check it on a computer before copying it over.
