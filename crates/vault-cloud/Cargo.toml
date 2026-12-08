@@ -25,6 +25,7 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 webpki-roots = "1.0.12"
 vault-ipc = { path = "../vault-ipc" }
+vault-pqtls = { path = "../vault-pqtls" }
 zeroize = "1.9.1"
 
 [dev-dependencies]

@@ -95,25 +95,74 @@ jobs:
           (cd ../.. && cargo test -p vault-mobile --locked phone_joins_cloud_sync -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log")
           ! grep -q skipped "$RUNNER_TEMP/test.log"
           kill %1 || true
-      - name: The Docker server builds, starts and keeps its own certificate
-        working-directory: server/sync
+      # The Docker server: post-quantum TLS only (vault-sync-front in front of
+      # workerd), hardened, and keeping its own certificate authority,
+      # including one made by the old shell entrypoint with OpenSSL.
+      - name: The Docker server builds, is post-quantum only, and keeps its own certificate
         run: |
-          docker build -t secret-vault-sync:ci .
-          docker run -d --name sync -p 8443:8443 -e SYNC_HOSTS=sync.example.com -v sync-data:/data secret-vault-sync:ci
-          for i in $(seq 30); do docker exec sync test -s /data/run/show && break; sleep 1; done
-          sleep 2
-          docker exec sync show
+          set -eu
+          docker build -f server/sync/Dockerfile -t secret-vault-sync:ci .
+          test "$(docker inspect -f '{{.Config.User}}' secret-vault-sync:ci)" = 10001:10001
+          # No shell in the image.
+          refused() { if "$@"; then echo "should have failed: $*" >&2; exit 1; fi; }
+          refused docker run --rm --entrypoint /bin/sh secret-vault-sync:ci -c true
+          cargo test -p vault-cloud --lib --locked --no-run
+          start() { # name port volume
+            docker run -d --name "$1" -p "$2":8443 -e SYNC_HOSTS=sync.example.com -v "$3":/data \
+              --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true secret-vault-sync:ci
+            for i in $(seq 30); do docker exec "$1" show >/dev/null 2>&1 && (exec 3<>"/dev/tcp/127.0.0.1/$2") 2>/dev/null && break; sleep 1; done
+            sleep 2
+          }
+          hybrid() { # port ca [admin key]
+            VAULT_TEST_SERVER="https://127.0.0.1:$1" VAULT_TEST_CA="$2" VAULT_TEST_ADMIN="${3:-}" \
+              cargo test -p vault-cloud --lib --locked own_server_speaks -- --ignored
+          }
+          start sync 8443 sync-data
+          docker exec sync show | grep -v "admin key"
           docker cp sync:/data/tls/ca.pem "$RUNNER_TEMP/ca.pem"
-          curl -fsS --cacert "$RUNNER_TEMP/ca.pem" --resolve sync.example.com:8443:127.0.0.1 https://sync.example.com:8443/ | grep -q secret-vault-sync
-          # The vault's own TLS settings: TLS 1.3 and X25519MLKEM768 only.
-          (cd ../.. && VAULT_TEST_SERVER=https://127.0.0.1:8443/ VAULT_TEST_CA="$RUNNER_TEMP/ca.pem" \
-            cargo test -p vault-cloud --lib --locked own_server_speaks -- --ignored)
+          admin=$(docker exec sync show | awk '/admin key:/{print $3}')
+          # A hybrid-only client (the vault's own TLS settings, TLS 1.3 and
+          # X25519MLKEM768): HTTPS, the ca.pem download, a save and the
+          # live-update WebSocket.
+          hybrid 8443 "$RUNNER_TEMP/ca.pem" "$admin"
+          # Classical key exchange and TLS 1.2 are refused (this curl's
+          # OpenSSL has no ML-KEM at all).
+          refused curl -sS --cacert "$RUNNER_TEMP/ca.pem" --curves X25519:P-256 https://127.0.0.1:8443/
+          refused curl -sS --cacert "$RUNNER_TEMP/ca.pem" --tls-max 1.2 https://127.0.0.1:8443/
+          refused curl -sS --max-time 5 http://127.0.0.1:8443/
+          # workerd is not published.
+          refused curl -sS --max-time 5 http://127.0.0.1:8080/
           before=$(docker exec sync show | grep fingerprint)
           docker rm -f sync
-          docker run -d --name sync -p 8443:8443 -e SYNC_HOSTS=sync.example.com -v sync-data:/data secret-vault-sync:ci
-          sleep 5
+          start sync 8443 sync-data
           test "$(docker exec sync show | grep fingerprint)" = "$before"
-          curl -fsS --cacert "$RUNNER_TEMP/ca.pem" --resolve sync.example.com:8443:127.0.0.1 https://sync.example.com:8443/ca.pem | grep -q "BEGIN CERTIFICATE"
+          hybrid 8443 "$RUNNER_TEMP/ca.pem"
+          docker rm -f sync
+          # A volume from the old image: OpenSSL keys (SEC1), as its
+          # entrypoint made them. The authority and fingerprint stay.
+          old="$RUNNER_TEMP/old"
+          mkdir -p "$old/tls"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$old/tls/ca.key"
+          openssl req -x509 -new -key "$old/tls/ca.key" -sha256 -days 7300 \
+            -subj "/CN=Secret Vault sync server (own CA)" \
+            -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" -out "$old/tls/ca.pem"
+          san="DNS:localhost,IP:127.0.0.1,DNS:sync.example.com"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$old/tls/server.key"
+          openssl req -new -key "$old/tls/server.key" -subj "/CN=sync.example.com" -out "$old/server.csr"
+          printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$san" > "$old/server.ext"
+          openssl x509 -req -in "$old/server.csr" -CA "$old/tls/ca.pem" -CAkey "$old/tls/ca.key" -CAcreateserial \
+            -days 3650 -sha256 -extfile "$old/server.ext" -out "$old/tls/server.crt"
+          printf '%s' "$san" > "$old/tls/hosts"
+          printf 'old-admin-key-for-ci-only' > "$old/admin-key"
+          rm "$old/server.csr" "$old/server.ext"
+          cp "$old/tls/ca.pem" "$RUNNER_TEMP/old-ca.pem"
+          fp=$(openssl x509 -in "$old/tls/ca.pem" -outform der | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          sudo chown -R 10001:10001 "$old" && sudo chmod -R go-rwx "$old"
+          start old 9443 "$old"
+          docker exec old show | grep -q "fingerprint:  $fp"
+          hybrid 9443 "$RUNNER_TEMP/old-ca.pem" old-admin-key-for-ci-only
+          docker logs old
 
   extension:
     runs-on: ubuntu-latest

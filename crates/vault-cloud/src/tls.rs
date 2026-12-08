@@ -2,44 +2,23 @@
 //! API, the sync server's HTTPS calls and its live-update WebSocket, on the
 //! desktop and, through vault-mobile, on the phones.
 //!
-//! All of them use [`provider`]: aws-lc-rs, TLS 1.3 only, and the hybrid
-//! X25519MLKEM768 key exchange (X25519 plus ML-KEM-768) as the only group.
-//! There is no classical fallback, so traffic recorded today cannot be
-//! decrypted later by a quantum computer. A server that cannot do this is
-//! refused with [`NO_POST_QUANTUM`] (see [`explain`]).
+//! All of them use [`provider`] from `vault-pqtls`: aws-lc-rs, TLS 1.3 only,
+//! and the hybrid X25519MLKEM768 key exchange (X25519 plus ML-KEM-768) as
+//! the only group. There is no classical fallback, so traffic recorded today
+//! cannot be decrypted later by a quantum computer. A server that cannot do
+//! this is refused with [`NO_POST_QUANTUM`] (see [`explain`]).
 
 use std::io;
-use std::sync::{Arc, OnceLock};
 
-use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::{AlertDescription, ClientConfig, RootCertStore};
+pub use vault_pqtls::provider;
 
 /// What the user sees when a server cannot do post-quantum TLS.
 pub const NO_POST_QUANTUM: &str = "this server does not support post-quantum encryption (TLS 1.3 with the X25519MLKEM768 key exchange), so Secret Vault will not connect to it; if it is your own server, update it";
 
-/// The only crypto this crate's TLS uses: aws-lc-rs with X25519MLKEM768 as
-/// the one key exchange group, and TLS 1.3 cipher suites only (so even a
-/// library that asks for TLS 1.2 as well, as ureq does, gets TLS 1.3).
-pub fn provider() -> Arc<CryptoProvider> {
-    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    PROVIDER
-        .get_or_init(|| {
-            let mut p = aws_lc_rs::default_provider();
-            p.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
-            p.cipher_suites
-                .retain(|s| s.version() == &rustls::version::TLS13);
-            Arc::new(p)
-        })
-        .clone()
-}
-
 /// A rustls client trusting `roots`, built on [`provider`] and TLS 1.3.
 pub fn client_config(roots: RootCertStore) -> crate::Result<ClientConfig> {
-    Ok(ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| crate::Error(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    vault_pqtls::client_config(roots).map_err(|e| crate::Error(e.to_string()))
 }
 
 /// A rustls client trusting the public web authorities (Cloudflare).
@@ -101,6 +80,9 @@ pub fn explain_ws(e: &tungstenite::Error) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use rustls::crypto::aws_lc_rs;
 
     #[test]
     fn offers_only_the_hybrid_group_and_tls_1_3() {
@@ -346,21 +328,60 @@ mod tests {
 
     /// An own server (the Docker image, vault-server) at the address in
     /// `VAULT_TEST_SERVER`, with its authority in the PEM file named by
-    /// `VAULT_TEST_CA`, takes our only offer. CI's `sync-server` job runs it
-    /// against the Docker image.
+    /// `VAULT_TEST_CA`, takes our only offer. With the admin key in
+    /// `VAULT_TEST_ADMIN` it also makes a mailbox, saves, and gets the live
+    /// update over the WebSocket. CI's `sync-server` job runs it against the
+    /// Docker image.
     #[test]
     #[ignore = "needs a running server"]
     fn own_server_speaks_post_quantum_tls() {
         let server = std::env::var("VAULT_TEST_SERVER").expect("VAULT_TEST_SERVER");
+        let server = server.trim_end_matches('/');
         let pem = std::fs::read_to_string(std::env::var("VAULT_TEST_CA").expect("VAULT_TEST_CA"))
             .unwrap();
         let ca = crate::OwnCa::from_pem(&pem).unwrap();
-        let r = crate::agent(Some(&ca))
-            .get(&server)
+        // The download a joining device makes before it trusts anything.
+        assert_eq!(
+            crate::OwnCa::fetch(server, &ca.fingerprint())
+                .unwrap()
+                .fingerprint(),
+            ca.fingerprint()
+        );
+        let mut r = crate::agent(Some(&ca))
+            .get(server)
             .call()
             .map_err(crate::net)
             .unwrap();
         assert_eq!(r.status(), 200);
+        assert!(crate::read_text(&mut r).contains("secret-vault-sync"));
+        let Some(admin) = std::env::var("VAULT_TEST_ADMIN")
+            .ok()
+            .filter(|a| !a.is_empty())
+        else {
+            return;
+        };
+        let s = crate::Server::with_ca(server, Some(ca.pem())).unwrap();
+        s.info().unwrap();
+        let (id, token) = (
+            crate::random_mailbox().unwrap(),
+            crate::random_token().unwrap(),
+        );
+        s.create(&id, &admin, &token, "CI").unwrap();
+        let m = crate::Mailbox::new(server, &id, &token, Some(ca.pem())).unwrap();
+        assert!(matches!(m.get(None).unwrap(), crate::Fetched::Empty(0)));
+        let mut ws = m.watch(Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            m.put(0, b"sealed vault bytes").unwrap(),
+            crate::Saved::Saved(1)
+        );
+        // The version on connect, then after the save.
+        let mut seen = Vec::new();
+        while !seen.iter().any(|t: &String| t.contains("\"version\":1")) {
+            if let tungstenite::Message::Text(t) = ws.read().unwrap() {
+                seen.push(t.to_string());
+            }
+            assert!(seen.len() < 5, "{seen:?}");
+        }
     }
 
     /// Cloudflare (the API that deploys the Worker, and the `workers.dev`
