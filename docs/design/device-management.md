@@ -1,0 +1,324 @@
+# Device management
+
+Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+
+One list of the devices that hold the vault, when each was last seen, and a
+**Revoke** that cuts a lost device off and rotates every key it knew. This
+design also defines the per-device keys that panic lock, the activity log
+and travel mode use (README B3).
+
+## 1. What exists today, and the gap
+
+| Exists | Where | Limits |
+| --- | --- | --- |
+| Per-device merge ID (random u64) | `vaultd` state file `device` (`Store::device_id`) | Not listed anywhere, no name |
+| Cloud devices: id, name, created, last seen (hourly) | Worker `devices` table; `vault cloud devices`, `vault cloud remove ID` | Only cloud-synced devices; removing a token stops downloads but the device still knows the vault key and every secret in it |
+| Revoke a factor | `vault revoke` (format.md 6.4): new vault key, items re-keyed, old key retired, slots not re-wrappable removed | Asks which factors to keep; does not know about devices, cloud tokens, collection keys or the sharing identity |
+| Paired clients per device | `vaultd` `clients` state, app approvals | Local to each device |
+| Remove a family member | `CollectionRemoveMember` rotates the collection key | Per collection, by the owner |
+
+**Gap** (this design): a synced device registry with names and last seen;
+per-device signing keys; one **Revoke device** action that removes server
+access, rotates the vault key, the keys of every collection the device could
+open, the sharing identity it knew, the cloud admin key, split-recovery and
+emergency secrets, and lists what cannot be rotated automatically (the
+passwords themselves).
+
+## 2. User-visible behaviour
+
+- Settings → **Devices** (and `vault devices`): one row per device: name,
+  platform, enrolled date, **last seen** (the newer of the device's own
+  signed note and the server's `lastSeen`), which unlock methods were enrolled
+  on it (TPM, Windows Hello, Secure Enclave), whether it is in travel mode,
+  and "this device".
+- **Rename** (any device, synced).
+- **Revoke** (`vault devices revoke ID`): fresh factor proof on the device
+  doing it. Shows what will happen:
+  1. the device loses server access now (own mailbox and every collection
+     mailbox);
+  2. the vault key is rotated, every item re-keyed, slots enrolled on that
+     device removed;
+  3. every shared collection the person owns or is in, and every travel
+     collection, gets a new key (owned) or a new access (member);
+  4. the person's **sharing identity** is replaced; owners of collections
+     the person is a member of are asked to re-add them (a voice check
+     again);
+  5. split recovery shares and emergency packages are re-made (holders get
+     new shares);
+  6. the cloud admin key is replaced if the Cloudflare API token is kept,
+     else the user is told how;
+  7. a **checklist** of what cannot be rotated by the app: every password,
+     TOTP seed, passkey, SSH and OpenPGP key that was in the vault. The health
+     page (vault-health.md) shows "exposed to a revoked device" on each item
+     until it is changed or dismissed.
+- A revoked device that comes back online: its sync is refused (retired
+  key), its panic commands are ignored, the server rejects its tokens, and
+  its app shows "This device was revoked on … by …".
+
+## 3. Data formats
+
+### 3.1 Device keys (README B3)
+
+Each installation of `vaultd` (and each phone app) has two 32-byte seeds,
+made on first unlock after upgrade:
+
+| Seed | Derives | Stored | Available |
+| --- | --- | --- | --- |
+| `device_seed` | X-Wing key (travel collections), ML-DSA-65 + Ed25519 signing key (registry, activity log, travel and restore messages) | `vaultd` state file `device-key`, sealed (3.2) | Only while the vault is unlocked |
+| `standby_seed` | ML-DSA-65 + Ed25519 signing key only (panic signals, locked-time log notes; never revocation notices) | `vaultd` state file `standby-key`, sealed under the platform keystore where there is one (3.2), else mode 0600 to `vaultd`'s user | Also while locked |
+
+Derivation reuses `Identity` (identity.rs) with a different prefix, so no
+new primitives:
+
+```
+part(seed, prefix, name) = HKDF(seed, salt = none, info = prefix || name)
+device:  prefix "vault/device/v1/"  names "kem", "mldsa", "ed25519"
+standby: prefix "vault/standby/v1/" names "mldsa", "ed25519"
+device_fp  = SHA-256("vault/device-fp/v1"  || postcard(DevicePublic))
+standby_fp = SHA-256("vault/standby-fp/v1" || postcard(StandbyPublic))
+```
+
+`DevicePublic` has the same shape as `PublicIdentity` (kem 1216, mldsa 1952,
+ed25519 32). `StandbyPublic` is `{ mldsa: 1952, ed25519: 32 }`. Different
+prefixes mean a device key can never equal a sharing identity key, and the
+fingerprint labels differ so one cannot stand in for the other.
+
+### 3.2 Sealed seed files
+
+```
+device-key  = "VDKEY\0\0\x01" || vault_id[16] || device_id u64 || hw_kind u8 ||
+              hw_blob_len u16 || hw_blob || nonce[24] || commit[32] || ciphertext[32+16]
+wrap_key    = HKDF(ikm  = vault_key || hw_secret,          (hw_secret = 32 zero bytes when hw_kind = 0)
+                   salt = vault_id,
+                   info = "vault/device-seed-wrap/v1" || u64(device_id))
+aad         = every byte of the file before nonce
+standby-key = "VSKEY\0\0\x01" || device_id u64 || hw_kind u8 || hw_blob_len u16 || hw_blob ||
+              nonce[24] || commit[32] || ciphertext[32+16]
+standby wrap_key = HKDF(ikm = hw_secret or 32 zero bytes, salt = u64(device_id), info = "vault/standby-seal/v1")
+aad              = every byte of the file before nonce
+(with hw_kind = 0 the wrap only binds the file to its device id; protection is
+the file mode and vaultd's own user, as for cloud/device.conf)
+```
+
+`hw_kind`: 0 = none, 1 = TPM sealed object (Linux/Windows, as `PasswordTpm`
+without PIN or PCR), 2 = Secure Enclave (`VMSEP1` style), 3 = Android
+Keystore, 4 = iOS Keychain (this-device-only). `hw_secret` is 32 bytes
+unsealed by that hardware. The hardware part makes deleting the seed
+effective on flash storage: destroying the hardware key is enough
+(travel-mode.md relies on this). After a vault key rotation, `vaultd`
+re-wraps `device-key` under the new key (it holds both at that moment).
+
+### 3.3 Registry entries (synced settings)
+
+Setting `device/<16 hex device_id>`, written only by that device:
+
+```rust
+struct DeviceRecord {
+    version: u8,                  // 1
+    device_id: u64,
+    name: String,                 // <= 64
+    platform: u8,                 // 1 Linux, 2 Windows, 3 macOS, 4 iOS, 5 Android
+    created: u64,
+    device_pub: Vec<u8>,          // postcard(DevicePublic), 3200 bytes
+    standby_pub: Vec<u8>,         // postcard(StandbyPublic), 1984 bytes
+    key_epoch: u64,               // +1 when this device rotates its seeds (travel mode)
+    cloud_device: Option<String>, // 16 hex, the server's id for this device on the own mailbox
+    local_slots: Vec<[u8; 16]>,   // slots only this device can use (TPM, Hello, SE)
+    last_seen: u64,               // day resolution (rounded down to 00:00 UTC)
+    sig: Vec<u8>,                 // device key signature, context secret-vault/device/v1
+}
+```
+
+About 8.8 KB. `last_seen` is updated at most once a day, on unlock, so
+syncing does not churn.
+
+Setting `device-revoked/<16 hex device_id>`, written once by the revoking
+device and never changed:
+
+```rust
+struct DeviceRevocation {
+    version: u8,                  // 1
+    device_id: u64,
+    device_fp: [u8; 32],          // the revoked keys
+    standby_fp: [u8; 32],
+    at: u64,
+    by: u64,                      // revoking device id
+    reason: u8,                   // 1 lost or stolen, 2 retired, 3 other
+    sig: Vec<u8>,                 // revoker's device signature, context secret-vault/device-revoke/v1
+}
+```
+
+Revocation is a separate name so a concurrent `last_seen` update cannot win
+the settings merge (format.md 5.2) over a revocation: once
+`device-revoked/<id>` exists, the device is revoked whatever `device/<id>`
+says. Only someone with the current vault key can write either, and the
+revoked device no longer has it.
+
+### 3.4 Identity succession (sharing identity rotation)
+
+```rust
+struct Succession {
+    version: u8,                  // 1
+    old_fp: [u8; 32],
+    new: Vec<u8>,                 // new encoded PublicIdentity
+    at: u64,
+    sig_old: Vec<u8>,             // old identity, context secret-vault/identity-succession/v1
+    sig_new: Vec<u8>,             // new identity, same context
+}
+```
+
+Stored in each affected collection as setting `succession/<hex old fp[0..16]>`
+(written by the collection owner) and sent to owners of other collections by
+the person (by any channel, as a card).
+
+## 4. Protocol
+
+### 4.1 Enrol (every device, once, on the first unlock after upgrade)
+
+1. Make `device_seed` and `standby_seed`; seal and store (3.2).
+2. Write `device/<id>`; sync.
+3. Cache every non-revoked device's `standby_pub` in state file
+   `standby-keys` (for checking panic commands while locked; panic-lock.md).
+
+### 4.2 Revoke device D (on device B)
+
+Order matters: access first, then keys, so nothing new reaches D.
+
+1. Fresh factor proof on B.
+2. Write `device-revoked/<D>` (signed by B).
+3. Cloud: `DELETE /v1/m/<own>/devices/<D's cloud id>`; for each collection
+   mailbox the person has access to (shared access, one per person, see
+   sharing.md), register a fresh access for the person, store it in
+   `shared-collections`, delete the old access. For each travel collection
+   (per-device access), delete D's access.
+4. Rotate the vault key (format.md 6.4) with `keep` = every slot B can
+   re-wrap: password, recovery codes typed now, B's own device slots, but **never** the split-recovery
+   and emergency secrets: the revoked device had the body, so they count as
+   exposed and are re-made in step 8. Slots in D's
+   `local_slots` are removed.
+5. Travel collections: remove D's slot, rotate key (travel-mode.md 4.4).
+6. Owned family collections: rotate the collection key (as removing a member,
+   but no member is removed) and re-sign the member list.
+7. Sharing identity: make a new identity, write it to `sharing-identity`,
+   and a `Succession` signed by both. For owned collections: re-sign the
+   member list under the new identity and store the succession. For
+   collections where the person is a member: produce a new sharing card and
+   a message to each owner ("re-add me"); their apps show the succession
+   but **require a voice check** before replacing the member, because D also
+   holds the old identity and could sign a competing succession (4.4).
+8. Split recovery and emergency access: re-make (recovery-split.md 4.5,
+   emergency-access.md 4.6); split holders get new shares.
+9. Cloud admin key: if `api_token` is kept, deploy with a new admin key
+   (`vault cloud update`) and store it; else show the steps.
+10. Mark items "exposed to a revoked device" (a hidden custom field
+    `Vault exposed <device id>` with the revocation time, read by the health
+    page; old versions show it as a hidden field).
+11. Write, sync, and send a revocation signal (panic-lock.md, kind 3) so
+    other devices refresh their caches at once.
+
+### 4.3 Last seen
+
+- Device side: on unlock, if `last_seen` is older than today, update and
+  re-sign the record.
+- Server side: `GET /v1/m/<id>/devices` already returns `lastSeen` (hourly).
+- Display: the newer of the two, labelled with its source; the server's
+  value is untrusted (a hostile server can make a device look active).
+
+### 4.4 Identity succession checks (other people's apps)
+
+A member's or owner's app that sees a succession for a pinned fingerprint:
+
+1. Verify both signatures.
+2. If two different successions for the same old fingerprint exist, refuse
+   both and show "conflicting key change for Asha; check with Asha by voice".
+3. Otherwise show "Asha's key changed; read the new safety code with Asha"
+   and only replace the pinned fingerprint after the user confirms the voice
+   check. Until then the old identity stays pinned and the collection keeps
+   working.
+
+## 5. Compatibility with older versions
+
+- `device/*`, `device-revoked/*` and `succession/*` are settings; older
+  versions keep them without reading. A device still on an older version
+  has no registry entry; the list shows it from the server's device table as
+  "older version, no device key".
+- Revoke uses the existing format.md 6.4 rotation and the existing
+  `retired_keys`, so an older version on another device behaves exactly as
+  after today's `vault revoke`.
+- A collection with a succession setting opens on older versions (settings
+  are ignored); the signed member list's owner is still pinned by
+  fingerprint, so an older member's app refuses a list signed by the new
+  owner identity until that member upgrades. The owner is told which members
+  are on older versions (from their last activity, if known) before rotating.
+
+## 6. Threat model
+
+| Actor | Attack | Protection | Residual risk |
+| --- | --- | --- | --- |
+| Thief of a device (A1) who also gets the password | Keeps reading new data | Revoke: server access gone, vault and collection keys rotated, retired keys refuse its copies | Everything it already had; the checklist tells the user what to change |
+| Revoked device | Writes an "un-revoke" record | Needs the new vault key; `device-revoked/*` is never removed by a merge | None |
+| Revoked device | Signs a competing identity succession | Two successions → refused; voice check required to accept even one | Users who skip the voice check |
+| Revoked device | Issues panic commands | Standby key revoked; panic-lock checks the registry | A locked device that has not synced since the revocation (it does not know yet); effect is only a lock |
+| Hostile server (A7) | Lies about last seen, keeps a revoked token working | Last seen labelled by source; a token only ever gives ciphertext; keys are rotated regardless | Revoked device may keep downloading new ciphertext it cannot open |
+| Someone with the vault key (A3/A4 on any device) | Adds a fake device record | They already have everything; records carry device signatures, so they cannot forge another device's | As today |
+| Attacker forging "exposed" marks | Nuisance | Only key holders can write | Accepted |
+
+## 7. Quantum safety
+
+- Registry and revocation signatures: ML-DSA-65 + Ed25519, both required.
+- Device X-Wing key (ML-KEM-768 + X25519) for travel collections.
+- Sealed seed files: symmetric (HKDF, XChaCha20-Poly1305). The hardware
+  part may use classical ECC inside (Secure Enclave P-256, TPM session salt),
+  which only matters for an attacker who also has the vault key (it is mixed
+  in) or the device itself; same as format.md 4.2.
+- Server tokens: random 256-bit, TLS possibly classical (A6 cloud row).
+
+## 8. Failure and recovery cases
+
+| Case | Behaviour |
+| --- | --- |
+| Revoke interrupted after step 2 | Steps are idempotent; the next unlock on B resumes from a `revoke-in-progress` state record in B's state directory |
+| Server unreachable during revoke | Key rotations still happen locally and sync later; the device list shows "server access not yet removed" until it is |
+| Revoking the device you are on | Refused; use another device, or "Forget this device" (deletes local state and its own server token) |
+| Last remaining device | Revoking others is fine; revoking all is refused |
+| Seed file lost (state directory wiped) | New seeds, new record with `key_epoch + 1`; the old record's keys are replaced |
+| Collection owner on an older version | Member identity succession waits until the owner upgrades; the member stays in with the old identity, still known to D (warned) |
+
+## 9. Tests
+
+- Vectors: device and standby keys from a fixed seed; fingerprints; a
+  signed record; a signed revocation (deterministic ML-DSA).
+- Merge: concurrent `last_seen` update and revocation in any order → revoked.
+- Revoke end-to-end in `vaultd` tests with three simulated devices and a
+  `wrangler dev` server: D's token rejected, D's copy refused (retired
+  key), collections re-keyed, identity succession present, exposed marks set.
+- Succession: valid, one signature bad, two conflicting, voice-check gate.
+- Older-version compatibility: golden file from the current release opens
+  after a revoke made by the new code, and vice versa.
+
+## 10. Implementation plan
+
+1. **Device keys** — `crates/vault-core/src/device.rs` (new; `Identity`
+   generalized with a prefix in `identity.rs`), sealed seed format; vectors.
+2. **Hardware sealing** — `crates/vault-hw/src/{tpm2.rs,wintpm.rs,enclave.rs}`
+   reuse; `crates/vaultd/src/store.rs` state files.
+3. **Registry** — `vaultd` writes and reads `device/*`, `device-revoked/*`;
+   `vault devices` list and rename (`crates/vault-cli/src/devices.rs`, new);
+   IPC `Devices`, `DeviceRename`.
+4. **Revoke device** — `vaultd` orchestration (`DeviceRevoke`), reusing
+   `Vault::revoke`, `vault-cloud` token calls, collection rotation in
+   `crates/vault-core/src/collection.rs`.
+5. **Identity succession** — `collection.rs` and `crates/vaultd/src/shared.rs`
+   accept-with-voice-check; GUI prompts in `crates/vault-gui/src/app/sharing.rs`.
+6. **Desktop and phones** — `crates/vault-gui/src/app/devices.rs` (new),
+   `crates/vault-mobile/src/manage.rs`.
+
+## 11. Open questions
+
+- Should revoking a device **always** rotate the sharing identity? It costs
+  every family member a voice check; skipping it leaves the lost device able
+  to read new items in collections the person is a member of until the owner
+  acts.
+- Is a day the right resolution for last seen (privacy versus usefulness)?
+- Should a device that has not been seen for, say, 180 days be suggested for
+  revocation?

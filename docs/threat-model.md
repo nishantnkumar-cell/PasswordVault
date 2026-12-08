@@ -23,6 +23,11 @@ This document is versioned with the code. Any change to the format, IPC, or fact
 - **A4, root or kernel attacker** on a running machine.
 - **A5, file tamperer.** Can modify the vault file at rest (shared folder, backup medium, the synced copy in a cloud folder) but does not know the factors.
 - **A6, future quantum adversary** recording ciphertext today.
+- **A10, trusted people**: holders of split-recovery shares and emergency
+  contacts (designed, docs/design/). Trusted with a part of access, not all of it.
+- **A11, examiner of an unlocked device**: someone who makes the person unlock
+  a device and may know the master password (border check, coercion,
+  theft while open). Designed for under travel mode and panic lock.
 
 ## 3. Trust boundaries
 
@@ -42,7 +47,7 @@ This document is versioned with the code. Any change to the format, IPC, or fact
 
 ## 5. Threats and mitigations
 
-Status: **M** = mitigated by the design, **P** = partially mitigated, **A** = accepted residual risk.
+Status: **M** = mitigated by the design, **P** = partially mitigated, **A** = accepted residual risk, **Designed** = a design in [docs/design/](design/README.md) covers it; nothing is built yet.
 
 ### A1, offline thief
 
@@ -153,6 +158,15 @@ The attacker copies the vault file today (for example from a sync folder or a ba
 | Cloud sync (docs/cloud-sync.md) | Ciphertext and random tokens over TLS. A recorded TLS session could be decrypted later if its key exchange was classical (rustls offers the X25519MLKEM768 hybrid; whether it is used depends on Cloudflare's edge), but it carries only the encrypted vault file and tokens | M for the vault; tokens accepted |
 | Shared collections (docs/sharing.md) | Collection key wrapped per member with X-Wing (ML-KEM-768 + X25519); member list signed with ML-DSA-65 + Ed25519, both halves required. Breaking one of the two algorithms is not enough | M |
 | Device enrollment, phone pairing, hybrid post-quantum release signing (release downloads already carry GitHub build attestations) | Not built. Must use hybrid PQ when built: X-Wing for key transport, ML-DSA-65 + Ed25519 for signatures (brief section 11) | Open |
+| Split recovery shares ([recovery-split.md](design/recovery-split.md)) | Shamir over GF(256), information-theoretic; shares travel in X-Wing boxes signed ML-DSA-65 + Ed25519 | Designed |
+| Emergency access package ([emergency-access.md](design/emergency-access.md)) | Sealed under HKDF(X-Wing secret ‖ server-held 256-bit release secret); signed hybrid | Designed |
+| Device keys, registry, revocation ([device-management.md](design/device-management.md)) | ML-DSA-65 + Ed25519 signatures, X-Wing device keys | Designed |
+| Panic lock signals ([panic-lock.md](design/panic-lock.md)) | Hybrid signatures only; nothing secret | Designed |
+| Activity log ([activity-log.md](design/activity-log.md)) | Inside the vault (symmetric); segments signed hybrid | Designed |
+| Travel collections ([travel-mode.md](design/travel-mode.md)) | Keys wrapped to device X-Wing keys; lists signed hybrid | Designed |
+| Sealed items ([item-reauth.md](design/item-reauth.md)) | FIDO2 hmac-secret (symmetric) + HKDF + AEAD; CTAP bus ECDH as for the FIDO2 slot | Designed |
+| Secure send links ([secure-send.md](design/secure-send.md)) | Random 256-bit key in the URL fragment, no public-key step; only as safe as the channel that carries the link | Designed |
+| Breach filter, release rebuilds ([vault-health.md](design/vault-health.md), [reproducible-builds.md](design/reproducible-builds.md)) | Hybrid-signed files; SHA-256 | Designed |
 
 ### A8, members of a shared collection
 
@@ -189,6 +203,31 @@ Status shows what the design requires.
 | Same-user malware asks `vaultd` for signatures | As A3: it must be paired and still pass the window, which shows the website. A user who approves without reading is not protected | P |
 | The vault is stolen or its password known | As A1: every passkey in it can be used, with no second factor. The key never leaves `vaultd` for a client | A |
 | The extension's access to all websites is abused | Off until the user turns it on; the script touches only `navigator.credentials` | Required |
+
+### Designed features (docs/design)
+
+Threats that the designs in [docs/design/](design/README.md) address. Each
+design has its own full table; these rows point at them. Status becomes M, P
+or A when the feature is built and tested.
+
+| Threat | Mitigation (design) | Status |
+| --- | --- | --- |
+| A10: one share holder, or fewer than k together, learn the recovery secret | Shamir k-of-n shares reveal nothing below k ([recovery-split.md](design/recovery-split.md)) | Designed |
+| A10: k holders collude, or someone talks holders into releasing shares | Trust the owner gives; safety-code check of each request; release logged ([recovery-split.md](design/recovery-split.md)) | Designed (accepted residual) |
+| A10: an emergency contact gets in without waiting | Release secret held by the owner's server, released after the wait unless refused ([emergency-access.md](design/emergency-access.md)) | Designed |
+| A7 + A10: server and emergency contact collude to skip the wait | Not preventable while the server keeps time; the server alone still cannot read ([emergency-access.md](design/emergency-access.md) section 2) | Designed (accepted residual) |
+| A1: a found emergency sheet | Code alone needs the vault file too; sheet made in memory, print caveats shown ([emergency-sheet.md](design/emergency-sheet.md)) | Designed |
+| A11: examiner reads chosen collections on an unlocked device | Travel collections wrapped to device keys; the device's slot removed and key rotated; device key replaced ([travel-mode.md](design/travel-mode.md)) | Designed |
+| A11: older copies of the vault hold items from before they were moved | Snapshots purged; sync-service history outside the app's reach ([travel-mode.md](design/travel-mode.md) 5.1) | Designed (partial) |
+| A3/A11: someone at an unlocked computer reads a high-value item | Ask-again policy; sealed items need a security key ([item-reauth.md](design/item-reauth.md)) | Designed |
+| A4: memory dump of an unlocked vaultd reads sealed items | Sealed fields need the FIDO2 key ([item-reauth.md](design/item-reauth.md)) | Designed |
+| A11: a device is taken while unlocked | Signed panic lock from any other device, replay-protected ([panic-lock.md](design/panic-lock.md)) | Designed (offline devices not reached) |
+| A5/A7/A3: misuse goes unnoticed or history is edited | Per-device hash-chained, signed, synced activity log ([activity-log.md](design/activity-log.md)) | Designed (evidence, not prevention) |
+| A1: a lost device keeps keys it knew | Revoke device rotates vault, collection and identity keys and server access ([device-management.md](design/device-management.md)) | Designed |
+| A7: secure-send links read by the server or used up by link-preview bots | Key only in the URL fragment; opening needs a proof from the key and a click ([secure-send.md](design/secure-send.md)) | Designed |
+| A7: secure-send recipient page altered by a hostile server | CSP, SRI, released page hashes and `vault send --check-page` ([secure-send.md](design/secure-send.md)) | Designed (partial) |
+| Network observers learn which passwords are checked for breaches | Offline breach filter; no hashes or prefixes sent; `--online` removed ([vault-health.md](design/vault-health.md)) | Designed |
+| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
 
 ## 6. Memory and process hygiene
 
