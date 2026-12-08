@@ -44,6 +44,9 @@ RUN set -eu; \
         | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' | sort -u); do \
         cp --parents -L "$f" "$r"; \
     done; \
+    # workerd will not start without a system CA bundle (the server itself
+    # makes no outbound connections).
+    install -D -m 644 /etc/ssl/certs/ca-certificates.crt "$r/etc/ssl/certs/ca-certificates.crt"; \
     printf 'vault-sync:x:10001:10001::/data:/nonexistent\n' > "$r/etc/passwd"; \
     printf 'vault-sync:x:10001:\n' > "$r/etc/group"; \
     "$r/usr/local/bin/workerd" --version
@@ -52,7 +55,7 @@ FROM scratch
 COPY --from=build /rootfs/ /
 # /data itself owned by the server's user, so a new volume is writable.
 COPY --from=build --chown=10001:10001 /datadir/ /
-ENV PATH=/usr/local/bin
+ENV PATH=/usr/local/bin SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 USER 10001:10001
 VOLUME /data
 EXPOSE 8443
