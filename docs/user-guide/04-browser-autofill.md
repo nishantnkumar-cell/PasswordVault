@@ -114,7 +114,7 @@ Three tabs run along the bottom:
 | --- | --- |
 | **This site** | The logins, passkeys, cards and addresses for the page you are on. |
 | **Generator** | Make a new password for a sign-up or change-password form. |
-| **Settings** | Turn on suggestions in pages, offers to save logins and passkeys. |
+| **Settings** | Turn on suggestions in pages, offers to save logins and passkeys, or turn off phishing warnings. |
 
 ## Fill a login
 
@@ -247,6 +247,75 @@ Nothing is offered when the login is already saved exactly as typed, while
 the vault is locked, or on plain `http` pages (except `localhost`). Logins
 are never saved without you clicking **Save login**. The offer waits two
 minutes at most.
+
+## Phishing warnings
+
+A phishing site copies a real one and hopes you type your password into it.
+Secret Vault checks every page against the sites you have saved logins for,
+and warns you when something is off.
+
+**Lookalike sites.** When a page's address looks like one of your saved
+sites but is a different site, the plugin never fills that site's login
+there, and warns: *This is not paypal.com*. It catches:
+
+- letters from other alphabets that look the same, such as a Cyrillic `а` in
+  `аpple.com` (often shown as `xn--pple-43d.com`);
+- digits for letters and similar swaps: `paypa1.com`, `micros0ft.com`,
+  `rnicrosoft.com` (`rn` for `m`);
+- one or two letters off: `paypall.com`, `microsfot.com` (for names of five
+  letters or more);
+- your saved site's name in front of another site, or as a word of its name:
+  `paypal.com.evil.example`, `accounts-google.com.example`,
+  `paypal-secure.com`.
+
+If you have logins saved for two sites that look alike, both warn: *This site
+looks like paypal.com*. One of them may be a fake, so check the address.
+
+**Where you see it.** The Secret Vault button in the toolbar turns red with
+**!**, a notification names the real site (if you allowed notifications), and the popup shows the warning at
+the top of **This site**. Nothing appears inside the web page itself, so the
+site cannot see or hide the warning, or learn anything about your vault
+from it.
+
+**Pages with no name or no https.** A page whose address is a bare IP
+address (`https://192.0.2.7`), or that is plain `http` (except `localhost`),
+gets a warning too, and no login is filled there unless you saved one for
+exactly that address. An address that mixes alphabets is flagged even when
+it looks like none of your sites.
+
+**A password from another site.** When you type or paste a password by hand
+and it is the one saved for another site, you get the same red **!** and a
+notification: *This is your password for paypal.com. Is this really
+paypal.com?* If it isn't, don't sign in, and change that password on the
+real site. You get no warning when the same password is also saved for the
+site you are on, unless that site looks like the other one.
+
+**Saving a login on a lookalike.** If you have **Offer to save logins** on
+and save a login on a page that looks like one of your saved sites, a Secret
+Vault window asks first, naming the page and the site it looks like. Allow
+only if you are sure the page is real.
+
+Both warnings are on to start with. To turn them off, open **Settings** and
+turn off **Phishing warnings**. They work once you have given the access to
+websites that **Suggestions in pages**, **Offer to save logins** or
+**Passkeys** asks for; without it, only the popup checks the page you open
+it on. Notifications are optional: the browser asks when you turn the
+warnings on, or press **Also notify me** under a warning in the popup.
+Without them you still get the red **!** and the popup banner.
+
+Things to know:
+
+- Only your own typing is checked, a moment after you stop, at most a few
+  times per page and site. Passwords the plugin fills are not checked. A
+  page can still change the field as you type; it learns nothing either
+  way, because nothing it can see depends on the answer.
+- A warning can be wrong. A company that uses several names (for example
+  `paypal-community.com` next to `paypal.com`) can look like a lookalike,
+  and two unrelated sites can be a letter apart. If you are sure, sign in
+  as usual, copying the password from the Secret Vault app if you need it.
+- The same name under another ending (`amazon.de` and `amazon.com`) is not
+  flagged: it is usually the same company. Sites under shared addresses such
+  as `github.io` are each their own site.
 
 ## Make a new password
 

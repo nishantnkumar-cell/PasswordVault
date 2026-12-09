@@ -62,6 +62,37 @@ to work yet.
   own server). They only prove who the server is while connecting, so a
   recording can't be opened with them later.
 
+### Warnings about phishing sites and passwords from other sites
+
+- **The browser plugin warns on lookalike sites.** When a page's address
+  looks like a site you have a login for but is a different one (a Cyrillic
+  `а` in `аpple.com`, `paypa1.com`, `rnicrosoft.com`,
+  `paypal.com.evil.example`), the Secret Vault button turns red with **!**, a
+  notification says *This is not paypal.com*, and the popup shows the
+  warning. The vault never fills the real site's login there, even from a
+  search. Two saved sites that look alike both warn. Pages on a bare IP
+  address or plain `http` get a warning too and are filled only with a login
+  saved for exactly that address.
+- **It warns when you type a password saved for another site:** *This is
+  your password for paypal.com. Is this really paypal.com?* Only your own
+  typing is checked.
+- Nothing is shown inside the web page, so a site cannot see, hide or learn
+  from a warning.
+- **Saving a login on a lookalike** asks first, in a Secret Vault window
+  naming both sites.
+- Both are on to start with; turn them off with **Settings**, **Phishing
+  warnings**. They work once you have given the plugin access to websites
+  (for suggestions, save offers or passkeys); without it nothing is checked.
+  Notifications are optional: the popup offers **Also notify me**, and
+  without them you still see the red **!** and the popup banner.
+- How to: [Phishing warnings](user-guide/04-browser-autofill.md#phishing-warnings).
+  Same on Linux, Windows and macOS, in Chrome, Edge and Firefox.
+- Known limits: a company with several names (`paypal-community.com`) or an
+  unrelated site a letter or two from a saved one can be flagged; the
+  warning only stops filling, so you can still sign in by hand. Lookalikes
+  of sites you have no login for, and one-letter changes to names of four
+  letters or fewer, are not caught.
+
 ### Post-quantum signature on the downloads
 
 - **Check that a download really comes from this project**, not only that it
