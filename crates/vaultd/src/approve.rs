@@ -113,12 +113,15 @@ pub struct CardPrompt {
 pub struct LoginPrompt {
     /// The paired client's name. Not verified.
     pub client_name: String,
-    /// Change its password (true), or fill it on another website (false).
+    /// Change its password (true), or fill it on another website (false;
+    /// with `like`, save it as a new login instead).
     pub update: bool,
     /// The login's title and username.
     pub item: String,
     /// The page, as the browser reported it.
     pub origin: String,
+    /// The saved site the page looks like (saving a login there).
+    pub like: Option<String>,
     /// The connecting process's executable, as the OS reports it.
     pub program: Option<String>,
 }
@@ -323,11 +326,18 @@ impl Approver for Helper {
                 cmd.arg("--client")
                     .arg(&p.client_name)
                     .arg("--login")
-                    .arg(if p.update { "update" } else { "fill" })
+                    .arg(match (p.update, &p.like) {
+                        (true, _) => "update",
+                        (false, Some(_)) => "save",
+                        (false, None) => "fill",
+                    })
                     .arg("--item")
                     .arg(&p.item)
                     .arg("--origin")
                     .arg(&p.origin);
+                if let Some(like) = &p.like {
+                    cmd.arg("--like").arg(like);
+                }
                 &p.program
             }
             Prompt::App(p) => {

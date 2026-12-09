@@ -10,8 +10,9 @@ use vault_core::item::{ItemData, UrlEntry};
 use vault_core::origin::MatchMode;
 use vault_core::totp::TotpConfig;
 use vault_ipc::{
-    ClientScope, ClientToken, Envelope, GenerateOptions, ImportFormat, PasskeyRefusal, Request,
-    Response, Secret, SlotId, UnlockMethod, UserVerification, read_frame, write_frame,
+    ClientScope, ClientToken, Envelope, GenerateOptions, ImportFormat, Lookalike, PageWarning,
+    PasskeyRefusal, Request, Response, Secret, SlotId, UnlockMethod, UserVerification, read_frame,
+    write_frame,
 };
 use vaultd::approve::{
     Approver, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt,
@@ -2448,4 +2449,209 @@ fn the_browser_searches_fills_elsewhere_and_saves_logins() {
         panic!("expected Item")
     };
     assert_eq!(item.password, changed);
+}
+
+/// Phishing defence through the browser's token: a lookalike page is named
+/// with the real site and gets no login, even through the window; a
+/// password typed on another site is recognized, and those checks are
+/// rate-limited.
+#[test]
+fn the_browser_is_warned_about_lookalikes_and_reused_passwords() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d) = start_daemon(dir.path(), server::current_user(), Duration::from_secs(600));
+    let window = Arc::new(Answers::default());
+    d.lock().unwrap().set_approver(window.clone());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    let mut browser = C::new(&sock);
+    let Response::Paired { token } = browser.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Autofill,
+        method: Some(pw()),
+    }) else {
+        panic!("expected Paired")
+    };
+    browser.token = Some(token);
+    let Response::ItemSaved { id: paypal } = owner.ok(Request::PutItem {
+        id: None,
+        item: login("PayPal", "https://www.paypal.com"),
+    }) else {
+        panic!("expected ItemSaved")
+    };
+    let check = |c: &mut C, origin: &str| match c.ok(Request::CheckPage {
+        origin: origin.into(),
+    }) {
+        Response::PageCheck(w) => w,
+        _ => panic!("expected PageCheck"),
+    };
+    assert_eq!(check(&mut browser, "https://www.paypal.com"), None);
+    assert_eq!(check(&mut browser, "https://history.paypal.com"), None);
+    assert_eq!(check(&mut browser, "https://example.net"), None);
+    assert_eq!(
+        check(&mut browser, "https://paypa1.com"),
+        Some(PageWarning::Lookalike {
+            saved: "paypal.com".into(),
+            why: Lookalike::Confusable,
+            also_saved: false,
+        })
+    );
+    assert_eq!(
+        check(&mut browser, "https://192.0.2.7"),
+        Some(PageWarning::IpAddress)
+    );
+
+    // Not even the window is offered on a lookalike.
+    let refused = browser.err(Request::GetForFillElsewhere {
+        id: paypal,
+        origin: "https://paypa1.com".into(),
+    });
+    assert!(refused.contains("paypal.com"), "{refused}");
+    assert!(window.asked.lock().unwrap().is_empty());
+    assert!(
+        browser
+            .err(Request::GetForFill {
+                id: paypal,
+                origin: "https://paypa1.com".into(),
+            })
+            .contains("not bound")
+    );
+
+    // Reuse: only another site's password is reported, and only its site.
+    let reuse = |c: &mut C, origin: &str, typed: &str| match c.ok(Request::CheckReuse {
+        origin: origin.into(),
+        password: s(typed),
+    }) {
+        Response::Reused(site) => site,
+        _ => panic!("expected Reused"),
+    };
+    let saved = "x".repeat(18);
+    assert_eq!(
+        reuse(&mut browser, "https://paypa1.com", &saved).as_deref(),
+        Some("paypal.com")
+    );
+    assert_eq!(reuse(&mut browser, "https://www.paypal.com", &saved), None);
+    assert_eq!(
+        reuse(&mut browser, "https://paypa1.com", &"y".repeat(18)),
+        None
+    );
+
+    // Saving a login on the lookalike needs the window, which names both
+    // sites; said no, nothing is saved.
+    let save_here = || Request::SaveLogin {
+        origin: "https://paypa1.com".into(),
+        title: "PayPal".into(),
+        username: "test-user".into(),
+        password: s(&saved),
+    };
+    // Said yes: saved, and both sites now warn about each other.
+    window.yes.lock().unwrap().push(true);
+    let Response::ItemSaved { id: fake } = browser.ok(save_here()) else {
+        panic!("expected ItemSaved")
+    };
+    match window.asked.lock().unwrap().pop().unwrap() {
+        Prompt::Login(p) => {
+            assert_eq!(p.like.as_deref(), Some("paypal.com"));
+            assert_eq!(p.origin, "https://paypa1.com");
+            assert!(!p.update);
+        }
+        other => panic!("unexpected window {other:?}"),
+    }
+    let pair = |saved: &str| {
+        Some(PageWarning::Lookalike {
+            saved: saved.into(),
+            why: Lookalike::Confusable,
+            also_saved: true,
+        })
+    };
+    assert_eq!(
+        check(&mut browser, "https://paypa1.com"),
+        pair("paypal.com")
+    );
+    assert_eq!(
+        check(&mut browser, "https://www.paypal.com"),
+        pair("paypa1.com")
+    );
+    // Each site's own login still fills; the other's never does.
+    assert!(matches!(
+        browser.ok(Request::GetForFill {
+            id: fake,
+            origin: "https://paypa1.com".into(),
+        }),
+        Response::Item { .. }
+    ));
+    assert!(matches!(
+        browser.ok(Request::GetForFill {
+            id: paypal,
+            origin: "https://www.paypal.com".into(),
+        }),
+        Response::Item { .. }
+    ));
+    assert!(
+        browser
+            .err(Request::GetForFillElsewhere {
+                id: paypal,
+                origin: "https://paypa1.com".into(),
+            })
+            .contains("paypal.com")
+    );
+    // The password is saved on paypa1.com too, which does not hide the warning.
+    assert_eq!(
+        reuse(&mut browser, "https://paypa1.com", &saved).as_deref(),
+        Some("paypal.com")
+    );
+
+    // Limits are per site: one site using up its checks leaves the others.
+    for _ in 0..6 {
+        reuse(&mut browser, "https://sub.example.net", "guess");
+    }
+    let limited = browser.err(Request::CheckReuse {
+        origin: "https://other.example.net".into(),
+        password: s(&saved),
+    });
+    assert!(limited.contains("too many"), "{limited}");
+    assert_eq!(
+        reuse(&mut browser, "https://paypa1.com", &saved).as_deref(),
+        Some("paypal.com")
+    );
+    // ...and an overall cap keeps many sites from being a guessing tool.
+    let mut refused = 0;
+    for i in 0..20 {
+        if let Response::Error(_) = browser.call(Request::CheckReuse {
+            origin: format!("https://site{i}.example"),
+            password: s("guess"),
+        }) {
+            refused += 1;
+        }
+    }
+    assert!(refused > 0, "the overall cap");
+
+    // Page checks: answered from the cache, and limited per site otherwise.
+    for i in 0..30 {
+        check(&mut browser, &format!("https://s{i}.evil.example"));
+    }
+    let limited = browser.err(Request::CheckPage {
+        origin: "https://s30.evil.example".into(),
+    });
+    assert!(limited.contains("too many"), "{limited}");
+    check(&mut browser, "https://s0.evil.example");
+    check(&mut browser, "https://example.org");
+
+    // Said no: nothing is saved.
+    window.yes.lock().unwrap().push(false);
+    assert!(
+        browser
+            .err(Request::SaveLogin {
+                origin: "https://paypa1.com".into(),
+                title: "PayPal".into(),
+                username: "someone-else".into(),
+                password: s(&saved),
+            })
+            .contains("not saved")
+    );
+    let Response::Items(here) = browser.ok(Request::FindForOrigin {
+        origin: "https://paypa1.com".into(),
+    }) else {
+        panic!("expected Items")
+    };
+    assert_eq!(here.len(), 1);
 }

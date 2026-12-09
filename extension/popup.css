@@ -88,6 +88,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .note { border-radius: 12px; padding: 12px; }
 .note.good { background: var(--good-soft); }
 .note.warn { background: var(--warn-soft); }
+.note.bad { background: #fdecea; color: #7f1d1d; border-left: 4px solid #c62828; display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+@media (prefers-color-scheme: dark) { .note.bad { background: #3b1212; color: #ffcdd2; } }
 .setting { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; gap: 12px; align-items: flex-start; }
 .setting > div { flex: 1; display: flex; flex-direction: column; gap: 4px; }
 [role=switch] { flex: none; width: 52px; height: 40px; border: 0; background: transparent; padding: 0; display: flex; align-items: center; justify-content: center; }

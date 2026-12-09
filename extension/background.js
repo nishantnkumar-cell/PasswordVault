@@ -6,8 +6,13 @@
 // only after the user confirms in vaultd's own window.
 
 import {
+  ACCESS_FEATURES,
   FEATURES,
   PASSKEY_REQUESTS,
+  featureSettings,
+  pageWarningText,
+  reuseLimiter,
+  reuseWarningText,
   PASSKEY_SITES,
   fromExtensionPage,
   fromPageHelper,
@@ -145,8 +150,14 @@ async function handle(msg) {
       return filled ? { ok: true, filled } : { ok: false, error: "no password field to fill on this page" };
     }
     case "list": {
-      const { origin } = await activeTab();
-      return { ...(await host({ type: "find", origin })), origin };
+      // With what vaultd thinks of the page: a lookalike of a saved site,
+      // an IP address or plain http gets a warning and no fill; and a
+      // password typed here that is saved for another site.
+      const { tab, origin } = await activeTab();
+      const [found, warning] = await Promise.all([host({ type: "find", origin }), pageWarning(tab.url)]);
+      const known = alerts.get(tab.id);
+      const reuse = known?.origin === origin ? (known.reuse ?? null) : null;
+      return { ...found, origin, warning: pageWarningText(warning), reuse };
     }
     case "search":
       return host({ type: "search", query: String(msg.query ?? "") });
@@ -201,7 +212,7 @@ api.runtime.onMessage.addListener((msg, sender, respond) => {
   // The page helper (lib/page-helper.js) reports focus on a login field and
   // logins about to be sent; it never receives a secret.
   const helperOrigin = fromPageHelper(sender, api.runtime.id);
-  if (helperOrigin && ["focus", "submitted"].includes(msg?.type)) {
+  if (helperOrigin && ["focus", "submitted", "typed"].includes(msg?.type)) {
     fromHelper(msg, sender.tab, helperOrigin).then(respond, (e) => respond({ ok: false, error: e.message }));
     return true;
   }
@@ -228,12 +239,13 @@ async function fillAny(id) {
   return filled ? { ok: true, filled } : { ok: false, error: "no visible login form on this page" };
 }
 
-// Settings: what the user turned on (all off to start with). Each needs
-// access to websites; that access is asked for when one is turned on and
-// given back when the last is turned off.
+// Settings: what the user turned on (all off to start with, except the
+// phishing warnings). Each needs access to websites; that access is asked
+// for when one is turned on and given back when the last is turned off.
+// The warnings ride on that access and do not hold on to it.
 async function settings() {
   const stored = await api.storage.local.get(["features", "migrated"]);
-  const features = { ...Object.fromEntries(FEATURES.map((f) => [f, false])), ...(stored.features ?? {}) };
+  const features = featureSettings(stored.features);
   const access = await api.permissions.contains({ origins: PASSKEY_SITES });
   if (!stored.migrated) {
     // Before these settings, granting access was what turned passkeys on.
@@ -248,7 +260,7 @@ async function setFeature(feature, on) {
   const { features } = await settings();
   features[feature] = on;
   await api.storage.local.set({ features });
-  if (!Object.values(features).some(Boolean)) await api.permissions.remove({ origins: PASSKEY_SITES }).catch(() => {});
+  if (!ACCESS_FEATURES.some((f) => features[f])) await api.permissions.remove({ origins: PASSKEY_SITES }).catch(() => {});
   await syncScripts();
   return { ok: true, features };
 }
@@ -260,14 +272,14 @@ const SCRIPTS = {
     { id: "passkey-bridge", js: ["lib/passkey-bridge.js"] },
     { id: "passkey-page", js: ["lib/passkey-page.js"], world: "MAIN" },
   ],
-  helper: [{ id: "page-helper", js: ["lib/page-helper.js"], runAt: "document_idle" }],
+  helper: [{ id: "page-helper", js: ["lib/reuse-guard.js", "lib/page-helper.js"], runAt: "document_idle" }],
 };
 
 async function matchScripts() {
   const { features, access } = await settings();
   const want = [];
   if (access && features.passkeys) want.push(...SCRIPTS.passkeys);
-  if (access && (features.suggestions || features.save)) want.push(...SCRIPTS.helper);
+  if (access && (features.suggestions || features.save || features.warnings)) want.push(...SCRIPTS.helper);
   const ids = [...SCRIPTS.passkeys, ...SCRIPTS.helper].map((s) => s.id);
   const have = await api.scripting.getRegisteredContentScripts({ ids });
   if (have.length) await api.scripting.unregisterContentScripts({ ids: have.map((s) => s.id) });
@@ -309,6 +321,7 @@ const SAVE_WAIT_MS = 120_000;
 
 async function fromHelper(msg, tab, origin) {
   const { features } = await settings();
+  if (msg.type === "typed") return typedPassword(msg, tab, origin, features);
   if (msg.type === "focus") {
     if (!features.suggestions || (await dismissed("noSuggestions", origin))) return { ok: true, show: false };
     const status = await host({ type: "status" });
@@ -353,7 +366,97 @@ async function offerNeeded(entry) {
 
 // After a sign-in page sends its form the tab usually loads a new page: the
 // helper there asks whether a save offer is waiting for it.
-api.tabs.onRemoved.addListener((tabId) => pending.delete(tabId));
+api.tabs.onRemoved.addListener((tabId) => {
+  pending.delete(tabId);
+  alerts.delete(tabId);
+});
+
+// --- Phishing warnings ---------------------------------------------------
+//
+// vaultd decides (lookalikes of saved sites, IP addresses, plain http, and
+// passwords saved for another site). The warning is shown only where the
+// page cannot see it: a red "!" on the toolbar button for that tab, the
+// popup, and a browser notification. Nothing in the page changes, and the
+// page helper gets the same answer whatever vaultd said, so no page can
+// learn anything about the vault from a warning.
+
+/** Page checks one tab may ask for per minute. */
+const TAB_CHECKS = 20;
+
+// The warnings of each tab, until it loads another page.
+const alerts = new Map();
+const reuseAllowed = reuseLimiter();
+// Page checks per tab: one tab redirecting through many sites cannot use up
+// vaultd's overall limit (120 a minute) and silence the warnings of others.
+const tabChecksAllowed = reuseLimiter({ max: TAB_CHECKS, overall: Infinity, windowMs: 60_000, gapMs: 0 });
+
+/** What vaultd says about a page, or null. */
+async function pageWarning(url) {
+  const origin = originOf(url);
+  if (!origin) return null;
+  const r = await host({ type: "check", origin });
+  return r.ok ? r.warning : null;
+}
+
+async function raise(tabId, origin, kind, text) {
+  const known = alerts.get(tabId);
+  const entry = known?.origin === origin ? known : { origin };
+  const already = entry[kind]?.body === text.body;
+  entry[kind] = text;
+  alerts.set(tabId, entry);
+  // The browser clears a tab's badge when it loads a page: set it each time.
+  await api.action?.setBadgeBackgroundColor?.({ tabId, color: "#c62828" }).catch(() => {});
+  await api.action?.setBadgeText?.({ tabId, text: "!" }).catch(() => {});
+  // One notification per warning while the tab stays on this site, and
+  // only if the user gave the optional permission (the popup offers it).
+  if (already || !api.notifications) return;
+  const allowed = await api.permissions.contains({ permissions: ["notifications"] }).catch(() => false);
+  if (!allowed) return;
+  await api.notifications
+    .create(`secret-vault-${tabId}-${kind}`, {
+      type: "basic",
+      iconUrl: api.runtime.getURL("icons/icon-128.png"),
+      title: `Secret Vault: ${text.title}`,
+      message: `${new URL(origin).host}: ${text.body}`,
+      priority: 2,
+    })
+    .catch(() => {});
+}
+
+// A new page in a tab: its warnings go, and vaultd looks at the new one.
+api.webNavigation?.onCommitted.addListener(async ({ tabId, frameId, url }) => {
+  if (frameId !== 0) return;
+  const origin = originOf(url);
+  if (alerts.get(tabId)?.origin !== origin) {
+    alerts.delete(tabId);
+    await api.action?.setBadgeText?.({ tabId, text: "" }).catch(() => {});
+  }
+  if (!origin) return;
+  // Only while the user has given access to websites: without it, the
+  // plugin sends vaultd nothing about the pages visited.
+  const { features, access } = await settings();
+  if (!features.warnings || !access) return;
+  if (!tabChecksAllowed(tabId)) return;
+  const text = pageWarningText(await pageWarning(url));
+  if (text) await raise(tabId, origin, "page", text);
+});
+
+// A password the user typed into a page (lib/reuse-guard.js decides when).
+// The helper's answer never depends on the result.
+function typedPassword(msg, tab, origin, features) {
+  const ok = { ok: true };
+  if (!features.warnings || typeof msg.secret !== "string" || !msg.secret || msg.secret.length > 1000) return ok;
+  if (!reuseAllowed(origin)) return ok;
+  const secret = msg.secret;
+  (async () => {
+    const r = await host({ type: "reuse", origin, secret });
+    if (!r.ok || !r.site) return;
+    // Still the same page?
+    const now = await api.tabs.get(tab.id).catch(() => null);
+    if (originOf(now?.url) === origin) await raise(tab.id, origin, "reuse", reuseWarningText(r.site));
+  })().catch(() => {});
+  return ok;
+}
 
 async function fromSuggest(msg, tab) {
   const origin = originOf(tab?.url);

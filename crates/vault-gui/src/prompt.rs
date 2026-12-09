@@ -38,11 +38,14 @@ pub enum Ask {
     FillCard { card: String, origin: String },
     /// Fill a login saved for another website into a page on `origin`
     /// (`update` false), or change a login's password to one a page on
-    /// `origin` sent (`update` true). `item` describes the login.
+    /// `origin` sent (`update` true). `item` describes the login. With
+    /// `like`, the page looks like that saved site: the login is saved there
+    /// (new, or `update`) only if the user is sure.
     Login {
         update: bool,
         item: String,
         origin: String,
+        like: Option<String>,
     },
     /// Use the key titled `key`, for `purpose`.
     Use { key: String, purpose: String },
@@ -154,6 +157,7 @@ impl Request {
         let mut command = None;
         let mut login = None;
         let mut item = None;
+        let mut like = None;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -163,6 +167,7 @@ impl Request {
                 "--fill-card" => card = Some(val()?),
                 "--login" => login = Some(val()?),
                 "--item" => item = Some(val()?),
+                "--like" => like = Some(val()?),
                 "--origin" => origin = Some(val()?),
                 "--program" => program = Some(val()?),
                 "--use" => use_key = true,
@@ -211,21 +216,25 @@ impl Request {
             }
             let update = match login.as_str() {
                 "fill" => false,
-                "update" => true,
-                _ => return Err("--login is fill or update".into()),
+                "update" | "save" => login == "update",
+                _ => return Err("--login is fill, update or save".into()),
             };
+            if (login == "save" && like.is_none()) || (login == "fill" && like.is_some()) {
+                return Err("--login save needs --like, and --login fill takes none".into());
+            }
             return Ok(Request {
                 client: client.ok_or("--client is required")?,
                 ask: Ask::Login {
                     update,
                     item: item.ok_or("--item is required")?,
                     origin: origin.ok_or("--origin is required")?,
+                    like,
                 },
                 program,
             });
         }
-        if item.is_some() {
-            return Err("--item needs --login".into());
+        if item.is_some() || like.is_some() {
+            return Err("--item and --like need --login".into());
         }
         let ask = match (scope.as_deref(), card, origin) {
             (Some("autofill"), None, None) => Ask::Pair { autofill: true },
@@ -248,12 +257,23 @@ impl Request {
         match self.ask {
             Ask::Pair { .. } => "Secret Vault: approve pairing",
             Ask::FillCard { .. } => "Secret Vault: fill a card?",
+            Ask::Login { like: Some(_), .. } => "Secret Vault: is this the real site?",
             Ask::Login { update: false, .. } => "Secret Vault: fill a login?",
             Ask::Login { update: true, .. } => "Secret Vault: update a password?",
             Ask::Use { .. } => "Secret Vault: approve key use",
             Ask::App { .. } => "Secret Vault: approve app passwords",
             Ask::Passkey { .. } => "Secret Vault: passkey",
         }
+    }
+}
+
+/// The heading for a login saved or changed on a page that looks like the
+/// saved site `like`.
+fn lookalike_heading(update: bool, item: &str, like: &str) -> String {
+    if update {
+        format!("Change the password of {item} on a site that looks like {like}?")
+    } else {
+        format!("Save {item} on a site that looks like {like}?")
     }
 }
 
@@ -353,6 +373,12 @@ impl Prompt {
                 }
                 Ask::FillCard { card, .. } => format!("Fill {card}?"),
                 Ask::Login {
+                    update,
+                    item,
+                    like: Some(like),
+                    ..
+                } => lookalike_heading(*update, item, like),
+                Ask::Login {
                     update: false,
                     item,
                     ..
@@ -388,6 +414,29 @@ impl Prompt {
                         })
                         .color(theme::TEXT),
                     );
+                }
+                Ask::Login {
+                    update,
+                    origin,
+                    like: Some(like),
+                    ..
+                } => {
+                    wrap(
+                        ui,
+                        RichText::new(format!(
+                            "\u{201c}{}\u{201d} asked to {} for a page on the address \
+                             below. It looks like {like}, where you already have a login, but \
+                             it is a different site:",
+                            r.client,
+                            if *update {
+                                "change this login's password"
+                            } else {
+                                "save this login"
+                            }
+                        ))
+                        .color(theme::TEXT),
+                    );
+                    wrap(ui, RichText::new(origin).monospace().color(theme::INK));
                 }
                 Ask::Login { update, origin, .. } => {
                     wrap(
@@ -536,6 +585,10 @@ impl Prompt {
                     Ask::FillCard { .. } => {
                         "If you didn't just ask to fill a card on this site, choose Deny."
                     }
+                    Ask::Login { like: Some(_), .. } => {
+                        "Phishing sites copy real ones. Allow only if you are sure this is \
+                         not a fake; otherwise choose Deny and leave the page."
+                    }
                     Ask::Login { update: false, .. } => {
                         "Fill it only if you use this login on that website too."
                     }
@@ -627,6 +680,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lookalike_update_says_change_password() {
+        assert!(
+            lookalike_heading(true, "Pay", "paypal.com").starts_with("Change the password of Pay")
+        );
+        assert!(lookalike_heading(false, "Pay", "paypal.com").starts_with("Save Pay"));
+    }
+
+    #[test]
     fn parses_login_windows() {
         let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         let r = Request::from_args(&args(
@@ -640,7 +701,28 @@ mod tests {
                 update: true,
                 item: "Shop".into(),
                 origin: "https://shop.example".into(),
+                like: None,
             }
+        );
+        let r = Request::from_args(&args(
+            "--client browser --login save --item Pay --origin https://paypa1.com --like paypal.com",
+        ))
+        .unwrap();
+        assert_eq!(
+            r.ask,
+            Ask::Login {
+                update: false,
+                item: "Pay".into(),
+                origin: "https://paypa1.com".into(),
+                like: Some("paypal.com".into()),
+            }
+        );
+        assert!(Request::from_args(&args("--client b --login save --item x --origin o")).is_err());
+        assert!(
+            Request::from_args(&args(
+                "--client b --login fill --item x --origin o --like y"
+            ))
+            .is_err()
         );
         assert!(Request::from_args(&args("--client b --login other --item x --origin o")).is_err());
         assert!(Request::from_args(&args("--client b --login fill --item x")).is_err());

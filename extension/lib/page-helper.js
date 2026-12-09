@@ -1,9 +1,10 @@
 // Runs in each https page's top frame, in the extension's isolated world,
-// only while the user has turned on suggestions or save offers. It tells the
-// background script when a login field gets the focus and when a login form
-// is sent, and shows the extension's own pages (suggest.html, save.html) in
-// a frame. It never receives a saved secret: fills come from the background
-// script, as with the popup.
+// only while the user has turned on suggestions, save offers or phishing
+// warnings. It tells the background script when a login field gets the
+// focus, when a login form is sent and when the user typed a password, and
+// shows the extension's own pages (suggest.html, save.html) in a frame. It
+// never receives a saved secret: fills come from the background script, as
+// with the popup. Phishing warnings never appear in the page.
 
 (() => {
   if (window.__secretVaultHelper) return;
@@ -58,12 +59,13 @@
   addEventListener("keydown", (e) => e.key === "Escape" && closePanel(), true);
 
   // --- Suggestions under a login field -----------------------------------
+  // Only for the user's own focus (`isTrusted`), never a page script's.
   let shownFor = null;
   addEventListener(
     "focusin",
     async (e) => {
       const el = e.target;
-      if (!loginField(el) || el === shownFor) return;
+      if (!e.isTrusted || !loginField(el) || el === shownFor) return;
       const r = await send({ type: "focus" });
       if (!r?.show || document.activeElement !== el) return;
       shownFor = el;
@@ -75,6 +77,22 @@
         width: `${width}px`,
         height: "190px",
       });
+    },
+    true,
+  );
+
+  // --- A password saved for another site ----------------------------------
+  // Only the user's own typing or pasting is checked (lib/reuse-guard.js).
+  // Nothing comes back and nothing changes in the page: any warning is on
+  // the toolbar button, in the popup and in a notification.
+  const reuseGuard = globalThis.__secretVaultReuse?.makeReuseGuard({
+    send: (secret) => void send({ type: "typed", secret }),
+  });
+  addEventListener(
+    "input",
+    (e) => {
+      const el = e.target;
+      if (e.isTrusted && reuseGuard && el instanceof HTMLInputElement && el.type === "password") reuseGuard(e, el);
     },
     true,
   );

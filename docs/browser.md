@@ -42,7 +42,7 @@ On an `https` page the popup also offers cards and addresses, but only when the 
 
 These need more than the popup's user gesture, so each is a setting that is
 off until the user turns it on (`FEATURES` in `lib/policy.js`, kept in
-`storage.local`). The first one turned on asks for access to all websites
+`storage.local`; the phishing warnings below are the exception). The first one turned on asks for access to all websites
 (`https://*/*` and `http://localhost/*`); turning the last one off gives that
 access back. Only what is on is registered in pages.
 
@@ -67,6 +67,93 @@ access back. Only what is on is registered in pages.
 - "Not on this site" and "Never for this site" are lists of origins in
   `storage.local`.
 
+## Phishing defence
+
+`vaultd` makes the decisions (`crates/vaultd/src/phishing.rs`); the extension
+only shows them, and only where the page cannot see them. The setting
+**Phishing warnings** (`warnings` in `FEATURES`) is the one that starts on.
+
+- **Page check** (`CheckPage`, host message `check`): the background script
+  sends the tab's origin, from the browser, when a page commits in a tab's
+  top frame (`webNavigation.onCommitted`; only while access to websites is
+  given, and at most 20 a minute per tab, so one tab redirecting through
+  many sites cannot use up `vaultd`'s overall limit) and when the popup
+  opens. `vaultd`
+  compares the page's registrable domain (eTLD+1 under the public suffix
+  list, private section included, with the `psl` crate) with those of every
+  saved login's URL, other than the page's own. The page is a
+  **lookalike** of a saved site when its own label (the part before the
+  public suffix):
+  - has the same UTS #39 skeleton (`unicode-security`), after lowercasing
+    and reading `0` as `o`, `1` and `i` as `l` and `rn` as `m`
+    (`xn--pple-43d.com`, `paypa1.com`, `rnicrosoft.com`): *confusable*;
+  - mixes alphabets beyond UTS #39's highly restrictive level and is within
+    two edits of the saved label: *mixedScript*;
+  - is within one edit (labels of 5 to 7 letters) or two (8 or more) of it,
+    counting a swap of neighbours as one: *typo*. Labels of four letters or
+    fewer allow no edits, and neither do sites under a private suffix
+    (`alice.github.io` and `alic3.github.io` are other people's sites);
+  - or, as a label in front of the page's registrable domain, the saved
+    registrable domain appears (`paypal.com.evil.example`), or the saved
+    label (five letters or more) is one hyphen-separated word of a label in
+    front of it or of the page's own label (`accounts-google.com.example`,
+    `paypal-secure.com`): *brandElsewhere*. Paths are not looked at.
+
+  A label equal to the saved one under another suffix (`amazon.de` for
+  `amazon.com`) is not a lookalike. The check runs even when the page's own
+  site has saved logins: two saved sites that imitate each other
+  (`alsoSaved`) are a warning on both, so a login saved on a lookalike
+  never makes it trusted. Failing those, a page with a login saved for
+  exactly its origin passes; a bare IP address host, plain `http` (other
+  than `localhost`) or an `xn--` label that mixes alphabets is flagged on
+  its own.
+- **Cost and limits**: answers are cached per origin for 30 s (cleared on
+  every write and on lock). Checks that miss the cache are limited to 30 a
+  minute per site (registrable domain) and 120 in all.
+- **Enforcement**: `GetForFill` and `TotpForFill` give a page only logins
+  bound to it (origin policy). On an IP, plain `http` or mixed-alphabet page
+  they need a URL with exactly its origin. `GetForFillElsewhere` refuses
+  any flagged page before its window opens, so another site's login is
+  never filled on a lookalike, even with the user's approval. `SaveLogin`
+  on a lookalike (new login or changed password) goes through `vaultd`'s
+  window, which names the page and the saved site it looks like
+  (`vault-prompt --login save|update --like SITE`).
+- **Password reuse** (`CheckReuse`, host message `reuse`):
+  `lib/reuse-guard.js`, loaded with the page helper, acts only on trusted
+  `input` events (typing, pasting, dropping; never a page script's event or
+  the extension's own fill). It reads the field once, in that event's
+  handler. That does not stop a page from choosing the value checked: its
+  own capture-phase listener, registered first, can change the field before
+  that read. The check is no guessing tool only because nothing the page
+  can observe depends on the answer (below). It checks the value 800 ms
+  after the user stops, for at least
+  6 characters, at most 5 times a page and 3 s apart. The background script
+  allows 10 per origin (taken from the browser's tab data) per 10 minutes,
+  2 s apart, and 30 in all; `vaultd` allows 6 a minute per site and 20 in
+  all. The password travels like a save offer's (helper, background
+  script, native host, `vaultd`), nothing more. `vaultd` keeps only its
+  SHA-256 digest (zeroized on drop), hashes every saved login's password
+  and compares digests with `subtle`'s constant-time equality, going
+  through every login whether or not one matched. It answers the
+  registrable domain of a login saved for another site with that password,
+  or nothing when the same password is also saved for the page's own site,
+  unless the page imitates the site it matched.
+- **Where it shows**: a red `!` badge on the toolbar button for that tab, a
+  banner at the top of the popup's **This site**, and one browser
+  notification per warning while the tab stays on that origin.
+  `notifications` is an optional permission, asked for when the user turns
+  the warnings on or presses **Also notify me** under a warning in the
+  popup; without it, the badge and the banner remain. Nothing is put into
+  the page, and the page
+  helper's answer to `typed` is `{ ok: true }` whatever `vaultd` said, so a
+  page can learn nothing about the vault from a warning. Both checks need
+  access to websites: without it the plugin sends `vaultd` nothing about
+  the pages visited, and the popup alone checks the page it is opened on.
+- **False positives**: companies with several names (`paypal-community.com`)
+  and unrelated names a letter or two apart (between 5 and 7 letters one
+  edit, longer two) are flagged. The warning blocks only filling another
+  site's login; the user can still sign in by hand.
+
 ## Limits
 
 - The master password typed into the popup passes through the extension and the host. Unlocking with `vault unlock` in a terminal avoids that.
@@ -76,4 +163,6 @@ access back. Only what is on is registered in pages.
 
 ## Tests
 
-`npm test` in `extension/` runs the policy and form-matching tests. It needs Node.js 24 (the current LTS) or newer. `test/fill.browser.mjs` loads the extension in Chromium and checks that the login fill fills the real form and none of four decoy fields, and that card and address fills hit the right fields of a checkout form; it needs `playwright-core` and a full Chromium (see the file header).
+`npm test` in `extension/` runs the policy, form-matching and phishing-warning tests (the last drive `background.js` with a stand-in browser and host). It needs Node.js 24 (the current LTS) or newer. `test/fill.browser.mjs` loads the extension in Chromium and checks that the login fill fills the real form and none of four decoy fields, and that card and address fills hit the right fields of a checkout form; it needs `playwright-core` and a full Chromium (see the file header).
+
+`test/phishing.chromium.mjs` (run in CI) loads the extension with a stand-in native host that calls the page a lookalike of `paypal.com` and every typed password the one saved there. It checks that a page script's own `focusin` and `input` events (not trusted) reach nothing, that the lookalike warning and a typed password's warning reach the toolbar badge, and that the page's DOM, watched by a `MutationObserver` from load, never changes. The phishing patterns themselves are a table of real-world cases and true negatives in `phishing.rs`'s unit tests (with private suffixes such as `github.io`, and pairs of saved sites that imitate each other), and `vaultd`'s end-to-end tests check the refusals, the save window on a lookalike and the per-site and overall limits through an autofill token.

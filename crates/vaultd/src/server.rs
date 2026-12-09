@@ -106,6 +106,7 @@ fn login_elsewhere_by_prompt(
         update: false,
         item: approve::clean_name(&describe),
         origin: origin.chars().filter(|c| !c.is_control()).collect(),
+        like: None,
         program: pid.and_then(approve::program_of),
     });
     let answer = approver.approve(&prompt);
@@ -130,12 +131,14 @@ fn save_login_by_prompt(
             id,
             item,
             describe,
+            like,
         }) => {
             let prompt = Prompt::Login(LoginPrompt {
                 client_name: approve::clean_name(&client),
-                update: true,
+                update: id.is_some(),
                 item: approve::clean_name(&describe),
                 origin: origin.chars().filter(|c| !c.is_control()).collect(),
+                like: like.map(|l| approve::clean_name(&l)),
                 program: pid.and_then(approve::program_of),
             });
             let answer = approver.approve(&prompt);
