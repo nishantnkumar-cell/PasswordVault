@@ -23,6 +23,11 @@ This document is versioned with the code. Any change to the format, IPC, or fact
 - **A4, root or kernel attacker** on a running machine.
 - **A5, file tamperer.** Can modify the vault file at rest (shared folder, backup medium, the synced copy in a cloud folder) but does not know the factors.
 - **A6, future quantum adversary** recording ciphertext today.
+- **A10, trusted people**: holders of split-recovery shares and emergency
+  contacts (designed, docs/design/). Trusted with a part of access, not all of it.
+- **A11, examiner of an unlocked device**: someone who makes the person unlock
+  a device and may know the master password (border check, coercion,
+  theft while open). Designed for under travel mode and panic lock.
 
 ## 3. Trust boundaries
 
@@ -42,7 +47,7 @@ This document is versioned with the code. Any change to the format, IPC, or fact
 
 ## 5. Threats and mitigations
 
-Status: **M** = mitigated by the design, **P** = partially mitigated, **A** = accepted residual risk.
+Status: **M** = mitigated by the design, **P** = partially mitigated, **A** = accepted residual risk, **Designed** = a design in [docs/design/](design/README.md) covers it; nothing is built yet.
 
 ### A1, offline thief
 
@@ -65,6 +70,7 @@ Status: **M** = mitigated by the design, **P** = partially mitigated, **A** = ac
 | Threat | Mitigation | Status |
 | --- | --- | --- |
 | Lookalike domain | Full-origin match by default, punycode normalization, homograph warnings | M |
+| Phishing page imitating a saved site (homoglyphs, `paypa1.com`, `rnicrosoft.com`, `paypal.com.evil.example`), on a bare IP or plain `http` | `vaultd` compares the page's registrable domain with every other saved login's (`phishing.rs`, public suffix list including private suffixes): UTS #39 skeletons, mixed-script IDN labels, edit distance 1 to 2 on labels of 5 letters or more (none under private suffixes), the saved name as a label or word in front of another site. Two saved sites that imitate each other both warn. Another site's login is never filled on a flagged page, even through the confirmation window; saving a login there needs `vaultd`'s window naming both sites. A password typed by hand that is saved for another site is warned about (trusted input only, value read once in the event handler (a page's own earlier listener can still change it), debounced, rate-limited per site and overall in the page, the extension and `vaultd`; SHA-256 digests compared in constant time, zeroized). Warnings go only to the toolbar badge, the popup and a notification: nothing in the page depends on vault contents, and page checks are cached and rate-limited per site and per tab, and made only once access to websites is given. Unrelated sites a letter apart and companies with several names can be flagged (false positives); lookalikes of sites with no saved login, or of short names, are not caught | P |
 | Subdomain takeover on a site using eTLD+1 matching | eTLD+1 matching is opt-in per item only | P |
 | Hidden or invisible form harvesting | Fill needs a user gesture; hidden and zero-size fields never filled | M |
 | Cross-origin iframe on a trusted page | Top frame or same-origin frames only; a cross-origin frame is filled only after the user picks its origin in the popup and the browser's permission prompt | M |
@@ -154,6 +160,15 @@ The attacker copies the vault file today (for example from a sync folder or a ba
 | Shared collections (docs/sharing.md) | Collection key wrapped per member with X-Wing (ML-KEM-768 + X25519); member list signed with ML-DSA-65 + Ed25519, both halves required. Breaking one of the two algorithms is not enough | M |
 | Release downloads | `SHA256SUMS.txt` is signed with a hybrid ML-DSA-65 + Ed25519 release key (`SHA256SUMS.txt.sig`, context `secret-vault/release/v1`, the sharing identity's signature construction with release-only key labels, so a release seed is never a sharing identity); `vault verify-release` checks both halves with the public key built into the program, then each file's SHA-256. It covers the Android APK, whose own signature has to stay Android's classical EC/RSA scheme. GitHub build attestations remain as a second, classical check. A release made before the owner set the key, or with RELEASE_SIGNING_SEED unset, has no signature; the seed is a secret of the protected `release` environment (main and v* tags only) and reaches only the signing step; a stolen seed lets an attacker sign until a new key ships in a new release | M |
 | Device enrollment, phone pairing | Not built. Must use hybrid PQ when built: X-Wing for key transport, ML-DSA-65 + Ed25519 for signatures (brief section 11) | Open |
+| Split recovery shares ([recovery-split.md](design/recovery-split.md)) | Shamir over GF(256), information-theoretic; shares travel in X-Wing boxes signed ML-DSA-65 + Ed25519 | Designed |
+| Emergency access package and copy ([emergency-access.md](design/emergency-access.md)) | Copy key sealed under HKDF(X-Wing secret ‖ server-held 256-bit release secret); copy symmetric; both signed hybrid | Designed |
+| Device keys, registry, revocation ([device-management.md](design/device-management.md)) | ML-DSA-65 + Ed25519 signatures, X-Wing device keys | Designed |
+| Panic lock signals ([panic-lock.md](design/panic-lock.md)) | Hybrid signatures only; nothing secret | Designed |
+| Activity log ([activity-log.md](design/activity-log.md)) | Inside the vault (symmetric); segments signed hybrid | Designed |
+| Travel collections ([travel-mode.md](design/travel-mode.md)) | Keys wrapped to device X-Wing keys; lists signed hybrid | Designed |
+| Sealed items ([item-reauth.md](design/item-reauth.md)) | FIDO2 hmac-secret (symmetric) + HKDF + AEAD; CTAP bus ECDH as for the FIDO2 slot | Designed |
+| Secure send links ([secure-send.md](design/secure-send.md)) | Random 256-bit key in the URL fragment, no public-key step; only as safe as the channel that carries the link | Designed |
+| Breach filter, release rebuilds ([vault-health.md](design/vault-health.md), [reproducible-builds.md](design/reproducible-builds.md)) | Files listed in the hybrid-signed SHA256SUMS.txt (ML-DSA-65 + Ed25519); SHA-256 | Designed |
 
 ### A8, members of a shared collection
 
@@ -190,6 +205,39 @@ Status shows what the design requires.
 | Same-user malware asks `vaultd` for signatures | As A3: it must be paired and still pass the window, which shows the website. A user who approves without reading is not protected | P |
 | The vault is stolen or its password known | As A1: every passkey in it can be used, with no second factor. The key never leaves `vaultd` for a client | A |
 | The extension's access to all websites is abused | Off until the user turns it on; the script touches only `navigator.credentials` | Required |
+
+### Designed features (docs/design)
+
+Threats that the designs in [docs/design/](design/README.md) address. Each
+design has its own full table; these rows point at them. Status becomes M, P
+or A when the feature is built and tested.
+
+| Threat | Mitigation (design) | Status |
+| --- | --- | --- |
+| A10: one share holder, or fewer than k together, learn the recovery secret | Shamir k-of-n shares reveal nothing below k ([recovery-split.md](design/recovery-split.md)) | Designed |
+| A10: k holders collude, or someone talks holders into releasing shares | Trust the owner gives; safety-code check of each request; release logged ([recovery-split.md](design/recovery-split.md)) | Designed (accepted residual) |
+| A10: an emergency contact gets in without waiting | Release secret held by the owner's server, released after a 30-day minimum wait unless refused ([emergency-access.md](design/emergency-access.md)) | Designed |
+| A10: an emergency contact writes to the vault, uses the cloud server or signs as the owner | Receives only an encrypted copy of items, never a key, slot secret, token, admin key or identity seed ([emergency-access.md](design/emergency-access.md) section 3) | Designed |
+| A7 + A10: server and emergency contact collude to skip the wait | Not preventable while the server keeps time; the server alone still cannot read ([emergency-access.md](design/emergency-access.md) section 2) | Designed (accepted residual) |
+| A1: a found emergency sheet | Code alone needs the vault file too; sheet made in memory, print caveats shown ([emergency-sheet.md](design/emergency-sheet.md)) | Designed |
+| A11: examiner reads chosen collections on an unlocked device | Travel collections wrapped to device keys; the device's slot removed and key rotated; device key replaced ([travel-mode.md](design/travel-mode.md)) | Designed |
+| A11: older copies of the vault hold items from before they were moved | Snapshots purged; sync-service history outside the app's reach ([travel-mode.md](design/travel-mode.md) 5.1) | Designed (partial) |
+| A3/A11: someone at an unlocked computer reads a high-value item | Ask-again policy; sealed items need a security key ([item-reauth.md](design/item-reauth.md)) | Designed |
+| A1 with an older copy reads an item from before it was sealed | Snapshots and conflict copies purged; remaining copies listed; the person is asked to change the secret ([item-reauth.md](design/item-reauth.md) 5.1) | Designed (partial: backups and sync history) |
+| A4: memory dump of an unlocked vaultd reads sealed items | Sealed fields need the FIDO2 key ([item-reauth.md](design/item-reauth.md)) | Designed |
+| A11: a device is taken while unlocked | Signed panic lock from any other device, replay-protected ([panic-lock.md](design/panic-lock.md)) | Designed (offline devices not reached) |
+| A11 with the password: revokes every other device so their panics are ignored | Locks always obeyed unless settled-revoked; signals never change trust while locked; revoking needs a second factor; mutual revocations become disputes the person resolves ([device-management.md](design/device-management.md) 4.5, [panic-lock.md](design/panic-lock.md) 5.2) | Designed (someone with password and second factor is the owner as far as the vault can tell) |
+| Stolen standby key blocks its issuer's future panics with a huge counter | Counters per key, kind and key epoch, at most 1,024 ahead per signal ([panic-lock.md](design/panic-lock.md) 3.1) | Designed |
+| A11: unhides a travelling device, or enrols a new device to get travel keys | Only a restore by a different unhidden travel device clears hiding; travel devices need a safety-code approval; no automatic slots ([travel-mode.md](design/travel-mode.md) 3.2, 4.6) | Designed |
+| A5/A7/A3: misuse goes unnoticed or history is edited | Per-device hash-chained, signed, synced activity log ([activity-log.md](design/activity-log.md)) | Designed (evidence, not prevention) |
+| A1: local log files reveal which items were read | Crash mirror encrypted under a vault-derived key; locked-time notes hold no item ids ([activity-log.md](design/activity-log.md) 3.4) | Designed |
+| A1: a lost device keeps keys it knew | Revoke device rotates vault, collection and identity keys and server access ([device-management.md](design/device-management.md)) | Designed |
+| A7: secure-send links read by the server or used up by link-preview bots | Key only in the URL fragment; opening needs a proof from the key and a click ([secure-send.md](design/secure-send.md)) | Designed |
+| A7: secure-send recipient page altered by a hostile server | Not preventable by the sender; the Worker is the owner's own, and CSP/SRI stop third-party code, not the server itself ([secure-send.md](design/secure-send.md) 6) | Accepted |
+| Someone with a send link but not its passphrase destroys it by failing | Wrong proofs rate-limited, never delete ([secure-send.md](design/secure-send.md) 4.2) | Designed |
+| Network observers learn which passwords are checked for breaches | Offline breach filter; no hashes or prefixes sent; `--online` removed ([vault-health.md](design/vault-health.md)) | Designed |
+| Local accounts learn checked passwords from filter page reads; a mirror serves an older filter | File 0600 for `vaultd`, whole-block reads with decoys, cache dropped; older filters refused ([vault-health.md](design/vault-health.md) 5) | Designed |
+| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS.txt ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
 
 ## 6. Memory and process hygiene
 

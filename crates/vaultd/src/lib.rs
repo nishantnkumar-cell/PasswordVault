@@ -16,6 +16,7 @@ pub mod logind;
 pub mod macsession;
 pub mod passkeys;
 pub mod pgp;
+pub mod phishing;
 #[cfg(all(feature = "polkit", target_os = "linux"))]
 pub mod polkit;
 #[cfg(all(feature = "secret-service", target_os = "linux"))]

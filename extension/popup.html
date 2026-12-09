@@ -43,6 +43,7 @@
     </header>
 
     <main id="tab-site" class="tab">
+      <div id="warning" class="note bad" role="alert" hidden></div>
       <input id="search" type="search" placeholder="Search your whole vault" aria-label="Search your whole vault" autocomplete="off">
       <div id="results" hidden>
         <h2>Found in your vault</h2>
@@ -80,7 +81,7 @@
     </main>
 
     <main id="tab-settings" class="tab" hidden>
-      <div class="note good">Each of these is off to start with. While it is off, the plugin looks at a page only when you click it.</div>
+      <div class="note good">The first three are off to start with. While they are off, the plugin looks at a page only when you click it.</div>
       <div class="setting">
         <div><b>Suggestions in pages</b><span class="muted">Show your logins under sign-in fields.</span></div>
         <button id="suggestions" role="switch" aria-checked="false" aria-label="Suggestions in pages"><span></span></button>
@@ -94,6 +95,10 @@
         <button id="passkeys" role="switch" aria-checked="false" aria-label="Passkeys"><span></span></button>
       </div>
       <div class="note warn">Turning one on asks your browser for access to all websites.</div>
+      <div class="setting">
+        <div><b>Phishing warnings</b><span id="warnings-text" class="muted">Warn on lookalike sites and when you type a password saved for another site.</span></div>
+        <button id="warnings" role="switch" aria-checked="true" aria-label="Phishing warnings"><span></span></button>
+      </div>
     </main>
 
     <nav aria-label="Popup sections">

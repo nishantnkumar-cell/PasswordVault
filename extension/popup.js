@@ -178,6 +178,12 @@ async function showSite() {
     return;
   }
   $("site-state").textContent = r.origin?.startsWith("https:") ? "Unlocked · secure connection" : "Unlocked";
+  // vaultd flagged this page: a lookalike of a saved site, an IP address or plain http.
+  // And a password typed here that is saved for another site.
+  const shown = [r.warning, r.reuse].filter(Boolean);
+  $("warning").hidden = !shown.length;
+  $("warning").replaceChildren(...shown.flatMap((w) => [el("b", { textContent: w.title }), el("span", { textContent: w.body })]));
+  if (shown.length) offerNotifications($("warning"));
   const passkeys = r.items.filter((i) => i.kind === "passkey");
   const others = r.items.filter((i) => i.kind !== "passkey");
   logins.append(...others.map(loginRow));
@@ -225,6 +231,17 @@ async function refresh() {
   await showSite();
 }
 
+// Notifications are an optional permission, asked for only from a click.
+const requestNotifications = () => api.permissions.request({ permissions: ["notifications"] }).catch(() => false);
+async function offerNotifications(box) {
+  if (await api.permissions.contains({ permissions: ["notifications"] }).catch(() => true)) return;
+  const b = el("button", { className: "small", textContent: "Also notify me" });
+  b.onclick = async () => {
+    if (await requestNotifications()) b.remove();
+  };
+  box.append(b);
+}
+
 // The settings switches. Each needs access to websites, which the browser
 // asks for when one is turned on; passkeys also need a security key, Touch ID
 // or Windows Hello set up for the vault (vaultd says whether one is).
@@ -232,6 +249,21 @@ async function showSettings(status) {
   const r = await ask({ type: "settings" });
   if (!r.ok) return;
   const ready = status?.passkeysReady === true;
+  // Phishing warnings start on and use the access the others were given.
+  const warnings = $("warnings");
+  warnings.setAttribute("aria-checked", String(r.features.warnings));
+  warnings.onclick = async () => {
+    // Turning warnings on (a click) is when the browser may ask about
+    // notifications; without them the badge and this popup still warn.
+    if (!r.features.warnings) await requestNotifications();
+    const done = await ask({ type: "setFeature", feature: "warnings", on: !r.features.warnings });
+    if (!done.ok) return say(done.error);
+    say("Reload any open page to apply this there.");
+    showSettings(status);
+  };
+  $("warnings-text").textContent = r.access
+    ? "Warn on lookalike sites and when you type a password saved for another site."
+    : "Works once one of the settings above gives access to websites.";
   for (const feature of ["suggestions", "save", "passkeys"]) {
     const on = r.features[feature] && r.access;
     const sw = $(feature);

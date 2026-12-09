@@ -130,6 +130,11 @@ jobs:
           npm install --no-save --ignore-scripts playwright-core@1.65.2
           npx playwright-core install --with-deps chromium
           node test/passkey.chromium.mjs
+      # Chromium: phishing warnings never change the page, and a page's own
+      # (untrusted) focus and input events trigger nothing.
+      - name: Phishing warnings in Chromium
+        working-directory: extension
+        run: node test/phishing.chromium.mjs
       # The pretend website passkeys are tried against.
       - run: node --test tools/passkey-test-site/test/*.test.mjs
 
