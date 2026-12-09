@@ -1,18 +1,21 @@
 //! A 32-byte key kept encrypted in memory while it is not in use. On Windows
 //! that is `CryptProtectMemory`, whose key never leaves the kernel, so the
 //! bytes are useless in a crash dump, the page file or a memory scan from
-//! outside the process. Elsewhere the bytes are only zeroized on drop.
+//! outside the process. Everywhere the bytes sit in a locked page of their
+//! own ([`vault_core::SecretVec::hidden`]: on Linux `memfd_secret`, out of
+//! even the kernel's reach, where available) and are wiped on drop.
 
-use vault_core::HwKey;
-use zeroize::Zeroizing;
+use vault_core::{HwKey, SecretVec};
 
-pub struct ProtectedKey(Zeroizing<[u8; 32]>);
+pub struct ProtectedKey(SecretVec);
 
 impl ProtectedKey {
     /// Take `key` and protect it.
     pub fn new(mut key: [u8; 32]) -> ProtectedKey {
-        let mut p = ProtectedKey(Zeroizing::new(key));
+        let mut v = SecretVec::hidden(32);
+        v.extend_from_slice(&key);
         zeroize::Zeroize::zeroize(&mut key);
+        let mut p = ProtectedKey(v);
         p.protect();
         p
     }
@@ -20,7 +23,9 @@ impl ProtectedKey {
     /// Run `f` with the plain key, protecting it again afterwards.
     pub fn with<T>(&mut self, f: impl FnOnce(&HwKey) -> T) -> T {
         self.unprotect();
-        let k = HwKey::new(*self.0);
+        let mut bytes: [u8; 32] = self.0.as_slice().try_into().expect("32 bytes");
+        let k = HwKey::new(bytes);
+        zeroize::Zeroize::zeroize(&mut bytes);
         self.protect();
         f(&k)
     }
@@ -74,6 +79,6 @@ mod tests {
         assert!(p.with(|k| k.ct_eq(&[3; 32])));
         assert!(p.with(|k| k.ct_eq(&[3; 32])));
         #[cfg(windows)]
-        assert_ne!(*p.0, [3; 32]);
+        assert_ne!(p.0.as_slice(), &[3; 32]);
     }
 }

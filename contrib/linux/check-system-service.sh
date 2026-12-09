@@ -38,6 +38,16 @@ test "$(as_root stat -c %U "/var/lib/vault/$me")" = "vault-$me" || fail "vault f
 grep -q "unix-user:vault-$me" "$policy" || fail "policy does not name vault-$me"
 # Clients find the system service without VAULT_SOCKET.
 env -u VAULT_SOCKET vault status || fail "vault status could not reach vaultd@$me"
+# Make, lock and unlock a vault under the unit's sandbox, syscall filter
+# included: the keys go into memfd_secret memory, which once made a filter
+# without it kill vaultd on the first unlock.
+pw='Correct horse battery staple 1984!'
+printf '%s\n' "$pw" | env -u VAULT_SOCKET vault init >/dev/null ||
+    { journalctl -u "vaultd@$me" -n 30 --no-pager; fail "vault init failed under vaultd@$me"; }
+env -u VAULT_SOCKET vault lock >/dev/null
+printf '%s\n' "$pw" | env -u VAULT_SOCKET vault unlock >/dev/null ||
+    { journalctl -u "vaultd@$me" -n 30 --no-pager; fail "vault unlock failed under vaultd@$me"; }
+systemctl -q is-active "vaultd@$me" || fail "vaultd@$me stopped during the unlock"
 
 # A second person gets a separate account and daemon.
 as_root useradd -m alex-example 2>/dev/null || true

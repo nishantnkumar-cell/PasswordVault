@@ -48,7 +48,7 @@ fn flag(rest: &[String], name: &str) -> Option<String> {
 fn prompt_line(p: &str) -> String {
     eprint!("{p}");
     let _ = io::stderr().flush();
-    line_from_stdin()
+    line_from_stdin().to_string()
 }
 
 fn when(t: u64) -> String {

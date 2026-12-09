@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
+use vault_secmem::SecretVec;
 use zeroize::Zeroizing;
 
 use crate::Error;
@@ -601,7 +602,7 @@ impl Vault {
     }
 
     /// The body's plaintext encoding (section 5).
-    pub(crate) fn encode_body(&self) -> Zeroizing<Vec<u8>> {
+    pub(crate) fn encode_body(&self) -> SecretVec {
         let body = Body {
             generation: self.generation,
             slot_labels: self.slot_labels.clone(),
@@ -623,8 +624,8 @@ impl Vault {
         };
         // Without settings, write the older body (v3), which earlier program
         // versions still open; the settings field is added only when used.
-        Zeroizing::new(if body.settings.is_empty() {
-            format::encode(&BodyV3 {
+        if body.settings.is_empty() {
+            format::encode_secret(&BodyV3 {
                 generation: body.generation,
                 slot_labels: body.slot_labels,
                 items: body.items,
@@ -635,8 +636,8 @@ impl Vault {
                 retired_keys: body.retired_keys,
             })
         } else {
-            format::encode(&body)
-        })
+            format::encode_secret(&body)
+        }
     }
 
     /// A vault-wide setting's value (section 5.2), if it is set.
@@ -972,7 +973,7 @@ impl Vault {
     }
 
     /// Decrypt an item's data.
-    pub fn get_item(&self, id: &ItemId) -> Result<Zeroizing<Vec<u8>>, Error> {
+    pub fn get_item(&self, id: &ItemId) -> Result<SecretVec, Error> {
         let rec = self
             .items
             .iter()

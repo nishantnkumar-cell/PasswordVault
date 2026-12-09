@@ -23,6 +23,9 @@ fn main() {
     // starts) but no window shows it.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    // It holds no secrets, but every program of the suite is hardened alike.
+    vault_ipc::harden::harden_client("vaultw");
+
     let Ok(exe) = std::env::current_exe() else {
         std::process::exit(2)
     };

@@ -38,6 +38,13 @@ The vault also locks by itself:
   macOS), and on a Mac also when you switch to another account,
 - when `vaultd` stops.
 
+**Hibernation (Linux).** While the vault is unlocked, or a quick unlock key
+is parked, `vaultd` keeps its keys in memory that even the kernel cannot read
+(`memfd_secret`, Linux 5.14 and later). The kernel will not hibernate
+(suspend to disk) while such memory exists, so a hibernate request fails then.
+Suspend (sleep) is not affected. To hibernate, lock first: `vault lock`, or
+`vault lock --full` when quick unlock is on.
+
 **Wrong guesses.** The first 3 wrong attempts are free. After that, each
 further failure doubles a waiting time, from 2 seconds up to 5 minutes,
 before `vaultd` accepts the next attempt. Restarting `vaultd` resets it.

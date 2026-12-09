@@ -248,12 +248,11 @@ fn pass_encrypts_and_decrypts() {
 #[test]
 fn imported_certificates() {
     let e = setup();
-    let KeyData::OpenPgp { tsk, .. } =
-        vaultd::pgp::generate("Bo Example <bo@example.org>", false, false).unwrap()
-    else {
+    let key = vaultd::pgp::generate("Bo Example <bo@example.org>", false, false).unwrap();
+    let KeyData::OpenPgp { tsk, .. } = &key else {
         panic!()
     };
-    let cert = vaultd::pgp::public_armored(&tsk).unwrap();
+    let cert = vaultd::pgp::public_armored(tsk).unwrap();
     let out = e.gpg(&["--status-fd=1", "--import"], cert.as_bytes());
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("[GNUPG:] IMPORT_OK 1 "));
@@ -275,7 +274,7 @@ fn imported_certificates() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        &**vaultd::pgp::decrypt(&tsk, &out.stdout).unwrap(),
+        &**vaultd::pgp::decrypt(tsk, &out.stdout).unwrap(),
         b"for bo"
     );
     // The vault cannot read it: alex is not a recipient.
@@ -283,7 +282,7 @@ fn imported_certificates() {
     assert_eq!(out.status.code(), Some(2));
 
     // Its signatures verify, with unknown trust.
-    let sig = vaultd::pgp::sign(&tsk, b"from bo", true, false).unwrap();
+    let sig = vaultd::pgp::sign(tsk, b"from bo", true, false).unwrap();
     std::fs::write(e.path("bo.sig"), sig).unwrap();
     let out = e.gpg(&["--status-fd=1", "--verify", "bo.sig", "-"], b"from bo");
     assert!(out.status.success());
@@ -395,19 +394,13 @@ fn thunderbird_signs_through_gpgme() {
 fn thunderbird_decrypts_through_gpgme() {
     let e = setup();
     let alex = vault_cert(&e);
-    let KeyData::OpenPgp { tsk: bo, .. } =
-        vaultd::pgp::generate("Bo Example <bo@example.org>", false, false).unwrap()
-    else {
+    let key = vaultd::pgp::generate("Bo Example <bo@example.org>", false, false).unwrap();
+    let KeyData::OpenPgp { tsk: bo, .. } = &key else {
         panic!()
     };
-    let bo_cert = vaultd::pgp::certificate(&bo).unwrap();
-    let mail = vaultd::pgp::encrypt(
-        std::slice::from_ref(&alex),
-        b"Hi Alex,\r\n",
-        true,
-        Some(&bo),
-    )
-    .unwrap();
+    let bo_cert = vaultd::pgp::certificate(bo).unwrap();
+    let mail =
+        vaultd::pgp::encrypt(std::slice::from_ref(&alex), b"Hi Alex,\r\n", true, Some(bo)).unwrap();
 
     // gpgme_op_decrypt_ext(ctx, GPGME_DECRYPT_UNWRAP, ...): the message
     // inside, with Bo's signature for Thunderbird to check.
@@ -430,7 +423,7 @@ fn thunderbird_decrypts_through_gpgme() {
     assert!(out.status.success(), "{err}");
     assert!(err.contains("[GNUPG:] NO_PUBKEY "), "{err}");
     assert_eq!(out.stdout, b"Hi Alex,\r\n");
-    let cert = vaultd::pgp::public_armored(&bo).unwrap();
+    let cert = vaultd::pgp::public_armored(bo).unwrap();
     assert!(e.gpg(&["--import"], cert.as_bytes()).status.success());
     let out = e.gpg(&["--status-fd=2", "-d"], &mail);
     let err = text(&out.stderr);

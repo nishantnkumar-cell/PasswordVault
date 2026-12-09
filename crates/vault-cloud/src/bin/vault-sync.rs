@@ -49,6 +49,9 @@ fn usage() -> ! {
 }
 
 fn main() {
+    // Before the device token is read (vault_ipc::harden); the warnings go
+    // to the log once it is open.
+    let warnings = vault_ipc::harden::client_steps();
     let mut dir = vault_ipc::local::data_dir().join("cloud");
     let mut once = false;
     let mut args = std::env::args().skip(1);
@@ -71,6 +74,9 @@ fn main() {
             }
             _ => usage(),
         }
+    }
+    for w in warnings {
+        log(&format!("warning: {w}"));
     }
     if once {
         let Some(device) = read_device(&dir) else {

@@ -621,8 +621,8 @@ mod tests {
     use super::*;
 
     fn tsk(k: KeyData) -> Vec<u8> {
-        match k {
-            KeyData::OpenPgp { tsk, .. } => tsk,
+        match &k {
+            KeyData::OpenPgp { tsk, .. } => tsk.clone(),
             _ => panic!(),
         }
     }

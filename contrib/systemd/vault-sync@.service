@@ -30,7 +30,12 @@ RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# memfd_secret: Vault code keeps keys in memory hidden from the kernel
+# (vault-secmem). It is in no @group, so it is named here. An unlisted call
+# fails with EPERM instead of killing the service (SystemCallErrorNumber),
+# and the code falls back.
+SystemCallFilter=@system-service memfd_secret
+SystemCallErrorNumber=EPERM
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
