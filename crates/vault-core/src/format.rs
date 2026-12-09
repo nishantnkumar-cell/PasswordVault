@@ -239,8 +239,44 @@ impl KeyslotMeta {
     }
 }
 
-pub(crate) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("serializing to a Vec cannot fail")
+/// Encode `v` into a buffer sized up front, so it is never reallocated:
+/// a growing `Vec` would leave earlier partial copies in freed memory.
+/// Use [`encode_secret`] for anything that holds a secret.
+pub(crate) fn encode<T: Serialize + ?Sized>(v: &T) -> Vec<u8> {
+    encode_after(&[], v)
+}
+
+/// [`encode`] into locked memory that is wiped when dropped: items, vault
+/// bodies and anything else holding plaintext secrets.
+pub(crate) fn encode_secret<T: Serialize + ?Sized>(v: &T) -> vault_secmem::SecretVec {
+    encode_secret_after(&[], v)
+}
+
+/// `prefix` and the encoding of `v` in one exactly sized, locked buffer.
+pub(crate) fn encode_secret_after<T: Serialize + ?Sized>(
+    prefix: &[u8],
+    v: &T,
+) -> vault_secmem::SecretVec {
+    let n = postcard::experimental::serialized_size(v).expect("sizing cannot fail");
+    let cap = prefix.len() + n;
+    let mut out = vault_secmem::SecretVec::with_capacity(cap);
+    out.extend_from_slice(prefix);
+    let out = postcard::to_extend(v, out).expect("serializing to memory cannot fail");
+    debug_assert_eq!(out.len(), cap, "postcard size estimate was wrong");
+    out
+}
+
+/// `prefix` followed by the encoding of `v`, in one exactly sized
+/// allocation (no reallocation, so no stray copies of the plaintext).
+pub(crate) fn encode_after<T: Serialize + ?Sized>(prefix: &[u8], v: &T) -> Vec<u8> {
+    let n = postcard::experimental::serialized_size(v).expect("sizing cannot fail");
+    let cap = prefix.len() + n;
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(prefix);
+    let out = postcard::to_extend(v, out).expect("serializing to a Vec cannot fail");
+    debug_assert_eq!(out.len(), cap, "postcard size estimate was wrong");
+    debug_assert_eq!(out.capacity(), cap, "encoding buffer was reallocated");
+    out
 }
 
 /// Decode `bytes` completely and require that re-encoding reproduces them, so
@@ -253,7 +289,8 @@ pub(crate) fn decode_canonical<'a, T: Serialize + Deserialize<'a>>(
     if !rest.is_empty() {
         return Err(Error::Malformed);
     }
-    if encode(&v) != bytes {
+    // The re-encoding is as secret as `bytes` (items, vault bodies).
+    if encode_secret(&v).as_slice() != bytes {
         return Err(Error::NonCanonical);
     }
     Ok(v)

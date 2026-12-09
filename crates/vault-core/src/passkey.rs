@@ -15,7 +15,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{DerSignature, SigningKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::origin::Origin;
 use crate::{Error, SecureRandom};
@@ -76,8 +76,8 @@ impl From<Error> for PasskeyError {
 }
 
 /// One stored credential. The private key is inside; the vault's own
-/// encryption protects it. Zeroize it when done.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Zeroize)]
+/// encryption protects it. Wiped on drop.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Passkey {
     /// The website it belongs to (the relying party ID, such as
     /// `example.com`).

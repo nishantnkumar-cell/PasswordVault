@@ -25,11 +25,9 @@ impl eframe::App for Window {
 }
 
 fn main() -> eframe::Result {
-    // No crash dumps and no memory reads by other programs (docs/windows.md).
-    #[cfg(windows)]
-    for w in vault_ipc::harden::harden_process() {
-        eprintln!("vault-gui: warning: {w}");
-    }
+    // No crash or core dumps, no memory reads by other programs, memory
+    // locked where the limit allows (vault_ipc::harden).
+    vault_ipc::harden::harden_client("vault-gui");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Secret Vault")

@@ -383,17 +383,16 @@ mod tests {
     #[test]
     fn keys_generate_import_and_sign() {
         use signature::Verifier;
-        let KeyData::Ssh { openssh, confirm } =
-            generate(KeyKind::SshEd25519, "laptop", true).unwrap()
-        else {
+        let key = generate(KeyKind::SshEd25519, "laptop", true).unwrap();
+        let KeyData::Ssh { openssh, confirm } = &key else {
             panic!()
         };
-        assert!(confirm);
-        assert!(public_line(&openssh).unwrap().starts_with("ssh-ed25519 "));
-        assert!(public_line(&openssh).unwrap().ends_with(" laptop"));
-        assert!(describe(&openssh).unwrap().contains("SHA256:"));
-        let sig = sign(&openssh, b"hello").unwrap();
-        let k = PrivateKey::from_openssh(&openssh).unwrap();
+        assert!(*confirm);
+        assert!(public_line(openssh).unwrap().starts_with("ssh-ed25519 "));
+        assert!(public_line(openssh).unwrap().ends_with(" laptop"));
+        assert!(describe(openssh).unwrap().contains("SHA256:"));
+        let sig = sign(openssh, b"hello").unwrap();
+        let k = PrivateKey::from_openssh(openssh).unwrap();
         let sig = ssh_key::Signature::try_from(sig.as_slice()).unwrap();
         Verifier::verify(k.public_key(), b"hello", &sig).unwrap();
 
@@ -406,17 +405,18 @@ mod tests {
             .unwrap();
         assert!(import(&enc, None, false).is_err());
         assert!(import(&enc, Some("wrong"), false).is_err());
-        let KeyData::Ssh { openssh: again, .. } = import(&enc, Some(&pass), false).unwrap() else {
+        let imported = import(&enc, Some(&pass), false).unwrap();
+        let KeyData::Ssh { openssh: again, .. } = &imported else {
             panic!()
         };
-        assert_eq!(public_blob(&again).unwrap(), public_blob(&openssh).unwrap());
+        assert_eq!(public_blob(again).unwrap(), public_blob(openssh).unwrap());
 
         let ecdsa = generate(KeyKind::SshEcdsaP256, "work", false).unwrap();
-        let KeyData::Ssh { openssh, .. } = ecdsa else {
+        let KeyData::Ssh { openssh, .. } = &ecdsa else {
             panic!()
         };
         assert!(
-            public_line(&openssh)
+            public_line(openssh)
                 .unwrap()
                 .starts_with("ecdsa-sha2-nistp256 ")
         );

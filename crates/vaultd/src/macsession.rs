@@ -101,6 +101,8 @@ const UTF8: u32 = 0x0800_0100;
 /// `CFNotificationSuspensionBehaviorDeliverImmediately`.
 const DELIVER_IMMEDIATELY: CFIndex = 4;
 
+// SAFETY: these declarations match CoreFoundation's C headers; every call
+// site states what it guarantees.
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopDefaultMode: CFStringRef;
@@ -143,11 +145,13 @@ unsafe extern "C" {
     fn CFRelease(v: CFTypeRef);
 }
 
+// SAFETY: matches CGSession.h; the call returns an owned dictionary or null.
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
+// SAFETY: these declarations match IOKit's IOPMLib.h and IOKitLib.h.
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IORegisterForSystemPower(

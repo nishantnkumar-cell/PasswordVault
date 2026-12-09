@@ -1,7 +1,6 @@
 //! Merging two copies of one vault (section 5.1).
 
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
 
 use crate::Error;
 use crate::clock::{Clock, Order};
@@ -20,7 +19,7 @@ pub trait Resolve {
     /// The data for a new item that keeps the losing edit, such as the same
     /// item with " (conflict)" after its title. Must depend only on `data`,
     /// so every device makes the same copy.
-    fn conflict_copy(&self, data: &[u8]) -> Zeroizing<Vec<u8>>;
+    fn conflict_copy(&self, data: &[u8]) -> crate::SecretVec;
 }
 
 /// What a merge changed.

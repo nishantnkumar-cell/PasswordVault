@@ -7432,6 +7432,7 @@ dependencies = [
  "subtle",
  "unicode-normalization",
  "url",
+ "vault-secmem",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]
@@ -7519,6 +7520,7 @@ name = "vault-ipc"
 version = "0.2.0"
 dependencies = [
  "data-encoding",
+ "nix 0.32.0",
  "postcard",
  "serde",
  "vault-core",
@@ -7555,6 +7557,16 @@ dependencies = [
  "serde_json",
  "vault-core",
  "vault-ipc",
+ "zeroize",
+]
+
+[[package]]
+name = "vault-secmem"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "subtle",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

@@ -13,7 +13,6 @@ pub const VERSION: &str = match option_env!("VAULT_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-#[cfg(windows)]
 pub mod harden;
 #[cfg(windows)]
 pub mod win;
@@ -1039,9 +1038,22 @@ impl Lookalike {
     }
 }
 
+/// Encode `value` with postcard into one exactly sized buffer, locked in
+/// RAM where the system allows and wiped when dropped. `postcard::to_allocvec`
+/// grows its `Vec` as it goes, and each reallocation leaves a partial
+/// plaintext copy in freed memory; this never reallocates.
+pub fn to_secret_vec<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<vault_core::SecretVec, postcard::Error> {
+    let n = postcard::experimental::serialized_size(value)?;
+    let out = postcard::to_extend(value, vault_core::SecretVec::with_capacity(n))?;
+    debug_assert_eq!(out.len(), n, "postcard size estimate was wrong");
+    Ok(out)
+}
+
 /// Write one frame: u32 little-endian length, then postcard bytes.
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()> {
-    let bytes = Zeroizing::new(postcard::to_allocvec(value).map_err(io::Error::other)?);
+    let bytes = to_secret_vec(value).map_err(io::Error::other)?;
     if bytes.len() > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1064,7 +1076,8 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<T> {
             "frame too large",
         ));
     }
-    let mut buf = Zeroizing::new(vec![0u8; len]);
+    // Locked and wiped on drop: frames carry passwords and items.
+    let mut buf = vault_core::SecretVec::zeroed(len);
     r.read_exact(&mut buf)?;
     postcard::from_bytes(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -1132,6 +1145,23 @@ mod tests {
         let mut big = ((MAX_FRAME + 1) as u32).to_le_bytes().to_vec();
         big.extend_from_slice(&[0; 8]);
         assert!(read_frame::<_, Envelope>(&mut big.as_slice()).is_err());
+    }
+
+    #[test]
+    fn secret_encodings_are_one_exact_allocation() {
+        let item = {
+            let mut i = ItemData::new(ItemKind::Login, "bank");
+            i.password = "p".repeat(10_000);
+            i.notes = "n".repeat(100_000);
+            i
+        };
+        let resp = Response::Item { id: [1; 16], item };
+        let bytes = to_secret_vec(&resp).unwrap();
+        assert!(bytes.capacity() >= bytes.len() && bytes.capacity() < bytes.len() + (64 << 10));
+        assert_eq!(
+            bytes.as_slice(),
+            postcard::to_allocvec(&resp).unwrap().as_slice()
+        );
     }
 
     #[test]

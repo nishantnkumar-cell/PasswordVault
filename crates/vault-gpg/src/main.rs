@@ -826,6 +826,8 @@ fn recipients(message: &[u8]) -> Vec<(String, u8)> {
 }
 
 fn main() {
+    // Before any key or message is handled (vault_ipc::harden).
+    vault_ipc::harden::harden_client("vault-gpg");
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let a = args::parse(&argv).unwrap_or_else(|e| die(e));
     let status = Status::open(a.status_fd);
