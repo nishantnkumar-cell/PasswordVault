@@ -49,6 +49,15 @@ to work yet.
   further and refuses classical connections, which means older vault
   versions: **update the vault on every device and phone first, then
   vault-server.** See [How it works](cloud-sync.md#tls-post-quantum-only).
+- **Phone passkeys:** the connection to the phone maker's relay (Google or
+  Apple), used when you unlock with a passkey on your phone, is
+  post-quantum too. Both relays support it; if it can't be used, the
+  vault refuses instead of falling back.
+- The Docker server only counts a connection as one of yours once the
+  server accepted its device token, so strangers can't fill it and lock
+  your devices out; live-update connections now count against its limits.
+  The server code goes to revision 3 (`vault cloud status` says when your
+  Cloudflare server is older; updating it is optional).
 - Known limit: server certificates are still classical (EC P-256 for your
   own server). They only prove who the server is while connecting, so a
   recording can't be opened with them later.

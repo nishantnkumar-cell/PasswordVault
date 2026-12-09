@@ -7,9 +7,17 @@
 //! address counts by its /64); 20 s for the TLS handshake and for each
 //! request's headers; 2 minutes idle between requests and for a whole
 //! request; and request bodies of at most the server's file size plus room
-//! for its own "too large" answer. When full, the oldest connection that has
-//! not shown a valid device token or admin key makes room.
+//! for its own "too large" answer. A live-update socket keeps its
+//! connection's place for as long as it is open, and one device token may
+//! hold at most 4 of them.
+//!
+//! When full, the oldest connection that has not been trusted makes room. A
+//! connection is trusted only once the sync server accepted its device token
+//! (or admin key, or join ticket): the server marks those answers with
+//! [`AUTHENTICATED`], which the front removes before passing them on. Merely
+//! sending some Authorization header earns nothing.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -23,6 +31,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
@@ -31,10 +40,16 @@ use tokio_rustls::TlsAcceptor;
 /// `MAX_FILE` in the sync server (server/sync/src/index.js).
 pub const MAX_FILE: usize = 4 * 1024 * 1024;
 
+/// `AUTHENTICATED` in the sync server: set on its answer when it accepted
+/// the request's device token, admin key or join ticket.
+pub const AUTHENTICATED: &str = "x-vault-authenticated";
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub total: usize,
     pub per_address: usize,
+    /// Open live-update sockets per device token.
+    pub sockets_per_token: usize,
     pub handshake: Duration,
     pub headers: Duration,
     pub idle: Duration,
@@ -51,6 +66,7 @@ impl Default for Limits {
         Limits {
             total: 512,
             per_address: 64,
+            sockets_per_token: 4,
             handshake: Duration::from_secs(20),
             headers: Duration::from_secs(20),
             idle: Duration::from_secs(120),
@@ -84,17 +100,26 @@ struct Entry {
     close: Arc<Notify>,
 }
 
-/// Who holds the connection places, oldest first.
+#[derive(Default)]
+struct Inner {
+    next: u64,
+    /// Oldest first.
+    entries: Vec<Entry>,
+    /// Open live-update sockets by the SHA-256 of their Authorization header.
+    sockets: HashMap<[u8; 32], usize>,
+}
+
+/// Who holds the connection places.
 pub struct Gate {
     limits: Limits,
-    inner: Mutex<(u64, Vec<Entry>)>,
+    inner: Mutex<Inner>,
 }
 
 /// One connection's place; leaving it frees the place.
 pub struct Place {
     gate: Arc<Gate>,
     id: u64,
-    /// Set once the connection showed a valid token or admin key.
+    /// Set once the sync server accepted the connection's credentials.
     pub trusted: Arc<AtomicBool>,
     /// Told when the connection must make room.
     pub close: Arc<Notify>,
@@ -102,8 +127,25 @@ pub struct Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let mut g = self.gate.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.1.retain(|e| e.id != self.id);
+        self.gate.lock().entries.retain(|e| e.id != self.id);
+    }
+}
+
+/// One open live-update socket of a device token.
+pub struct Socket {
+    gate: Arc<Gate>,
+    key: [u8; 32],
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let mut g = self.gate.lock();
+        if let Some(n) = g.sockets.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                g.sockets.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -111,29 +153,36 @@ impl Gate {
     pub fn new(limits: Limits) -> Arc<Gate> {
         Arc::new(Gate {
             limits,
-            inner: Mutex::new((0, Vec::new())),
+            inner: Mutex::new(Inner::default()),
         })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// A place for a connection from `addr`, pushing out the oldest
     /// untrusted one if needed; `None` when every place is trusted.
     pub fn enter(self: &Arc<Self>, addr: IpAddr) -> Option<Place> {
         let group = group(addr);
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let same = g.1.iter().filter(|e| e.group == group).count();
+        let mut g = self.lock();
+        let same = g.entries.iter().filter(|e| e.group == group).count();
         let full_group = same >= self.limits.per_address;
-        if full_group || g.1.len() >= self.limits.total {
-            let victim = g.1.iter().position(|e| {
+        if full_group || g.entries.len() >= self.limits.total {
+            let victim = g.entries.iter().position(|e| {
                 !e.trusted.load(Ordering::Relaxed) && (!full_group || e.group == group)
             })?;
-            let e = g.1.remove(victim);
+            let e = g.entries.remove(victim);
+            // Wake the connection and, after an upgrade, its socket; and
+            // leave a permit for a waiter that is not listening just now.
+            e.close.notify_waiters();
             e.close.notify_one();
         }
-        g.0 += 1;
-        let id = g.0;
+        g.next += 1;
+        let id = g.next;
         let trusted = Arc::new(AtomicBool::new(false));
         let close = Arc::new(Notify::new());
-        g.1.push(Entry {
+        g.entries.push(Entry {
             id,
             group,
             trusted: trusted.clone(),
@@ -147,10 +196,42 @@ impl Gate {
         })
     }
 
+    /// Room for one more live-update socket of the device whose
+    /// Authorization header is `token`; `None` when it has its fill.
+    pub fn socket(self: &Arc<Self>, token: &[u8]) -> Option<Socket> {
+        let key: [u8; 32] = Sha256::digest(token).into();
+        let mut g = self.lock();
+        let n = g.sockets.entry(key).or_insert(0);
+        if *n >= self.limits.sockets_per_token {
+            return None;
+        }
+        *n += 1;
+        Some(Socket {
+            gate: self.clone(),
+            key,
+        })
+    }
+
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner()).1.len()
+        self.lock().entries.len()
     }
+
+    #[cfg(test)]
+    fn trusted(&self) -> usize {
+        self.lock()
+            .entries
+            .iter()
+            .filter(|e| e.trusted.load(Ordering::Relaxed))
+            .count()
+    }
+}
+
+/// Milliseconds since `start`; never runs backwards past `last`.
+fn quiet_ms(start: Instant, last: &AtomicU64) -> u64 {
+    // `last` may be moved on by another thread after `now` is read.
+    let now = start.elapsed().as_millis() as u64;
+    now.saturating_sub(last.load(Ordering::Relaxed))
 }
 
 /// A stream that notes when it last moved a byte.
@@ -219,11 +300,24 @@ fn is_websocket(req: &Request<Incoming>) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
 }
 
+/// Whether the sync server accepted the request's credentials; removes its
+/// mark, which is only for the front.
+fn accepted<B>(resp: &mut Response<B>) -> bool {
+    let yes = resp
+        .headers()
+        .get_all(AUTHENTICATED)
+        .iter()
+        .any(|v| v.as_bytes() == b"1");
+    // Removes every value of the header.
+    resp.headers_mut().remove(AUTHENTICATED);
+    yes
+}
+
 #[derive(Clone)]
 struct Ctx {
     upstream: SocketAddr,
     limits: Limits,
-    trusted: Arc<AtomicBool>,
+    place: Arc<Place>,
     busy: Arc<AtomicUsize>,
     last: Arc<AtomicU64>,
     start: Instant,
@@ -247,7 +341,21 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
     if declared.is_some_and(|n| n > c.limits.body as u64) {
         return Ok(text(StatusCode::PAYLOAD_TOO_LARGE, "request too large\n"));
     }
-    let token = req.headers().contains_key(AUTHORIZATION);
+    let websocket = is_websocket(&req);
+    // A device's live-update sockets are counted before the server sees the
+    // request. Without a token the server refuses it anyway.
+    let socket = match req.headers().get(AUTHORIZATION) {
+        Some(token) if websocket => match c.place.gate.socket(token.as_bytes()) {
+            Some(s) => Some(s),
+            None => {
+                return Ok(text(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many live-update connections for this device\n",
+                ));
+            }
+        },
+        _ => None,
+    };
     let tcp = match TcpStream::connect(c.upstream).await {
         Ok(t) => t,
         Err(_) => {
@@ -265,7 +373,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         ));
     };
 
-    let answer = if is_websocket(&req) {
+    let mut answer = if websocket {
         tokio::spawn(conn.with_upgrades());
         let from_device = hyper::upgrade::on(&mut req);
         let (parts, _) = req.into_parts();
@@ -284,6 +392,10 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
             let from_server = hyper::upgrade::on(&mut resp);
             let c2 = c.clone();
             tokio::spawn(async move {
+                // The socket keeps the connection's place, and its count
+                // against the device, until it closes.
+                let _place = c2.place.clone();
+                let _socket = socket;
                 let (Ok(device), Ok(server)) = (from_device.await, from_server.await) else {
                     return;
                 };
@@ -291,9 +403,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
                 let watch = async {
                     loop {
                         tokio::time::sleep(c2.limits.socket_idle / 4).await;
-                        let quiet =
-                            c2.start.elapsed().as_millis() as u64 - c2.last.load(Ordering::Relaxed);
-                        if quiet > c2.limits.socket_idle.as_millis() as u64 {
+                        if quiet_ms(c2.start, &c2.last) > c2.limits.socket_idle.as_millis() as u64 {
                             return;
                         }
                     }
@@ -301,6 +411,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
                 tokio::select! {
                     _ = tokio::io::copy_bidirectional(&mut device, &mut server) => {}
                     _ = watch => {}
+                    _ = c2.place.close.notified() => {}
                 }
             });
         }
@@ -313,7 +424,10 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
             Request::from_parts(parts, Limited::new(body, c.limits.body).boxed());
         match tokio::time::timeout(c.limits.request, sender.send_request(up)).await {
             Ok(Ok(r)) => {
-                let (parts, body) = r.into_parts();
+                let (mut parts, body) = r.into_parts();
+                // Hop-by-hop: about the front's own connection to workerd.
+                parts.headers.remove(CONNECTION);
+                parts.headers.remove("keep-alive");
                 Response::from_parts(parts, body.map_err(Into::into).boxed())
             }
             Ok(Err(e)) if e.is_user() || e.is_body_write_aborted() => {
@@ -323,9 +437,8 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
             Err(_) => text(StatusCode::REQUEST_TIMEOUT, "the request took too long\n"),
         }
     };
-    let s = answer.status();
-    if token && s != StatusCode::UNAUTHORIZED && s != StatusCode::FORBIDDEN && s.as_u16() < 500 {
-        c.trusted.store(true, Ordering::Relaxed);
+    if accepted(&mut answer) {
+        c.place.trusted.store(true, Ordering::Relaxed);
     }
     Ok(answer)
 }
@@ -337,7 +450,16 @@ pub async fn serve(
     upstream: SocketAddr,
     limits: Limits,
 ) -> std::io::Result<()> {
-    let gate = Gate::new(limits);
+    serve_with(Gate::new(limits), listener, acceptor, upstream).await
+}
+
+async fn serve_with(
+    gate: Arc<Gate>,
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    upstream: SocketAddr,
+) -> std::io::Result<()> {
+    let limits = gate.limits;
     loop {
         let (tcp, peer) = match listener.accept().await {
             Ok(c) => c,
@@ -351,6 +473,7 @@ pub async fn serve(
             eprintln!("server full of trusted connections; refusing one from {peer}");
             continue;
         };
+        let place = Arc::new(place);
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let tls = tokio::select! {
@@ -365,7 +488,7 @@ pub async fn serve(
             let c = Ctx {
                 upstream,
                 limits,
-                trusted: place.trusted.clone(),
+                place: place.clone(),
                 busy: Arc::new(AtomicUsize::new(0)),
                 last: last.clone(),
                 start,
@@ -385,13 +508,16 @@ pub async fn serve(
                 .with_upgrades();
             tokio::pin!(conn);
             let tick = (limits.idle / 4).max(Duration::from_millis(50));
+            // After an upgrade `conn` ends here, but the socket's task holds
+            // the place until the socket closes.
             loop {
                 tokio::select! {
                     _ = conn.as_mut() => return,
                     _ = place.close.notified() => return,
                     _ = tokio::time::sleep(tick) => {
-                        let quiet = c.start.elapsed().as_millis() as u64 - c.last.load(Ordering::Relaxed);
-                        if busy.load(Ordering::Relaxed) == 0 && quiet > limits.idle.as_millis() as u64 {
+                        if busy.load(Ordering::Relaxed) == 0
+                            && quiet_ms(c.start, &c.last) > limits.idle.as_millis() as u64
+                        {
                             return;
                         }
                     }
@@ -459,8 +585,13 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// The only device token the stand-in accepts.
+    const GOOD: &str = "authorization: bearer good";
+
     /// A stand-in for workerd: answers a request with what it got, and a
-    /// WebSocket upgrade with 101 and then an echo.
+    /// WebSocket upgrade with 101 and then an echo. Like the sync server, it
+    /// marks an answer to the [`GOOD`] token with [`AUTHENTICATED`], and
+    /// serves `/ca.pem` and unknown paths to anyone.
     async fn upstream() -> SocketAddr {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -479,9 +610,14 @@ mod tests {
                         head.push(b[0]);
                     }
                     let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let mark = if head.lines().any(|l| l == GOOD) {
+                        format!("{AUTHENTICATED}: 1\r\n")
+                    } else {
+                        String::new()
+                    };
                     if head.contains("upgrade: websocket") {
                         let _ = s
-                            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n")
+                            .write_all(format!("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n{mark}\r\n").as_bytes())
                             .await;
                         let (mut r, mut w) = s.split();
                         let _ = tokio::io::copy(&mut r, &mut w).await;
@@ -498,7 +634,7 @@ mod tests {
                     let _ = s
                         .write_all(
                             format!(
-                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n{mark}connection: close\r\n\r\n{answer}",
                                 answer.len()
                             )
                             .as_bytes(),
@@ -513,6 +649,7 @@ mod tests {
     struct Front {
         addr: SocketAddr,
         ca: CertificateDer<'static>,
+        gate: Arc<Gate>,
     }
 
     async fn front(limits: Limits) -> Front {
@@ -536,10 +673,17 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let up = upstream().await;
-        tokio::spawn(serve(l, TlsAcceptor::from(Arc::new(cfg)), up, limits));
+        let gate = Gate::new(limits);
+        tokio::spawn(serve_with(
+            gate.clone(),
+            l,
+            TlsAcceptor::from(Arc::new(cfg)),
+            up,
+        ));
         Front {
             addr,
             ca: ca.der().clone(),
+            gate,
         }
     }
 
@@ -692,5 +836,134 @@ mod tests {
         let mut b = [0u8; 1];
         let r = tokio::time::timeout(Duration::from_secs(5), s.read(&mut b)).await;
         assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "{r:?}");
+    }
+
+    type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+    /// Sends `request` on a new connection and reads the answer's head,
+    /// leaving the connection open.
+    async fn open(f: &Front, request: &str) -> (Tls, String) {
+        let mut s = connect(f, client(&f.ca, None)).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(s.read(&mut b).await.unwrap(), 1);
+            head.push(b[0]);
+        }
+        (s, String::from_utf8_lossy(&head).into_owned())
+    }
+
+    fn get(path: &str, auth: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n{auth}\r\n")
+    }
+
+    fn watch(auth: &str) -> String {
+        format!(
+            "GET /v1/m/watch HTTP/1.1\r\nhost: localhost\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n{auth}\r\n"
+        )
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    #[tokio::test]
+    async fn a_made_up_token_earns_no_place_and_locks_nobody_out() {
+        let f = front(Limits {
+            total: 4,
+            per_address: 4,
+            ..Limits::default()
+        })
+        .await;
+        // The lockout attempt: fill every place with a connection that sends
+        // some Authorization header and gets an answer below 400.
+        let mut held = Vec::new();
+        for path in ["/ca.pem", "/nope", "/", "/v1/m/x"] {
+            let (s, head) = open(&f, &get(path, "authorization: x\r\n")).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            held.push(s);
+        }
+        settle().await;
+        assert_eq!(f.gate.len(), 4);
+        assert_eq!(f.gate.trusted(), 0);
+        // A new device still gets in, and its accepted token is trusted; the
+        // mark does not leave the server.
+        let (_device, head) = open(&f, &get("/v1/m/x", &format!("{GOOD}\r\n"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains(AUTHENTICATED), "{head}");
+        settle().await;
+        assert_eq!(f.gate.len(), 4);
+        assert_eq!(f.gate.trusted(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_servers_mark_is_trusted_only_from_the_server() {
+        let f = front(Limits::default()).await;
+        // A device cannot mark its own request.
+        let (_s, head) = open(&f, &get("/", &format!("{AUTHENTICATED}: 1\r\n"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        settle().await;
+        assert_eq!(f.gate.trusted(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_live_socket_keeps_its_place_and_counts_against_its_device() {
+        let f = front(Limits {
+            total: 3,
+            per_address: 3,
+            sockets_per_token: 2,
+            ..Limits::default()
+        })
+        .await;
+        let good = format!("{GOOD}\r\n");
+        let (mut one, head) = open(&f, &watch(&good)).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains(AUTHENTICATED), "{head}");
+        let (_two, head) = open(&f, &watch(&good)).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        // The device's third socket is refused before the server sees it.
+        let (_three, head) = open(&f, &watch(&good)).await;
+        assert!(head.starts_with("HTTP/1.1 429"), "{head}");
+        settle().await;
+        // The open sockets still hold their places, trusted.
+        assert_eq!(f.gate.len(), 2);
+        assert_eq!(f.gate.trusted(), 2);
+        one.write_all(b"ping").await.unwrap();
+        let mut echo = [0u8; 4];
+        one.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"ping");
+        // Closing one frees its place and its count.
+        drop(one);
+        settle().await;
+        assert_eq!(f.gate.len(), 1);
+        let (_four, head) = open(&f, &watch(&good)).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_socket_makes_room_like_any_connection() {
+        let f = front(Limits {
+            total: 1,
+            per_address: 1,
+            ..Limits::default()
+        })
+        .await;
+        let (mut stranger, head) = open(&f, &watch("authorization: x\r\n")).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        settle().await;
+        assert_eq!(f.gate.len(), 1);
+        let (_device, head) = open(&f, &get("/", "")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), stranger.read(&mut b)).await;
+        assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "{r:?}");
+    }
+
+    #[test]
+    fn idle_time_never_underflows() {
+        let start = Instant::now();
+        let last = AtomicU64::new(u64::MAX / 2);
+        assert_eq!(quiet_ms(start, &last), 0);
     }
 }

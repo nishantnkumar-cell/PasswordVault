@@ -71,20 +71,17 @@ fn err(s: impl Into<String>) -> Error {
     Error(s.into())
 }
 
-fn agent(ca: Option<&OwnCa>) -> Agent {
-    let mut cfg = tls::ureq_config();
-    if let Some(ca) = ca {
-        cfg = cfg.root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
-            ureq::tls::Certificate::from_der(ca.der.as_ref()).to_owned(),
-        ])));
-    }
-    Agent::config_builder()
-        .tls_config(cfg.build())
+fn agent(ca: Option<&OwnCa>) -> Result<Agent> {
+    let tls = match ca {
+        Some(ca) => ca.rustls()?,
+        None => tls::public_client_config()?,
+    };
+    let config = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
         .user_agent(concat!("secret-vault/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+        .build();
+    Ok(tls::ureq_agent(config, tls))
 }
 
 fn net(e: ureq::Error) -> Error {
@@ -206,12 +203,13 @@ impl OwnCa {
                 "the fingerprint is 43 characters, as `docker compose exec vault-sync show` prints it",
             ));
         }
-        let unchecked: Agent = Agent::config_builder()
-            .tls_config(tls::ureq_config().disable_verification(true).build())
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let unchecked = tls::ureq_agent(
+            Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(30)))
+                .http_status_as_error(false)
+                .build(),
+            tls::unverified_client_config()?,
+        );
         let mut r = unchecked
             .get(&format!("{base}/ca.pem"))
             .call()
@@ -389,7 +387,7 @@ impl Server {
         }
         let ca = own_ca(ca)?;
         Ok(Server {
-            agent: agent(ca.as_ref()),
+            agent: agent(ca.as_ref())?,
             base: base.to_owned(),
             ca,
         })
@@ -782,7 +780,7 @@ impl Cloudflare {
             return Err(err("paste the API token as Cloudflare shows it"));
         }
         Ok(Cloudflare {
-            agent: agent(None),
+            agent: agent(None)?,
             account: account.to_owned(),
             token: Secret::new(token.to_owned()),
         })

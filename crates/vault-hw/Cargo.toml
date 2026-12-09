@@ -11,8 +11,10 @@ default = ["fido2", "tpm"]
 fido2 = ["dep:ctap-hid-fido2"]
 # Phone passkeys over the hybrid transport (QR code + Bluetooth), used by the
 # clients, not the daemon: libwebauthn's hybrid (caBLE) client on Linux (needs
-# libdbus-1-dev to build), webauthn.dll on Windows.
-phone = ["fido2", "dep:libwebauthn", "dep:tokio", "dep:serde_bytes", "dep:base64-url"]
+# libdbus-1-dev to build), webauthn.dll on Windows. The caBLE tunnel's TLS
+# (to Google's and Apple's tunnel servers) is post-quantum only: vault-pqtls
+# is made the process default before libwebauthn runs (src/phone.rs).
+phone = ["fido2", "dep:libwebauthn", "dep:tokio", "dep:serde_bytes", "dep:base64-url", "dep:vault-pqtls"]
 # TPM 2.0: tss-esapi on Linux, the Platform Crypto Provider on Windows;
 # a no-op on macOS, which has no TPM.
 tpm = ["dep:tss-esapi", "dep:aes", "dep:hmac", "dep:subtle"]
@@ -32,6 +34,11 @@ libwebauthn = { version = "=0.11.0", optional = true }
 serde_bytes = { version = "0.11", optional = true }
 tokio = { version = "1.45", optional = true, features = ["rt-multi-thread", "macros"] }
 tss-esapi = { version = "=7.7.0", optional = true }
+vault-pqtls = { path = "../vault-pqtls", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Only to check libwebauthn's own ring default can no longer be installed.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

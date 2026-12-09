@@ -8,9 +8,20 @@
 //! cannot be decrypted later by a quantum computer. A server that cannot do
 //! this is refused with [`NO_POST_QUANTUM`] (see [`explain`]).
 
-use std::io;
+use std::io::{self, Read, Write};
+use std::sync::Arc;
 
-use rustls::{AlertDescription, ClientConfig, RootCertStore};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    AlertDescription, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
+    SignatureScheme, StreamOwned,
+};
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, Transport,
+    TransportAdapter,
+};
 pub use vault_pqtls::provider;
 
 /// What the user sees when a server cannot do post-quantum TLS.
@@ -28,12 +39,165 @@ pub fn public_client_config() -> crate::Result<ClientConfig> {
     })
 }
 
-/// ureq's TLS settings on [`provider`]. ureq builds its own rustls client
-/// from these; the provider is what limits it to TLS 1.3 and the hybrid.
-pub fn ureq_config() -> ureq::tls::TlsConfigBuilder {
-    ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(provider())
+/// A rustls client that accepts any certificate but still checks the
+/// handshake signatures, on [`provider`] and TLS 1.3. Only for fetching a
+/// self-hosted server's own authority, which is then checked against the
+/// fingerprint the user copied (`OwnCa::fetch`).
+pub fn unverified_client_config() -> crate::Result<ClientConfig> {
+    Ok(ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| crate::Error(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate))
+        .with_no_client_auth())
+}
+
+#[derive(Debug)]
+struct AnyCertificate;
+
+impl ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::Tls12NotOffered,
+        ))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// A ureq agent whose HTTPS connections all use `tls`.
+///
+/// ureq is built without any TLS feature of its own (its rustls feature
+/// always compiles in TLS 1.2 and wants to build the rustls client itself),
+/// so [`PqTls`] does the TLS with our rustls client.
+pub fn ureq_agent(config: ureq::config::Config, tls: ClientConfig) -> ureq::Agent {
+    use ureq::unversioned::transport::{ConnectProxyConnector, TcpConnector};
+    let connector =
+        ().chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(PqTls(Arc::new(tls)));
+    ureq::Agent::with_parts(config, connector, DefaultResolver::default())
+}
+
+/// ureq's TLS step: wraps an https connection in our rustls client.
+#[derive(Debug)]
+pub struct PqTls(Arc<ClientConfig>);
+
+impl<In: Transport> Connector<In> for PqTls {
+    type Out = Either<In, PqTransport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let Some(transport) = chained else {
+            return Ok(None);
+        };
+        if !details.needs_tls() || transport.is_tls() {
+            return Ok(Some(Either::A(transport)));
+        }
+        let host = details
+            .uri
+            .host()
+            .ok_or(ureq::Error::Tls("the address has no host name"))?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let name = ServerName::try_from(host.to_owned())
+            .map_err(|_| ureq::Error::Tls("the address is not a valid server name"))?;
+        let mut conn = ClientConnection::new(self.0.clone(), name)
+            .map_err(|e| ureq::Error::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+        let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
+        sock.set_timeout(details.timeout);
+        conn.complete_io(&mut sock)?;
+        let buffers = LazyBuffers::new(
+            details.config.input_buffer_size(),
+            details.config.output_buffer_size(),
+        );
+        Ok(Some(Either::B(PqTransport {
+            buffers,
+            stream: StreamOwned { conn, sock },
+        })))
+    }
+}
+
+/// An https connection made by [`PqTls`].
+pub struct PqTransport {
+    buffers: LazyBuffers,
+    stream: StreamOwned<ClientConnection, TransportAdapter>,
+}
+
+impl std::fmt::Debug for PqTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PqTransport")
+            .field("chained", &self.stream.sock.inner())
+            .finish()
+    }
+}
+
+impl Transport for PqTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.get_mut().get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
 }
 
 /// Whether a TLS failure means the server has no X25519MLKEM768 or no
@@ -59,7 +223,6 @@ fn io_refused_post_quantum(e: &io::Error) -> bool {
 /// [`NO_POST_QUANTUM`] if a ureq failure is a server without post-quantum TLS.
 pub fn explain(e: &ureq::Error) -> Option<&'static str> {
     let pq = match e {
-        ureq::Error::Rustls(e) => refused_post_quantum(e),
         ureq::Error::Io(e) => io_refused_post_quantum(e),
         _ => false,
     };
@@ -80,7 +243,6 @@ pub fn explain_ws(e: &tungstenite::Error) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     use rustls::crypto::aws_lc_rs;
 
@@ -130,10 +292,6 @@ mod tests {
             rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoKxGroupsInCommon),
         ] {
             assert_eq!(
-                explain(&ureq::Error::Rustls(e.clone())),
-                Some(NO_POST_QUANTUM)
-            );
-            assert_eq!(
                 explain(&ureq::Error::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
                     e.clone()
@@ -146,8 +304,9 @@ mod tests {
             );
         }
         assert_eq!(
-            explain(&ureq::Error::Rustls(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::UnknownIssuer
+            explain(&ureq::Error::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)
             ))),
             None
         );
@@ -156,7 +315,6 @@ mod tests {
 
     // ---- Against local servers ----
 
-    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;
     use std::time::Duration;
@@ -274,7 +432,11 @@ mod tests {
     fn https_to_a_hybrid_server_uses_ml_kem_and_tls_1_3() {
         let l = hybrid_server();
         let ca = crate::OwnCa::from_pem(&l.ca).unwrap();
-        let mut r = crate::agent(Some(&ca)).get(&l.base).call().unwrap();
+        let mut r = crate::agent(Some(&ca))
+            .unwrap()
+            .get(&l.base)
+            .call()
+            .unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(crate::read_text(&mut r), "ok");
         assert_eq!(
@@ -348,6 +510,7 @@ mod tests {
             ca.fingerprint()
         );
         let mut r = crate::agent(Some(&ca))
+            .unwrap()
             .get(server)
             .call()
             .map_err(crate::net)
@@ -391,7 +554,7 @@ mod tests {
     #[test]
     #[ignore = "needs the internet"]
     fn cloudflare_speaks_post_quantum_tls() {
-        let agent = crate::agent(None);
+        let agent = crate::agent(None).unwrap();
         // /cdn-cgi/trace reports the connection as Cloudflare saw it.
         let mut r = agent
             .get("https://cloudflare.com/cdn-cgi/trace")

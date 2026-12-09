@@ -5910,7 +5910,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -7435,11 +7434,8 @@ dependencies = [
  "base64 0.23.1",
  "log",
  "percent-encoding",
- "rustls",
- "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -7623,6 +7619,7 @@ dependencies = [
  "rand 0.10.4",
  "rpassword",
  "rsa 0.10.0",
+ "rustls",
  "serde_bytes",
  "sha2 0.11.1",
  "subtle",
@@ -7630,6 +7627,7 @@ dependencies = [
  "tokio",
  "tss-esapi",
  "vault-core",
+ "vault-pqtls",
  "windows 0.62.2",
  "windows-future 0.3.2",
  "windows-sys 0.61.2",
@@ -7699,6 +7697,7 @@ name = "vault-pqtls"
 version = "0.2.0"
 dependencies = [
  "rustls",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

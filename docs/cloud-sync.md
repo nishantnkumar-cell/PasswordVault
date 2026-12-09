@@ -90,7 +90,13 @@ serves `0.0.0.0:8443` itself:
   address counts by its /64), 20 s for the handshake and for each request's
   headers, 2 minutes idle and for a whole request, request bodies of at most
   4 MiB plus 64 KiB (the server's own limit answers just over 4 MiB). When
-  full, the oldest connection that has not shown a valid token makes room.
+  full, the oldest connection that has not been trusted makes room. Only
+  the server decides trust: it marks its answer with `x-vault-authenticated`
+  when it accepted the device token, admin key or join ticket, and the
+  front strips that mark before passing the answer on. A made-up
+  Authorization header earns nothing. A live-update socket keeps its
+  connection's place while it is open, so it counts against both caps, and
+  one device token may have at most 4 open.
   A live-update socket with no traffic for 5 minutes is closed (devices ping
   every 50 s).
 - It stops workerd and exits on `docker compose stop`, and exits if workerd
@@ -149,9 +155,10 @@ updates, the server's HTTPS calls, the live-update WebSocket, and the
 `/ca.pem` download from an own server. The phone apps use the same code
 through `vault-mobile`, so iPhone, iPad and Android are the same.
 
-- **TLS 1.3 only.** The crypto provider (rustls with aws-lc-rs) has only
-  TLS 1.3 cipher suites, so TLS 1.2 is never offered, even by ureq, which
-  asks rustls for every version.
+- **TLS 1.3 only.** rustls is built without its TLS 1.2 code, and the
+  crypto provider (aws-lc-rs) has only TLS 1.3 cipher suites. ureq is built
+  without TLS features of its own (its rustls feature always compiles TLS 1.2
+  in); `tls.rs` hands it our rustls client through ureq's transport API.
 - **X25519MLKEM768 only.** The hybrid of X25519 and ML-KEM-768 is the one key
   exchange group offered. There is no classical fallback: a recording of
   the traffic stays closed unless both are broken.
@@ -272,8 +279,9 @@ runs on.
 ## Updating the server
 
 `vault cloud status` compares the server's `revision` with the copy built
-into this program (revision 2 added `/ca.pem`). `vault cloud update`
-uploads the newer code to Cloudflare with the same admin key; mailboxes and
+into this program (revision 2 added `/ca.pem`; revision 3 marks answers
+to accepted credentials with `x-vault-authenticated`, for the Docker
+front). `vault cloud update` uploads the newer code to Cloudflare with the same admin key; mailboxes and
 devices stay. A Docker server is updated by rebuilding the image.
 
 ## Platform differences
