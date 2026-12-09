@@ -44,12 +44,18 @@ pub const MAX_FILE: usize = 4 * 1024 * 1024;
 /// the request's device token, admin key or join ticket.
 pub const AUTHENTICATED: &str = "x-vault-authenticated";
 
+/// `forwardedProtoHeader` in workerd's config (setup.rs).
+pub const FORWARDED_PROTO: &str = "x-forwarded-proto";
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub total: usize,
     pub per_address: usize,
     /// Open live-update sockets per device token.
     pub sockets_per_token: usize,
+    /// Trusted connections (live-update ones too) per device token, so one
+    /// stolen token cannot fill the places that cannot be evicted.
+    pub connections_per_token: usize,
     pub handshake: Duration,
     pub headers: Duration,
     pub idle: Duration,
@@ -67,6 +73,7 @@ impl Default for Limits {
             total: 512,
             per_address: 64,
             sockets_per_token: 4,
+            connections_per_token: 16,
             handshake: Duration::from_secs(20),
             headers: Duration::from_secs(20),
             idle: Duration::from_secs(120),
@@ -107,6 +114,8 @@ struct Inner {
     entries: Vec<Entry>,
     /// Open live-update sockets by the SHA-256 of their Authorization header.
     sockets: HashMap<[u8; 32], usize>,
+    /// Trusted connections by the same key.
+    connections: HashMap<[u8; 32], usize>,
 }
 
 /// Who holds the connection places.
@@ -123,6 +132,52 @@ pub struct Place {
     pub trusted: Arc<AtomicBool>,
     /// Told when the connection must make room.
     pub close: Arc<Notify>,
+    /// The device credential this connection was accepted with.
+    bound: Mutex<Option<Bound>>,
+}
+
+struct Bound {
+    gate: Arc<Gate>,
+    key: [u8; 32],
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let mut g = self.gate.lock();
+        if let Some(n) = g.connections.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                g.connections.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl Place {
+    /// Counts this connection against the credential the server accepted
+    /// (replacing an earlier one's count); `false` when that credential
+    /// already has its fill of connections.
+    fn bind(&self, credential: &[u8]) -> bool {
+        let key: [u8; 32] = Sha256::digest(credential).into();
+        let mut mine = self.bound.lock().unwrap_or_else(|p| p.into_inner());
+        if mine.as_ref().is_some_and(|b| b.key == key) {
+            return true;
+        }
+        {
+            let mut g = self.gate.lock();
+            let n = g.connections.entry(key).or_insert(0);
+            if *n >= self.gate.limits.connections_per_token {
+                return false;
+            }
+            *n += 1;
+        }
+        // Dropping the old binding takes the gate's lock itself.
+        *mine = Some(Bound {
+            gate: self.gate.clone(),
+            key,
+        });
+        true
+    }
 }
 
 impl Drop for Place {
@@ -193,6 +248,7 @@ impl Gate {
             id,
             trusted,
             close,
+            bound: Mutex::new(None),
         })
     }
 
@@ -342,6 +398,17 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         return Ok(text(StatusCode::PAYLOAD_TOO_LARGE, "request too large\n"));
     }
     let websocket = is_websocket(&req);
+    let credential = req
+        .headers()
+        .get(AUTHORIZATION)
+        .map(|v| v.as_bytes().to_vec());
+    // workerd speaks plain HTTP to us; the worker insists on https for any
+    // host but localhost, so tell it the truth (workerd's
+    // forwardedProtoHeader setting), whatever the client sent.
+    req.headers_mut().insert(
+        FORWARDED_PROTO,
+        hyper::header::HeaderValue::from_static("https"),
+    );
     // A device's live-update sockets are counted before the server sees the
     // request. Without a token the server refuses it anyway.
     let socket = match req.headers().get(AUTHORIZATION) {
@@ -438,7 +505,16 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         }
     };
     if accepted(&mut answer) {
-        c.place.trusted.store(true, Ordering::Relaxed);
+        match credential {
+            Some(t) if c.place.bind(&t) => c.place.trusted.store(true, Ordering::Relaxed),
+            Some(_) => {
+                return Ok(text(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many connections for this device\n",
+                ));
+            }
+            None => {}
+        }
     }
     Ok(answer)
 }
@@ -610,6 +686,19 @@ mod tests {
                         head.push(b[0]);
                     }
                     let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    // Like the worker: plain http only for localhost.
+                    let host = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("host:"))
+                        .unwrap_or("")
+                        .trim();
+                    let loopback = host.starts_with("localhost") || host.starts_with("127.0.0.1");
+                    if !loopback && !head.lines().any(|l| l == "x-forwarded-proto: https") {
+                        let _ = s
+                            .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 9\r\nconnection: close\r\n\r\nuse https")
+                            .await;
+                        return;
+                    }
                     let mark = if head.lines().any(|l| l == GOOD) {
                         format!("{AUTHENTICATED}: 1\r\n")
                     } else {
@@ -965,5 +1054,54 @@ mod tests {
         let start = Instant::now();
         let last = AtomicU64::new(u64::MAX / 2);
         assert_eq!(quiet_ms(start, &last), 0);
+    }
+
+    #[tokio::test]
+    async fn the_worker_is_told_the_request_was_https_for_any_host() {
+        let f = front(Limits::default()).await;
+        for host in ["vault.local:8443", "192.168.1.20:8443", "localhost:8443"] {
+            // A client cannot say otherwise.
+            let r = ask(
+                &f,
+                format!("GET /v1/m/x HTTP/1.1\r\nhost: {host}\r\nx-forwarded-proto: http\r\nconnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await;
+            assert!(r.starts_with("HTTP/1.1 200"), "{host}: {r}");
+        }
+        let (_ws, head) = open(
+            &f,
+            &watch("host-ignored: 1\r\n").replace("host: localhost", "host: vault.local:8443"),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn one_device_token_cannot_fill_the_trusted_places() {
+        let f = front(Limits {
+            total: 4,
+            per_address: 4,
+            connections_per_token: 2,
+            ..Limits::default()
+        })
+        .await;
+        let good = format!("{GOOD}\r\n");
+        let (a, head) = open(&f, &get("/v1/m/x", &good)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (_b, head) = open(&f, &get("/v1/m/x", &good)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (_c, head) = open(&f, &get("/v1/m/x", &good)).await;
+        assert!(head.starts_with("HTTP/1.1 429"), "{head}");
+        settle().await;
+        // Two trusted places at most; the rest still serve other clients.
+        assert!(f.gate.trusted() <= 2);
+        let (_d, head) = open(&f, &get("/", "")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        // Closing one frees a count for the token.
+        drop(a);
+        settle().await;
+        let (_e, head) = open(&f, &get("/v1/m/x", &good)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     }
 }

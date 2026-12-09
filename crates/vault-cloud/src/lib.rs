@@ -79,6 +79,9 @@ fn agent(ca: Option<&OwnCa>) -> Result<Agent> {
     let config = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
+        // A redirect could lead to plain http or another host, with our
+        // bearer token: never follow one (the answer is a refusal).
+        .max_redirects(0)
         .user_agent(concat!("secret-vault/", env!("CARGO_PKG_VERSION")))
         .build();
     Ok(tls::ureq_agent(config, tls))
@@ -207,6 +210,7 @@ impl OwnCa {
             Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .build(),
             tls::unverified_client_config()?,
         );
@@ -1132,5 +1136,40 @@ mod tests {
         assert_eq!(header_name("Alex's laptop"), "Alex's laptop");
         assert_eq!(header_name("\u{1F600}\n"), "device");
         assert_eq!(header_name(&"a".repeat(100)).len(), 64);
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/x", target.local_addr().unwrap());
+        target.set_nonblocking(true).unwrap();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", first.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = first.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            n.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                s,
+                "HTTP/1.1 302 Found\r\nlocation: {target_url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        });
+        let r = agent(None)
+            .unwrap()
+            .get(&format!("{base}/v1/m/x"))
+            .header("authorization", "Bearer secret")
+            .call()
+            .unwrap();
+        t.join().unwrap();
+        assert_eq!(r.status(), 302);
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+        // Nothing connected to the redirect's target.
+        assert!(target.accept().is_err());
     }
 }

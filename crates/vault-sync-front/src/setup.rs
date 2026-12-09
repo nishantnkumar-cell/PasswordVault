@@ -303,7 +303,7 @@ const config :Workerd.Config = (
     (name = "mailboxes", disk = (path = "{mailboxes}", writable = true)),
   ],
   sockets = [
-    (name = "http", address = "127.0.0.1:{internal_port}", service = "main", http = ()),
+    (name = "http", address = "127.0.0.1:{internal_port}", service = "main", http = (forwardedProtoHeader = "x-forwarded-proto")),
   ],
 );
 

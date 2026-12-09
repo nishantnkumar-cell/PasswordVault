@@ -96,7 +96,12 @@ serves `0.0.0.0:8443` itself:
   front strips that mark before passing the answer on. A made-up
   Authorization header earns nothing. A live-update socket keeps its
   connection's place while it is open, so it counts against both caps, and
-  one device token may have at most 4 open.
+  one device token may have at most 4 open and 16 connections in all, so
+  one device's token cannot fill the places that are never evicted.
+  The front also tells workerd (which speaks plain HTTP to it) that the
+  request came in over https, with workerd's `forwardedProtoHeader`,
+  replacing any such header from the client; the worker refuses plain http
+  for hosts other than localhost.
   A live-update socket with no traffic for 5 minutes is closed (devices ping
   every 50 s).
 - It stops workerd and exits on `docker compose stop`, and exits if workerd
