@@ -2035,6 +2035,9 @@ impl Daemon {
                     return Ok(Response::ItemSaved { id });
                 }
                 let data = self.vault_at(from)?.get_item(&id).map_err(e)?;
+                // Only items move: a system record (or anything else that
+                // does not decode) stays where the vault put it.
+                ItemData::from_bytes(&data).map_err(e)?;
                 self.vault_at(to)?.put_item(rng, &id, &data).map_err(e)?;
                 self.save_at(to)?;
                 self.vault_at(from)?.remove_item(&id).map_err(e)?;

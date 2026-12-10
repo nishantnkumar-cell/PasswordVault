@@ -2825,9 +2825,10 @@ fn open_file(path: &Path) -> vault_core::Vault {
 
 /// docs/design/README.md B5: a system record (item schema 4) written by a
 /// newer version survives everything this version does to the vault, and
-/// never shows up as an item. The handling of records that do not decode as
-/// items is the same as in the 0.2.0 releases, so this is also the
-/// older-version check.
+/// never shows up as an item. It runs this version's code only; versions
+/// 0.2.0-beta.3 to beta.5 handle records that do not decode the same way
+/// (skip in listings, copy as bytes), which a test with those binaries
+/// should still confirm before the activity log ships.
 #[test]
 fn system_records_are_kept_and_never_listed() {
     let shared = tempfile::tempdir().unwrap();
@@ -2881,6 +2882,12 @@ fn system_records_are_kept_and_never_listed() {
     });
     c.err(Request::DeleteItem { id: rid });
     c.err(Request::PurgeItem { id: rid });
+    c.err(Request::RestoreItem { id: rid });
+    c.err(Request::MoveItem {
+        id: rid,
+        to: Some([1; 16]),
+    });
+    // (Moving it to where it already is does nothing.)
     c.ok(Request::EmptyTrash);
 
     // Writes, edits, deletes and a revoke (new vault key) keep it.
