@@ -170,8 +170,9 @@ vault health
 - passwords **reused** on several logins,
 - **weak** passwords that are easy to guess (the same strength check used for
   new master passwords),
-- passwords **not changed in over a year** (from the password history, else
-  when the login was last edited), and
+- passwords **not changed in over a year** (from the password history; a
+  login with no history uses the time it was last edited, so editing only
+  its notes or title can hide an old password), and
 - logins with a website but **no one-time code**, where the site may offer
   two-step sign-in.
 

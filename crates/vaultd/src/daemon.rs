@@ -2565,7 +2565,10 @@ impl Daemon {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        // zxcvbn's cost grows with length; past 100 characters a password is
+        // not weak in any way it can tell, and the request loop stays quick.
         let r = health::analyze(&input, now, &mut |p, title| {
+            let p = p.char_indices().nth(100).map_or(p, |(i, _)| &p[..i]);
             zxcvbn::zxcvbn(p, &[title]).score() < zxcvbn::Score::Three
         });
         drop(input);

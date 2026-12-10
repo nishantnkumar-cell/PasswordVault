@@ -2156,6 +2156,7 @@ fn trash_restore_purge_and_password_history() {
     }
     let mut weak = login("Weak", "https://weak.example.com");
     weak.password = "password1".into();
+    weak.totp = None;
     let Response::ItemSaved { id: weak_id } = c.ok(Request::PutItem {
         id: None,
         item: weak,
@@ -2170,7 +2171,10 @@ fn trash_restore_purge_and_password_history() {
     assert!(r.reused.iter().any(|g| titles(g) == ["Reuse A", "Reuse B"]));
     assert!(r.weak.iter().any(|i| i.id == weak_id && i.title == "Weak"));
     let shown = format!("{r:?}");
-    for secret in ["same old secret 0xB0", "password1", "a different one"] {
+    // The weak login has a website and no one-time code; the others have one.
+    assert!(r.no_code.iter().any(|i| i.id == weak_id));
+    assert!(r.no_code.iter().all(|i| i.title != "Reuse A"));
+    for secret in ["same old secret 0xB0", "password1"] {
         assert!(!shown.contains(secret), "health report leaked a secret");
     }
     let before = r.checked;

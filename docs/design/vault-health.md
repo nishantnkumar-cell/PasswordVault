@@ -8,10 +8,13 @@ network**: no hashes, no hash prefixes, no site lists.
 
 ## 1. What exists today, and what changes
 
-`vault health` (crates/vault-cli/src/health.rs) runs in the CLI on items
-fetched through `vaultd` and finds reused, weak and old passwords and logins
-without TOTP. `--online` checks the Have I Been Pwned range API with the
-first 5 hex characters of each password's SHA-1 (k-anonymity).
+Before slice 1, `vault health` (crates/vault-cli/src/health.rs) ran in
+the CLI on items fetched through `vaultd` and found reused, weak and old
+passwords and logins without TOTP; `--online` checked the Have I Been Pwned
+range API with the first 5 hex characters of each password's SHA-1
+(k-anonymity). **Slice 1 is built**: the analysis is in
+`vault-core::health`, run by `vaultd` (`Request::Health`), and `--online`
+is gone.
 
 The owner's rule is that the vault never sends hashes or prefixes. So:
 
