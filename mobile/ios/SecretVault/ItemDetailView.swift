@@ -27,6 +27,11 @@ struct ItemDetailView: View {
                     Text(item.title).font(.title2.bold()).multilineTextAlignment(.center)
                     Text("\(item.kind.label) · edited \(Date(timeIntervalSince1970: TimeInterval(item.modified)), format: .relative(presentation: .named))")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    if let why = item.notQuantumSafe {
+                        Text("Not quantum-safe: \(why)")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)

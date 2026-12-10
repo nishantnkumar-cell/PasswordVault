@@ -3,8 +3,8 @@
 OpenPGP secret keys can live in the vault. `vaultd` signs, decrypts, encrypts and verifies with them itself (rPGP, MIT/Apache-2.0), so the secret key is never written to `~/.gnupg`. Without `-o`, input comes from stdin and output goes to stdout.
 
 ```sh
-vault pgp new me 'Your Name <you@example.com>'     # classic key, works with GnuPG and Thunderbird
-vault pgp new me-pq 'Your Name <you@example.com>' --pq   # post-quantum key (below)
+vault pgp new me 'Your Name <you@example.com>'     # post-quantum key (below)
+vault pgp new me-v4 'Your Name <you@example.com>' --classic   # classic key, works with GnuPG and Thunderbird
 vault pgp import old ~/old-secret-key.asc         # asks the key's passphrase, then drops it
 vault pgp pub me > me.asc                         # certificate to give to correspondents
 
@@ -18,14 +18,16 @@ vault pgp verify release.tar.gz.asc -R friend.asc release.tar.gz
 
 ## Kinds of key
 
-| | Classic (default) | Post-quantum (`--pq`) |
+| | Post-quantum (default) | Classic (`--classic`) |
 |---|---|---|
-| Format | v4 | v6 (RFC 9580) |
-| Primary (certify, sign) | Ed25519 | ML-DSA-65 + Ed25519 |
-| Encryption subkey | Curve25519 ECDH | ML-KEM-768 + X25519 |
-| Works with | GnuPG, Thunderbird, Sequoia, everything current | implementations with RFC 9980 support (Sequoia's PQC builds, rPGP). GnuPG 2.4 refuses to import it. |
+| Format | v6 (RFC 9580) | v4 |
+| Primary (certify, sign) | ML-DSA-65 + Ed25519 | Ed25519 |
+| Encryption subkey | ML-KEM-768 + X25519 | Curve25519 ECDH |
+| Works with | implementations with RFC 9980 support (Sequoia's PQC builds, rPGP). GnuPG 2.4 refuses to import it. | GnuPG, Thunderbird, Sequoia, everything current |
 
-Both post-quantum algorithms are hybrids: they stay secure if either half does. Until correspondents can use v6 keys, keep a classic key for them and the post-quantum key for yourself and others who can.
+Both post-quantum algorithms are hybrids: they stay secure if either half does. New keys are post-quantum unless you ask for a classic one: `vault pgp new --classic`, or **Classic (not quantum-safe)** in the desktop app. Both print or show the warning "not quantum-safe: messages encrypted to this key could be read by a future quantum computer". `--pq` is still accepted and changes nothing.
+
+Many recipients' software can't use post-quantum keys yet (GnuPG 2.4, Thunderbird), so the classic kind exists for them: keep a classic key for those correspondents and the post-quantum key for yourself and others who can. `vault pgp ls`, `vault ssh ls`, `vault ls` and the desktop app label classic keys "Not quantum-safe".
 
 Encrypting to only v6 keys uses SEIPDv2 (AES-256-OCB); any v4 recipient makes it SEIPDv1 (AES-256 with MDC) so that recipient can read it.
 

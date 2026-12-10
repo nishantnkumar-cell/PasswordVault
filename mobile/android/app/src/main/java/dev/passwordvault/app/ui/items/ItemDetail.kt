@@ -153,6 +153,13 @@ fun ItemDetailPane(
                 Text(item.title, style = MaterialTheme.typography.headlineMedium)
                 val edited = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.modified.toLong() * 1000))
                 Text("${kindLabel(item.kind)} · edited $edited", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                item.notQuantumSafe?.let { why ->
+                    Text(
+                        "Not quantum-safe: $why",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 

@@ -422,12 +422,14 @@ commits:
 4. **Title**: the key's name in your vault and in `vault pgp` commands.
    Leave it empty to use the name.
 5. **Kind of key**:
-   - **Classic** (recommended): works with GnuPG, Thunderbird and every
-     current OpenPGP program.
-   - **Post-quantum**: also safe against future quantum computers, for
-     secrets that must stay secret for many years. GnuPG 2.4 and most mail
-     programs can't read it yet, so only use it with people whose software
-     can. See [Which kind of key](07-openpgp.md#which-kind-of-key).
+   - **Post-quantum** (recommended, picked for you): safe against future
+     quantum computers, for secrets that must stay secret for many years.
+     GnuPG 2.4 and many mail programs can't read it yet.
+   - **Classic (not quantum-safe)**: works with GnuPG, Thunderbird and every
+     current OpenPGP program. While it is picked, the form warns that
+     messages encrypted to the key could be read by a future quantum
+     computer. Use it only for people whose software can't use post-quantum
+     keys. See [Which kind of key](07-openpgp.md#which-kind-of-key).
 6. **Ask before each use**, as for SSH keys.
 7. Press **Make key**, then **Copy public key** and send the block to the
    people who will write to you, or publish it.

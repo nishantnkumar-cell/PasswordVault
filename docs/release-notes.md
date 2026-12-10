@@ -14,6 +14,27 @@ to work yet.
 
 ## Unreleased
 
+### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
+
+- **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +
+  X25519, RFC 9980), in `vault pgp new` and the desktop app. Many
+  recipients' software (GnuPG 2.4, Thunderbird) can't use them yet; for
+  those people make a classic key with `vault pgp new --classic` or
+  **Classic (not quantum-safe)** in the app, which warns first. `--pq` is
+  still accepted. See [Which kind of key](user-guide/07-openpgp.md#which-kind-of-key).
+- **"Not quantum-safe" labels**: SSH keys, passkeys and classic OpenPGP keys
+  carry a small label with one line saying why, in `vault ls`, `vault ssh
+  ls`, `vault pgp ls`, the desktop app, the phone apps and the browser
+  plugin.
+- **Windows users of very old TPM slots** (made before TPM slots were sealed
+  inside the TPM, `VWTPM1`): such a slot no longer unlocks, because a future
+  quantum computer could break it. `vault slots`, the desktop app and the
+  phone apps show it as "Old Windows Hello slot, no longer used". Unlock
+  with your master password or recovery code, set up the TPM (Windows Hello)
+  again, then remove or revoke the old slot. See
+  [Post-quantum protection](user-guide/02-unlocking.md#post-quantum-protection).
+  Linux and macOS are not affected.
+
 ### Every program hardens itself, and vaultd limits connections
 
 - **All the programs, not just vaultd, now keep secrets out of crash dumps.**
