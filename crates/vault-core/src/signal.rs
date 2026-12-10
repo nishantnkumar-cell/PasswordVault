@@ -288,8 +288,10 @@ impl Panic {
             return Err(Error::Malformed);
         }
         let ids: Vec<u64> = b[8..]
-            .chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
             .collect();
         let scope = match (b[0], count) {
             (1, 0) => Scope::All,
