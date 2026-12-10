@@ -14,6 +14,17 @@ to work yet.
 
 ## Unreleased
 
+### Android: unlock methods and import
+
+- **Android unlock methods**: **Settings > Unlock methods** can change the
+  master password, make a new recovery code, remove one method and remove
+  all other methods (new vault key), as on iPhone. The fingerprint unlock is
+  sealed again after a key change. See
+  [Change unlock methods](user-guide/14-phone-apps.md#change-unlock-methods-on-the-phone).
+- **Android import**: **Settings > Import from another app** reads a Bitwarden
+  JSON or a Chrome, Edge, Firefox or Apple Passwords CSV.
+- Not yet: the Android UI tests for these run in CI only.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +
