@@ -14,6 +14,12 @@ to work yet.
 
 ## Unreleased
 
+### Panic lock signals (groundwork)
+
+- Nothing changes for you yet. The signed message format that panic lock
+  will use to lock your other devices is in the core library
+  ([format.md section 8.3](format.md#83-signals)).
+
 ### Device keys (groundwork)
 
 - Nothing changes for you yet. The core library can now make the per-device

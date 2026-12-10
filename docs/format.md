@@ -464,6 +464,17 @@ hw_kind: 0 none (hw_blob empty), 1 TPM, 2 Secure Enclave, 3 Android Keystore,
 A revoke changes the vault key, so the device key file is re-sealed with
 the new key while both are at hand.
 
+### 8.3 Signals
+
+Signals (panic lock, travel restore, revocation notice) live outside the
+vault file; their layout is in design panic-lock.md 3.1 and
+`vault-core::signal`. Signed with context `secret-vault/signal/v1` over every
+byte before the signature. Kind 1 (panic) must name and be signed by the
+standby key, kinds 2 and 3 by the device key; parsing refuses any other
+pairing, unknown kinds, a zero counter, a body over 4,096 bytes and trailing
+bytes. A receiver accepts a counter only if `last < counter <= last + 1024`
+per series (issuer, key, key epoch, kind).
+
 ## 9. Test vectors
 
 `vault-core` pins a golden file built from a deterministic random source (`golden_file_is_stable`): any change to its length or SHA-256 is a format change. The same file as written with a v1 body is kept in `src/testdata/body-v1.svault` and must keep opening (`body_v1_files_still_open`). Still to add as standalone hex vectors:
