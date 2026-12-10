@@ -87,9 +87,11 @@ impl XWingSecret {
         let e = self.expand();
         let ct_m = Array::try_from(&ct[..MLKEM_CT_LEN]).map_err(|_| Error::Malformed)?;
         let ct_x: [u8; 32] = ct[MLKEM_CT_LEN..].try_into().expect("32 bytes");
-        let ss_m = e.dk.decapsulate(&ct_m).map_err(|_| Error::Malformed)?;
+        let mut ss_m = e.dk.decapsulate(&ct_m).map_err(|_| Error::Malformed)?;
         let ss_x = e.sk_x.diffie_hellman(&PublicKey::from(ct_x));
-        Ok(combine(&ss_m, ss_x.as_bytes(), &ct_x, e.pk_x.as_bytes()))
+        let ss = combine(&ss_m, ss_x.as_bytes(), &ct_x, e.pk_x.as_bytes());
+        ss_m.as_mut_slice().zeroize();
+        Ok(ss)
     }
 }
 
@@ -123,8 +125,8 @@ fn encapsulate_derand(
     check_public_key(pk)?;
     let ek = EncapKey::from_bytes(&Array::try_from(&pk[..MLKEM_PK_LEN]).expect("checked"));
     let pk_x: [u8; 32] = pk[MLKEM_PK_LEN..].try_into().expect("checked");
-    let m = B32::try_from(&eseed[..32]).expect("32 bytes");
-    let (ct_m, ss_m) = ek
+    let mut m = B32::try_from(&eseed[..32]).expect("32 bytes");
+    let (ct_m, mut ss_m) = ek
         .encapsulate_deterministic(&m)
         .map_err(|_| Error::Malformed)?;
     let mut ek_x = [0u8; 32];
@@ -133,6 +135,8 @@ fn encapsulate_derand(
     let ct_x = PublicKey::from(&ek_x);
     let ss_x = ek_x.diffie_hellman(&PublicKey::from(pk_x));
     let ss = combine(&ss_m, ss_x.as_bytes(), ct_x.as_bytes(), &pk_x);
+    ss_m.as_mut_slice().zeroize();
+    m.as_mut_slice().zeroize();
     let mut ct = ct_m.to_vec();
     ct.extend_from_slice(ct_x.as_bytes());
     Ok((ct, ss))

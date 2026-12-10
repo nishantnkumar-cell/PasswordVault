@@ -400,9 +400,14 @@ secret-vault/travel-approval/v1  secret-vault/travel-restore/v1
 ### 8.1 X-Wing box
 
 A message sealed to one X-Wing public key (`vault-core::xbox`, design
-README B1). `label` is the purpose's label above; `bind` names the
-recipient's fingerprint and the context's ids; `extra` is an optional second
-32-byte secret (emergency access).
+README B1). `label` is the purpose's label above; `extra` is an optional
+second 32-byte secret (emergency access); `bind` names the recipient and the
+context, length-prefixed so that two bindings never encode the same:
+
+```
+bind = recipient_fp (32, never all zero) || u16 LE n || (u16 LE len || id){n}
+       n <= 16, len <= 1024; each feature fixes which ids, in which order
+```
 
 ```
 (ct, ss) = X-Wing.Encapsulate(pk)                          ct: 1120 bytes

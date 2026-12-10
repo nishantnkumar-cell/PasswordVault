@@ -96,18 +96,25 @@ impl Identity {
         self.sign(context.as_bytes(), msg)
     }
 
-    /// The X-Wing secret key, to open boxes ([`crate::xbox`]) sealed to
-    /// this identity's public `kem` key.
-    pub fn kem_secret(&self) -> XWingSecret {
-        self.kem()
+    /// Open an X-Wing box ([`crate::xbox`]) sealed to this identity's
+    /// public `kem` key. The X-Wing secret stays inside this crate.
+    pub fn open_box(
+        &self,
+        purpose: crate::xbox::Purpose,
+        bind: &crate::xbox::Bind<'_>,
+        aad: &[u8],
+        boxed: &[u8],
+        extra: Option<&[u8; 32]>,
+    ) -> Result<vault_secmem::SecretVec, Error> {
+        crate::xbox::open(&self.kem(), purpose, bind, aad, boxed, extra)
     }
 }
 
 /// The signature contexts that code outside this crate may sign and verify
 /// with a sharing identity or a device key (docs/design/README.md B2). The
 /// shared-collection member list context is deliberately not here: only
-/// `collection.rs` signs those, so no caller can make a signature that would
-/// pass as a member list.
+/// `collection.rs` signs those. This is a guard against mistakes, not a
+/// security boundary: whoever holds the identity seed can sign anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignContext {
     /// A recovery share delivery (recovery-split.md).
@@ -368,8 +375,28 @@ mod tests {
             }
         }
         assert!(!pa.verify(crate::collection::SIGN_CONTEXT, b"m", &sig));
-        // The X-Wing key of the identity opens boxes sealed to its public key.
-        assert_eq!(a.kem_secret().public_key(), pa.kem);
+        // The identity opens boxes sealed to its public X-Wing key.
+        let bind = crate::xbox::Bind {
+            recipient_fp: pa.fingerprint(),
+            ids: &[],
+        };
+        let p = crate::xbox::Purpose::ShareWrap;
+        let b = crate::xbox::seal(
+            &mut crate::tests::TestRng(9),
+            &pa.kem,
+            p,
+            &bind,
+            b"",
+            b"s",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            a.open_box(p, &bind, b"", &b, None).unwrap().as_slice(),
+            b"s"
+        );
+        let other = Identity::from_seed([6; 32]);
+        assert!(other.open_box(p, &bind, b"", &b, None).is_err());
     }
 
     #[test]
