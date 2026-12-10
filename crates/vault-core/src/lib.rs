@@ -8,6 +8,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+/// Locked, wiped-on-drop bytes: decrypted items come back in one.
+pub use vault_secmem::SecretVec;
+
 mod clock;
 pub mod collection;
 mod crypto;
@@ -30,8 +33,8 @@ pub mod xwing;
 pub use clock::DeviceId;
 pub use error::Error;
 pub use format::{
-    Argon2Params, FORMAT_VERSION, Factor, KDF_MAX_M_KIB, KdfCost, KeyslotMeta, MAGIC, ParsedVault,
-    PcrPolicy, SlotId,
+    Argon2Params, FORMAT_VERSION, Factor, KDF_MAX_M_KIB, KdfCost, KeyslotMeta, MAGIC,
+    OLD_WIN_TPM_MAGIC, OLD_WIN_TPM_SLOT, ParsedVault, PcrPolicy, SlotId,
 };
 pub use merge::{MergeReport, Resolve};
 pub use recovery::{RECOVERY_CODE_CHARS, RecoveryCode, group_recovery_input, recovery_chars};

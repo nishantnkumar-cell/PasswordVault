@@ -91,8 +91,8 @@ fn roundtrip_all_slot_kinds() {
 
     let v = p.unlock(&f.pw_slot, &pw(PW)).unwrap();
     assert_eq!(v.generation(), 1);
-    assert_eq!(&**v.get_item(&f.items[0]).unwrap(), b"item a");
-    assert_eq!(&**v.get_item(&f.items[1]).unwrap(), b"item b");
+    assert_eq!(&*v.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*v.get_item(&f.items[1]).unwrap(), b"item b");
     assert_eq!(v.slot_label(&f.fido_slot), Some("blue key"));
 
     let hw = HwKey::new([0xA5; 32]);
@@ -129,7 +129,7 @@ fn body_v2_files_still_open() {
     let f = fixture(&mut TestRng(0));
     let mut v = unlock_pw(old, &f.pw_slot).unwrap();
     assert_eq!(v.generation(), 1);
-    assert_eq!(&**v.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*v.get_item(&f.items[0]).unwrap(), b"item a");
     assert!(v.retired_keys.is_empty());
     v.put_item(&mut TestRng(1), &f.items[0], b"edited").unwrap();
     let bytes = v.to_bytes(&mut TestRng(2)).unwrap();
@@ -144,7 +144,7 @@ fn body_v1_files_still_open() {
     let f = fixture(&mut TestRng(0));
     let mut v = unlock_pw(old, &f.pw_slot).unwrap();
     assert_eq!(v.generation(), 1);
-    assert_eq!(&**v.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*v.get_item(&f.items[0]).unwrap(), b"item a");
     assert_eq!(v.slot_label(&f.fido_slot), Some("blue key"));
 
     let mut rng = TestRng(1);
@@ -153,7 +153,7 @@ fn body_v1_files_still_open() {
     let newer = v.to_bytes(&mut rng).unwrap();
     let v = unlock_pw(&newer, &f.pw_slot).unwrap();
     assert_eq!(v.generation(), 2);
-    assert_eq!(&**v.get_item(&f.items[0]).unwrap(), b"item a2");
+    assert_eq!(&*v.get_item(&f.items[0]).unwrap(), b"item a2");
     assert_eq!(
         v.clocks[&f.items[0]],
         v.clocks[&f.items[0]].clone().normalized()
@@ -398,7 +398,7 @@ fn revoke_rotates_key_and_drops_unlisted_slots() {
     let v2 = p
         .unlock(&f.rec_slot, &Unlock::Recovery { code: &f.code })
         .unwrap();
-    assert_eq!(&**v2.get_item(&f.items[1]).unwrap(), b"item b");
+    assert_eq!(&*v2.get_item(&f.items[1]).unwrap(), b"item b");
 
     // The old file is still readable with the revoked factor: inherent, documented.
     let hw = HwKey::new([0xA5; 32]);
@@ -432,7 +432,7 @@ fn revoke_requires_valid_credentials_and_a_daily_slot() {
         Some(Error::LastSlot)
     );
     // Nothing changed after the failed attempts.
-    assert_eq!(&**v.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*v.get_item(&f.items[0]).unwrap(), b"item a");
 }
 
 #[test]
@@ -586,8 +586,8 @@ impl Resolve for ByLength {
     fn rank(&self, data: &[u8]) -> i64 {
         data.len() as i64
     }
-    fn conflict_copy(&self, data: &[u8]) -> zeroize::Zeroizing<Vec<u8>> {
-        zeroize::Zeroizing::new([data, b" (conflict)"].concat())
+    fn conflict_copy(&self, data: &[u8]) -> crate::SecretVec {
+        crate::SecretVec::from_slice(&[data, b" (conflict)"].concat())
     }
 }
 
@@ -637,8 +637,8 @@ fn merge_takes_both_sides_edits() {
     assert_eq!((rb.added, rb.updated), (1, 0));
     assert!(!rb.other_behind);
     assert_eq!(contents(&a), contents(&b));
-    assert_eq!(&**a.get_item(&f.items[0]).unwrap(), b"edited on b");
-    assert_eq!(&**b.get_item(&x).unwrap(), b"new on a");
+    assert_eq!(&*a.get_item(&f.items[0]).unwrap(), b"edited on b");
+    assert_eq!(&*b.get_item(&x).unwrap(), b"new on a");
 
     // Idempotent: nothing left to do.
     let (ra, rb) = sync(&mut rng, &mut a, &mut b);
@@ -659,7 +659,7 @@ fn concurrent_edits_keep_both_and_converge() {
     assert_eq!(contents(&a), contents(&b));
     let all = contents(&a);
     assert_eq!(all.len(), 3);
-    assert_eq!(&**a.get_item(&f.items[0]).unwrap(), b"much longer");
+    assert_eq!(&*a.get_item(&f.items[0]).unwrap(), b"much longer");
     assert!(all.iter().any(|(_, d)| d == b"short (conflict)"));
 
     // Both devices resolving the same conflict on their own make the same copy.
@@ -759,7 +759,7 @@ fn revoke_on_one_device_wins_the_key() {
     let p = ParsedVault::parse(&b_file).unwrap();
     assert_eq!(p.unlock(&f.fido_slot, &pw(PW)).err(), Some(Error::NotFound));
     let mut back = p.open_with(&a).unwrap();
-    assert_eq!(&**back.get_item(&y).unwrap(), b"new on b");
+    assert_eq!(&*back.get_item(&y).unwrap(), b"new on b");
     // a merges b's file without changing its key.
     let r = a.merge(&mut rng, &back, &ByLength).unwrap();
     assert!(!r.rekeyed);
@@ -931,7 +931,7 @@ fn parked_key_resumes_only_with_its_wrap_key_and_vault_key() {
     let parked = v.park(&wrap, &mut rng).unwrap();
     let p = ParsedVault::parse(&f.bytes).unwrap();
     let back = p.resume(&parked, &wrap).unwrap();
-    assert_eq!(&**back.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*back.get_item(&f.items[0]).unwrap(), b"item a");
     assert_eq!(
         p.resume(&parked, &HwKey::new([0x5B; 32])).err(),
         Some(Error::WrongFactor)
@@ -958,7 +958,7 @@ fn parked_key_round_trips_through_bytes() {
     assert_eq!(parked.vault_id(), v.vault_id());
     let p = ParsedVault::parse(&f.bytes).unwrap();
     let back = p.resume(&parked, &wrap).unwrap();
-    assert_eq!(&**back.get_item(&f.items[0]).unwrap(), b"item a");
+    assert_eq!(&*back.get_item(&f.items[0]).unwrap(), b"item a");
 
     // Truncated, padded or retagged bytes are refused before any crypto.
     assert!(ParkedKey::from_bytes(&bytes[..bytes.len() - 1]).is_err());
@@ -1068,8 +1068,8 @@ fn edits_and_revokes_use_fresh_item_keys() {
     v.revoke(&mut rng, &[(f.pw_slot, pw(PW))]).unwrap();
     let k2 = key_of(&v);
     assert_ne!(k1, k2, "a revoke must not keep the item keys");
-    assert_eq!(&**v.get_item(&id).unwrap(), b"edited");
-    assert_eq!(&**v.get_item(&f.items[1]).unwrap(), b"item b");
+    assert_eq!(&*v.get_item(&id).unwrap(), b"edited");
+    assert_eq!(&*v.get_item(&f.items[1]).unwrap(), b"item b");
 
     // Someone who kept the old item key cannot read the item as it is now.
     v.put_item(&mut rng, &id, b"after revoke").unwrap();

@@ -167,6 +167,16 @@ pub enum Factor {
     },
 }
 
+/// Starts a [`Factor::PasswordTpm`] blob made on Windows by early versions:
+/// the secret wrapped with a TPM RSA key whose public half is in the file, so
+/// a quantum computer could unwrap it. Such slots are kept and parsed (so
+/// sync does not lose them) but no longer unlock.
+pub const OLD_WIN_TPM_MAGIC: &[u8] = b"VWTPM1";
+
+/// How every slot list (desktop, CLI, phones) names an old Windows TPM slot.
+pub const OLD_WIN_TPM_SLOT: &str =
+    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
+
 /// TPM PCR policy for a [`Factor::PasswordTpm`] slot.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PcrPolicy {
@@ -177,6 +187,11 @@ pub struct PcrPolicy {
 }
 
 impl Factor {
+    /// An old Windows TPM slot ([`OLD_WIN_TPM_MAGIC`]), which no longer unlocks.
+    pub fn is_old_windows_tpm(&self) -> bool {
+        matches!(self, Factor::PasswordTpm { blob, .. } if blob.starts_with(OLD_WIN_TPM_MAGIC))
+    }
+
     /// Daily-use factors always include the password.
     pub fn is_daily_use(&self) -> bool {
         matches!(
@@ -239,8 +254,44 @@ impl KeyslotMeta {
     }
 }
 
-pub(crate) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("serializing to a Vec cannot fail")
+/// Encode `v` into a buffer sized up front, so it is never reallocated:
+/// a growing `Vec` would leave earlier partial copies in freed memory.
+/// Use [`encode_secret`] for anything that holds a secret.
+pub(crate) fn encode<T: Serialize + ?Sized>(v: &T) -> Vec<u8> {
+    encode_after(&[], v)
+}
+
+/// [`encode`] into locked memory that is wiped when dropped: items, vault
+/// bodies and anything else holding plaintext secrets.
+pub(crate) fn encode_secret<T: Serialize + ?Sized>(v: &T) -> vault_secmem::SecretVec {
+    encode_secret_after(&[], v)
+}
+
+/// `prefix` and the encoding of `v` in one exactly sized, locked buffer.
+pub(crate) fn encode_secret_after<T: Serialize + ?Sized>(
+    prefix: &[u8],
+    v: &T,
+) -> vault_secmem::SecretVec {
+    let n = postcard::experimental::serialized_size(v).expect("sizing cannot fail");
+    let cap = prefix.len() + n;
+    let mut out = vault_secmem::SecretVec::with_capacity(cap);
+    out.extend_from_slice(prefix);
+    let out = postcard::to_extend(v, out).expect("serializing to memory cannot fail");
+    debug_assert_eq!(out.len(), cap, "postcard size estimate was wrong");
+    out
+}
+
+/// `prefix` followed by the encoding of `v`, in one exactly sized
+/// allocation (no reallocation, so no stray copies of the plaintext).
+pub(crate) fn encode_after<T: Serialize + ?Sized>(prefix: &[u8], v: &T) -> Vec<u8> {
+    let n = postcard::experimental::serialized_size(v).expect("sizing cannot fail");
+    let cap = prefix.len() + n;
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(prefix);
+    let out = postcard::to_extend(v, out).expect("serializing to a Vec cannot fail");
+    debug_assert_eq!(out.len(), cap, "postcard size estimate was wrong");
+    debug_assert_eq!(out.capacity(), cap, "encoding buffer was reallocated");
+    out
 }
 
 /// Decode `bytes` completely and require that re-encoding reproduces them, so
@@ -253,7 +304,8 @@ pub(crate) fn decode_canonical<'a, T: Serialize + Deserialize<'a>>(
     if !rest.is_empty() {
         return Err(Error::Malformed);
     }
-    if encode(&v) != bytes {
+    // The re-encoding is as secret as `bytes` (items, vault bodies).
+    if encode_secret(&v).as_slice() != bytes {
         return Err(Error::NonCanonical);
     }
     Ok(v)

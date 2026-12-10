@@ -46,11 +46,9 @@ impl eframe::App for Window {
 }
 
 fn main() {
-    // No crash dumps and no memory reads by other programs (docs/windows.md).
-    #[cfg(windows)]
-    for w in vault_ipc::harden::harden_process() {
-        eprintln!("vault-prompt: warning: {w}");
-    }
+    // No crash or core dumps, no memory reads by other programs, memory
+    // locked where the limit allows (vault_ipc::harden).
+    vault_ipc::harden::harden_client("vault-prompt");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let request = Request::from_args(&args).unwrap_or_else(|e| {
         eprintln!("vault-prompt: {e}");

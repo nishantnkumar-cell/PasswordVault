@@ -61,6 +61,58 @@ to work yet.
 - Known limit: server certificates are still classical (EC P-256 for your
   own server). They only prove who the server is while connecting, so a
   recording can't be opened with them later.
+### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
+
+- **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +
+  X25519, RFC 9980), in `vault pgp new` and the desktop app. Many
+  recipients' software (GnuPG 2.4, Thunderbird) can't use them yet; for
+  those people make a classic key with `vault pgp new --classic` or
+  **Classic (not quantum-safe)** in the app, which warns first. `--pq` is
+  still accepted. See [Which kind of key](user-guide/07-openpgp.md#which-kind-of-key).
+- **"Not quantum-safe" labels**: SSH keys, passkeys and classic OpenPGP keys
+  carry a small label with one line saying why, in `vault ls`, `vault ssh
+  ls`, `vault pgp ls`, the desktop app, the phone apps and the browser
+  plugin.
+- **Windows users of very old TPM slots** (made before TPM slots were sealed
+  inside the TPM, `VWTPM1`): such a slot no longer unlocks, because a future
+  quantum computer could break it. `vault slots`, the desktop app and the
+  phone apps show it as "Old Windows Hello slot, no longer used". Unlock
+  with your master password or recovery code, set up the TPM (Windows Hello)
+  again, then remove or revoke the old slot. See
+  [Post-quantum protection](user-guide/02-unlocking.md#post-quantum-protection).
+  Linux and macOS are not affected.
+
+### Every program hardens itself, and vaultd limits connections
+
+- **All the programs, not just vaultd, now keep secrets out of crash dumps.**
+  `vault`, the desktop app and its approval window, the browser helper,
+  `vault-gpg` and `vault-sync` turn off core dumps when they start. On macOS
+  a debugger can't attach to them. Windows already did this for the desktop
+  app and approval window and now does it for every program.
+  Nothing to do; see [vaultd.md, Memory and session locking](vaultd.md#memory-and-session-locking).
+- **Keys and passwords stay out of swap.** Keys, decrypted items, messages
+  between the programs and vaultd, the browser helper's messages and a
+  password piped to `vault` are now kept in memory locked in RAM and wiped
+  afterwards, on Linux, macOS and Windows, within the usual memory lock limit.
+  On Linux 5.14 and later the keys are also hidden from the kernel
+  (`memfd_secret`); while the vault is unlocked the computer won't
+  hibernate (suspend still works): lock first, see
+  [Lock and unlock](user-guide/02-unlocking.md#lock-and-unlock). The
+  systemd units now allow that call, and any call a unit does not list
+  fails instead of stopping vaultd.
+- **Fewer copies of passwords left in memory.** These are written once into
+  a buffer of the right size instead of a growing one that left pieces of the
+  plaintext behind, and stored SSH, OpenPGP and passkey private keys are
+  wiped as soon as they are no longer needed. Same on every system, phones
+  included.
+- **vaultd serves at most 64 connections at once** and checks who is
+  connecting before it does anything else, so another user on the same
+  computer can't tie it up, and on Windows an idle connection now times out
+  too. vaultd also refuses to start if its socket or socket folder belongs to
+  someone else, is readable by others, or the folder is a symbolic link (it
+  says how to fix it). See [vaultd.md, Protocol](vaultd.md#protocol).
+- Known limit: the desktop app's text boxes (egui) keep copies of what is
+  typed in them.
 
 ### Warnings about phishing sites and passwords from other sites
 

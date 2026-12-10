@@ -165,6 +165,9 @@ pub struct SlotInfo {
     /// Whether this phone can use it. Security key and TPM slots belong to
     /// the desktop that enrolled them.
     pub usable_here: bool,
+    /// Set for an old Windows TPM slot (`VWTPM1`), which no longer unlocks:
+    /// what to do about it.
+    pub warning: Option<String>,
 }
 
 fn slot_infos<'a>(
@@ -185,6 +188,10 @@ fn slot_infos<'a>(
                 label: label(&m.id),
                 factor: factor.into(),
                 usable_here,
+                warning: m
+                    .factor
+                    .is_old_windows_tpm()
+                    .then(|| vault_core::OLD_WIN_TPM_SLOT.into()),
             }
         })
         .collect()
@@ -337,6 +344,9 @@ pub struct ItemDetail {
     /// "SSH key" or "OpenPGP key" when the item holds one. Keys are used by
     /// the desktop daemon; the phone shows them but cannot use or edit them.
     pub key: Option<String>,
+    /// For a passkey, an SSH key or a classic OpenPGP key: one line on why
+    /// it is not quantum-safe, shown under a "Not quantum-safe" label.
+    pub not_quantum_safe: Option<String>,
 }
 
 /// What to do with the one-time code seed when saving.
@@ -549,7 +559,21 @@ fn detail(id: &ItemId, item: &ItemData) -> ItemDetail {
         created: item.created,
         modified: item.modified,
         key: key_label(item.key.as_ref()),
+        not_quantum_safe: quantum_note(item),
     }
+}
+
+/// See [`ItemDetail::not_quantum_safe`]; the same words as the desktop.
+fn quantum_note(item: &ItemData) -> Option<String> {
+    use vault_ipc::KeyFamily;
+    let family = match &item.key {
+        Some(KeyData::Ssh { .. }) => Some(KeyFamily::Ssh),
+        Some(KeyData::OpenPgp { tsk, .. }) => Some(KeyFamily::OpenPgp {
+            post_quantum: manage::pgp_is_post_quantum(tsk)?,
+        }),
+        Some(KeyData::Passkey(_)) | None => None,
+    };
+    vault_ipc::quantum_note(item.kind, family).map(Into::into)
 }
 
 /// Apply `edit` over `item` (a new empty item, or the stored one so its

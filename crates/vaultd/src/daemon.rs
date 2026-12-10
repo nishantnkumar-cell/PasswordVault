@@ -246,11 +246,9 @@ pub const PASSKEYS_NOT_SET_UP: &str = "passkeys are off until a security key, To
 /// See [`SlotInfo::warning`].
 fn slot_warning(f: &Factor) -> Option<String> {
     match f {
-        Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob) => Some(
-            "made with an RSA key a future quantum computer could break; add the TPM again \
-             and remove this one for post-quantum protection"
-                .into(),
-        ),
+        Factor::PasswordTpm { blob, .. } if vault_hw::tpm_blob_is_classical(blob) => {
+            Some(vault_hw::OLD_WIN_TPM_SLOT.into())
+        }
         _ => None,
     }
 }
@@ -1846,7 +1844,7 @@ impl Daemon {
 
     fn cloud_set(&mut self, settings: Option<CloudSettings>) -> R<Response> {
         let bytes = settings
-            .map(|s| postcard::to_allocvec(&s).map(Zeroizing::new))
+            .map(|s| vault_ipc::to_secret_vec(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
         self.vault()?
@@ -1912,7 +1910,7 @@ impl Daemon {
                         .filter(|n| !n.is_empty() && n.len() <= 64)
                         .ok_or("give the name others will see you as (up to 64 characters)")?;
                     let id = Identity::generate(rng).map_err(e)?;
-                    let raw = postcard::to_allocvec(&crate::shared::IdentitySetting {
+                    let raw = vault_ipc::to_secret_vec(&crate::shared::IdentitySetting {
                         seed: *id.seed(),
                         name,
                     })
@@ -2195,13 +2193,22 @@ impl Daemon {
         parsed: &ParsedVault,
         method: &UnlockMethod,
     ) -> Result<Vault, (String, bool)> {
-        let candidates: Vec<KeyslotMeta> = parsed
+        // Old Windows TPM slots (`VWTPM1`) no longer unlock; trying one is
+        // not a wrong guess.
+        let (old, candidates): (Vec<KeyslotMeta>, Vec<KeyslotMeta>) = parsed
             .slots()
             .filter(|m| fits(&m.factor, method))
             .cloned()
-            .collect();
+            .partition(|m| m.factor.is_old_windows_tpm());
         if candidates.is_empty() {
-            return Err(("no slot of that kind is enrolled".into(), false));
+            return Err((
+                if old.is_empty() {
+                    "no slot of that kind is enrolled".into()
+                } else {
+                    vault_hw::OLD_WIN_TPM_REFUSED.into()
+                },
+                false,
+            ));
         }
         let mut last = String::from("wrong password or factor");
         for meta in &candidates {
@@ -2267,6 +2274,9 @@ impl Daemon {
                 },
                 UnlockMethod::Tpm { password, pin },
             ) => {
+                if vault_hw::tpm_blob_is_classical(blob) {
+                    return Err(vault_hw::OLD_WIN_TPM_REFUSED.into());
+                }
                 let dev = self.hw.tpm.as_ref().ok_or_else(|| {
                     format!("{} support is not built in", vault_hw::DEVICE_CHIP_NAME)
                 })?;
@@ -2788,6 +2798,9 @@ impl Daemon {
                 let mut creds = Vec::with_capacity(keep.len());
                 for (id, method) in &keep {
                     let meta = metas.iter().find(|m| &m.id == id).ok_or("no such slot")?;
+                    if meta.factor.is_old_windows_tpm() {
+                        return Err(vault_hw::OLD_WIN_TPM_NOT_KEPT.into());
+                    }
                     creds.push((*id, self.credential(&meta.factor, method)?));
                 }
                 let pairs: Vec<(SlotId, Unlock<'_>)> =
@@ -2796,7 +2809,19 @@ impl Daemon {
                 let removed = v.revoke(rng, &pairs).map_err(e)?;
                 drop(pairs);
                 self.save()?;
-                Ok(Response::Revoked { removed })
+                let old_windows_removed = removed
+                    .iter()
+                    .filter(|id| {
+                        metas
+                            .iter()
+                            .any(|m| &m.id == *id && m.factor.is_old_windows_tpm())
+                    })
+                    .copied()
+                    .collect();
+                Ok(Response::Revoked {
+                    removed,
+                    old_windows_removed,
+                })
             }
             req @ (Request::SharingIdentity { .. }
             | Request::Collections

@@ -11,7 +11,7 @@ Use cases:
 - **Sign** a file or release so others can check it came from you, and
   **verify** other people's signatures.
 - **Post-quantum protection** for things that must stay secret for many
-  years, with a `--pq` key.
+  years: new keys are post-quantum unless you ask for a classic one.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
@@ -28,25 +28,30 @@ command takes a `FILE`, leaving it out reads standard input; leaving out
 your **Name** and **Email** (for example "Alex Example" and
 alex@example.com; the email is optional but mail programs and git match
 keys by it). **Title** is the name the key has in your vault and defaults
-to the name you typed. Pick **Classic** unless you know the people you
-exchange files with can read post-quantum keys (see
-[Which kind of key](#which-kind-of-key)), then press **Make key**. See
-[Make a new key](05-desktop-app.md#make-a-new-key).
+to the name you typed. **Post-quantum** is picked for you; pick
+**Classic (not quantum-safe)** instead only if the people you exchange files
+with use software that can't read post-quantum keys yet, such as GnuPG 2.4
+or Thunderbird (see [Which kind of key](#which-kind-of-key)). Then press
+**Make key**. See [Make a new key](05-desktop-app.md#make-a-new-key).
 
-**Or on the command line. A classic key**, which works with GnuPG, Thunderbird and every current
-OpenPGP program:
+**Or on the command line. A post-quantum key** (the default):
 
 ```sh
 vault pgp new me 'Alex Example <alex@example.com>'
 ```
 
-`me` is the title you use for the key in later commands.
+`me` is the title you use for the key in later commands. (`--pq` is still
+accepted and changes nothing.)
 
-**A post-quantum key** (see [Which kind of key](#which-kind-of-key)):
+**A classic key**, which works with GnuPG, Thunderbird and every current
+OpenPGP program:
 
 ```sh
-vault pgp new me-pq 'Alex Example <alex@example.com>' --pq
+vault pgp new me-v4 'Alex Example <alex@example.com>' --classic
 ```
+
+It prints a warning first: "not quantum-safe: messages encrypted to this key
+could be read by a future quantum computer".
 
 **Or import an existing secret key** exported from GnuPG
 (`gpg --export-secret-keys --armor alex@example.com > old.asc`):
@@ -66,8 +71,8 @@ would use for them can leak timing information about the secret key:
 
 | Secret key kind | Can you import it? |
 | --- | --- |
-| Ed25519 / Curve25519 (GnuPG's default since 2.3, and `vault pgp new`) | Yes |
-| Post-quantum ML-DSA-65+Ed25519, ML-KEM-768+X25519 (`--pq`) | Yes |
+| Ed25519 / Curve25519 (GnuPG's default since 2.3, and `vault pgp new --classic`) | Yes |
+| Post-quantum ML-DSA-65+Ed25519, ML-KEM-768+X25519 (`vault pgp new`) | Yes |
 | RSA, DSA, ElGamal | No |
 | NIST P-256, P-384, P-521, brainpool, secp256k1 | No |
 | Ed448, X448 | No |
@@ -195,18 +200,24 @@ message, keys that need no confirmation are tried first.
 
 ## Which kind of key
 
-| | Classic (default) | Post-quantum (`--pq`) |
+| | Post-quantum (default) | Classic (`--classic`) |
 |---|---|---|
-| Format | OpenPGP v4 | OpenPGP v6 (RFC 9580) |
-| Signing | Ed25519 | ML-DSA-65 + Ed25519 |
-| Encryption | Curve25519 | ML-KEM-768 + X25519 |
-| Who can use it | GnuPG, Thunderbird, Sequoia, everything current | Programs with RFC 9980 support (Sequoia's PQC builds, rPGP). GnuPG 2.4 cannot import it. |
+| Format | OpenPGP v6 (RFC 9580) | OpenPGP v4 |
+| Signing | ML-DSA-65 + Ed25519 | Ed25519 |
+| Encryption | ML-KEM-768 + X25519 | Curve25519 |
+| Who can use it | Programs with RFC 9980 support (Sequoia's PQC builds, rPGP). GnuPG 2.4 cannot import it. | GnuPG, Thunderbird, Sequoia, everything current |
 
 The post-quantum algorithms are paired with classic ones, so a key stays
-secure as long as either half holds. Until the people you write to can use
-v6 keys, keep a classic key for them and use the post-quantum key for
-yourself (for example, encrypting your own long-term archives) and for
-people whose software supports it.
+secure as long as either half holds. Many recipients' software can't use
+post-quantum keys yet, which is why the classic kind is still there: keep a
+classic key for those people, and use the post-quantum key for yourself (for
+example, encrypting your own long-term archives) and for people whose
+software supports it.
+
+Classic keys are labelled **Not quantum-safe** in `vault pgp ls`, `vault ssh
+ls`, `vault ls` and the desktop app, with one line saying why. SSH keys and
+passkeys carry the same label: their algorithm is set by the other side's
+standard (OpenSSH, websites' WebAuthn), which has no post-quantum choice yet.
 
 ## Using it for email
 

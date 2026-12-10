@@ -3394,9 +3394,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.21"
+version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
+checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
 dependencies = [
  "bytes",
  "http",
@@ -7580,6 +7580,7 @@ dependencies = [
  "subtle",
  "unicode-normalization",
  "url",
+ "vault-secmem",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]
@@ -7669,6 +7670,7 @@ name = "vault-ipc"
 version = "0.2.0"
 dependencies = [
  "data-encoding",
+ "nix 0.32.0",
  "postcard",
  "serde",
  "vault-core",
@@ -7714,6 +7716,16 @@ version = "0.2.0"
 dependencies = [
  "rustls",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "vault-secmem"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "subtle",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

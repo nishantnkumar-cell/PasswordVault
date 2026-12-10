@@ -140,6 +140,10 @@ struct SlotRow: View {
                 Text(Self.name(slot))
                 Text((named ? "\(kind) · " : "") + (slot.usableHere ? "Works on this device" : "Works on the computer that added it"))
                     .font(.caption).foregroundStyle(.secondary)
+                if let warning = slot.warning {
+                    Text(warning)
+                        .font(.caption).foregroundStyle(Palette.warn)
+                }
             }
         }
     }

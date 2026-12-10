@@ -37,65 +37,32 @@ OPTIONS:
   -h, --help         this text";
 
 /// No core dumps, no ptrace attach from same-UID processes, and keys kept
-/// out of swap (threat model A3 and section 6). Windows: see `harden()` below
-/// and the allocator.
+/// out of swap (threat model A3 and section 6). The shared steps are in
+/// `vault_ipc::harden`; vaultd locks memory under a finite limit too, when
+/// it is large enough. Windows: see `harden()` below and the allocator.
 #[cfg(target_os = "linux")]
 fn harden() {
-    use nix::sys::resource::{Resource, getrlimit, setrlimit};
-    let _ = setrlimit(Resource::RLIMIT_CORE, 0, 0);
-    if let Err(e) = nix::sys::prctl::set_dumpable(false) {
-        eprintln!("vaultd: warning: could not clear the dumpable flag: {e}");
+    use vault_ipc::harden::{MemLock, deny_dumps, lock_all_memory};
+    for w in deny_dumps() {
+        eprintln!("vaultd: warning: {w}");
     }
     // Lock all memory, including future Argon2id buffers, but only when the
-    // limit allows it: past the limit, allocations would fail. Raise the soft
-    // limit to the hard one first, since a user unit's LimitMEMLOCK cannot
-    // go above what the user manager was given.
+    // limit allows it: past the limit, allocations would fail. The soft
+    // limit is raised to the hard one first, since a user unit's
+    // LimitMEMLOCK cannot go above what the user manager was given.
     let needed = memlock_needed();
-    match getrlimit(Resource::RLIMIT_MEMLOCK) {
-        Ok((soft, hard)) => {
-            let soft = if soft != hard && setrlimit(Resource::RLIMIT_MEMLOCK, hard, hard).is_ok() {
-                hard
-            } else {
-                soft
-            };
-            if soft == nix::sys::resource::RLIM_INFINITY || soft >= needed {
-                use nix::sys::mman::{MlockAllFlags, mlockall};
-                few_malloc_arenas();
-                if let Err(e) = mlockall(MlockAllFlags::MCL_CURRENT | MlockAllFlags::MCL_FUTURE) {
-                    eprintln!("vaultd: warning: could not lock memory, keys may reach swap: {e}");
-                }
-            } else {
-                eprintln!(
-                    "vaultd: warning: the memory lock limit (RLIMIT_MEMLOCK) is {} MiB, below the {} MiB \
-                     needed, so memory is not locked and keys may reach swap; see \
-                     \"Memory locking\" in docs/vaultd.md to raise it",
-                    soft >> 20,
-                    needed >> 20
-                );
-            }
-        }
-        Err(e) => {
-            eprintln!("vaultd: warning: could not read RLIMIT_MEMLOCK, memory not locked: {e}")
-        }
+    match lock_all_memory(needed, false) {
+        MemLock::Locked => {}
+        MemLock::LimitTooLow { soft } => eprintln!(
+            "vaultd: warning: the memory lock limit (RLIMIT_MEMLOCK) is {} MiB, below the {} MiB \
+             needed, so memory is not locked and keys may reach swap; see \
+             \"Memory locking\" in docs/vaultd.md to raise it",
+            soft >> 20,
+            needed >> 20
+        ),
+        MemLock::Failed(e) => eprintln!("vaultd: warning: {e}"),
     }
 }
-
-/// glibc gives each new thread its own 64 MiB malloc arena, and with
-/// `mlockall(MCL_FUTURE)` every reserved arena counts against the lock
-/// limit: one per client thread soon eats it. Two arenas are plenty for
-/// vaultd. Must run before any thread starts.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-#[allow(unsafe_code)]
-fn few_malloc_arenas() {
-    // SAFETY: mallopt only changes an allocator setting; called while the
-    // process is still single-threaded.
-    if unsafe { nix::libc::mallopt(nix::libc::M_ARENA_MAX, 2) } == 0 {
-        eprintln!("vaultd: warning: could not limit malloc arenas");
-    }
-}
-
-#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
-fn few_malloc_arenas() {}
 
 /// How much lockable memory vaultd wants before it locks everything: a
 /// vault at the writer's default Argon2id cost (256 MiB) plus as much again
@@ -111,18 +78,17 @@ fn memlock_needed() -> u64 {
 /// No core dumps and no debugger attach. macOS has no mlockall, but it
 /// always encrypts swap with a key that never leaves the kernel.
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
 fn harden() {
-    use nix::sys::resource::{Resource, setrlimit};
-    let _ = setrlimit(Resource::RLIMIT_CORE, 0, 0);
-    // SAFETY: PT_DENY_ATTACH takes no address or data and only sets a flag
-    // on this process.
-    let r = unsafe { nix::libc::ptrace(nix::libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
-    if r != 0 {
-        eprintln!(
-            "vaultd: warning: could not deny debugger attach: {}",
-            std::io::Error::last_os_error()
-        );
+    for w in vault_ipc::harden::deny_dumps() {
+        eprintln!("vaultd: warning: {w}");
+    }
+}
+
+/// Other Unix systems: no core dumps.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn harden() {
+    for w in vault_ipc::harden::deny_dumps() {
+        eprintln!("vaultd: warning: {w}");
     }
 }
 

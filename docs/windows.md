@@ -163,10 +163,14 @@ tell each other's slots apart and say so instead of failing obscurely.
 **Older slots (`VWTPM1`).** These wrapped the secret instead:
 an RSA-2048 key of the Microsoft Platform Crypto Provider (CNG,
 `ncrypt.dll`) and RSA-OAEP (SHA-256), with the key's opaque blob and the
-ciphertext in the slot. They still unlock. The key blob includes the RSA
-public key, so a future quantum computer could recover the secret from a
-copy of the vault file and leave only the password. `vault slots` and the
-desktop app mark these slots; the user guide explains how to replace them
+ciphertext in the slot. The key blob includes the RSA public key, so a
+future quantum computer could recover the secret from a copy of the vault
+file and leave only the password. Such slots **no longer unlock** and can no
+longer be made: unlocking with one is refused with a message that asks for
+the master password or recovery code (not counted as a wrong guess). The
+slot stays in the file so sync keeps it, and `vault slots`, the desktop app
+and the phone apps list it as "Old Windows Hello slot, no longer used:
+remove it and set up Windows Hello again"; the user guide explains how to replace them
 ([Post-quantum protection](user-guide/02-unlocking.md#post-quantum-protection)).
 
 If a group policy blocks TPM commands for programs ("Configure the list of
@@ -195,10 +199,12 @@ window.
 
 ## Memory protection
 
-`vault-ipc/src/harden.rs` does on Windows what `harden()` does on Linux and
-macOS (threat model A3). Nothing here needs administrator rights.
+`vault-ipc/src/harden/windows.rs` does on Windows what `harden/unix.rs` does
+on Linux and macOS (threat model A3). Every program calls it at start through
+`vault_ipc::harden::harden_client` (vaultd: `harden_daemon`). Nothing here
+needs administrator rights.
 
-| Step | vaultd | vault-gui, vault-prompt |
+| Step | vaultd | vault-gui, vault-prompt, vault, vault-native-host, vault-gpg, vault-sync |
 |---|---|---|
 | No Windows Error Reporting dump: `WerAddExcludedApplication` for the program's name (this user, kept under `HKCU\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications`), and `SetErrorMode` without the crash box | Yes | Yes |
 | Process ACL: our own user may only wait on, query and end the process (`SYNCHRONIZE`, `PROCESS_QUERY_INFORMATION`, `PROCESS_QUERY_LIMITED_INFORMATION`, `PROCESS_TERMINATE`); SYSTEM keeps full access. No `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_CREATE_THREAD` or `PROCESS_DUP_HANDLE` | Yes | Yes |
@@ -211,7 +217,11 @@ nothing is unlocked on free; large blocks go back to the system with their
 lock, small ones are reused. Thread stacks are not locked; keys pass through
 them only briefly. If a block cannot be locked, vaultd's log says how many
 at start-up. The desktop app and the approval window do not lock their heap:
-egui allocates on every frame, and they hold only what is on screen.
+egui allocates on every frame, and they hold only what is on screen. Every program keeps keys, decrypted items and its
+messages to and from vaultd in `vault_secmem::SecretVec` buffers instead:
+pages of their own, `VirtualLock`ed and wiped and unlocked when dropped. A
+named pipe has no read timeout, so vaultd runs a watchdog per connection
+that cancels a read or write past its limit (`CancelSynchronousIo`).
 
 What it does not cover:
 

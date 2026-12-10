@@ -13,7 +13,6 @@ pub const VERSION: &str = match option_env!("VAULT_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-#[cfg(windows)]
 pub mod harden;
 #[cfg(windows)]
 pub mod win;
@@ -786,9 +785,9 @@ pub struct SlotInfo {
     pub kind: String,
     /// User label.
     pub label: String,
-    /// Set when the slot relies on public-key cryptography that a quantum
-    /// computer could break (a Windows TPM slot made by earlier versions); says what
-    /// to do about it.
+    /// Set when the slot needs attention: an old Windows TPM slot that no
+    /// longer unlocks, or a password-only slot next to hardware slots. Says
+    /// what to do about it.
     pub warning: Option<String>,
 }
 
@@ -816,6 +815,55 @@ pub struct ItemSummary {
     /// person's own vault.
     #[serde(default)]
     pub collection: Option<([u8; 16], String)>,
+}
+
+/// The label shown once next to an SSH key, a passkey or a classic OpenPGP
+/// key; [`not_quantum_safe`] gives the line that explains it.
+pub const NOT_QUANTUM_SAFE: &str = "Not quantum-safe";
+
+/// What kind of key an item holds, for [`quantum_note`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyFamily {
+    Ssh,
+    OpenPgp { post_quantum: bool },
+}
+
+/// Why an item's key is not quantum-safe, in one line, or `None` when it is
+/// (a post-quantum OpenPGP key) or the item holds no key. A passkey item
+/// (`kind`) needs no `key`.
+pub fn quantum_note(kind: ItemKind, key: Option<KeyFamily>) -> Option<&'static str> {
+    match key {
+        Some(KeyFamily::OpenPgp { post_quantum }) => (!post_quantum).then_some(
+            "A classic OpenPGP key, for people whose software can't use post-quantum keys yet.",
+        ),
+        Some(KeyFamily::Ssh) => {
+            Some("SSH has no post-quantum key type yet; servers decide what they accept.")
+        }
+        None if kind == ItemKind::Passkey => {
+            Some("Websites' passkey standard (WebAuthn) has no post-quantum algorithm yet.")
+        }
+        None => None,
+    }
+}
+
+/// [`quantum_note`] from [`ItemSummary::key`], the daemon's description,
+/// which starts with "OpenPGP" and the primary key's algorithm for OpenPGP
+/// keys and with the algorithm for SSH keys.
+pub fn not_quantum_safe(kind: ItemKind, key: Option<&str>) -> Option<&'static str> {
+    let family = key.map(|k| match k.strip_prefix("OpenPGP") {
+        Some(rest) => KeyFamily::OpenPgp {
+            post_quantum: rest.contains("MlDsa") || rest.contains("SlhDsa"),
+        },
+        None => KeyFamily::Ssh,
+    });
+    quantum_note(kind, family)
+}
+
+impl ItemSummary {
+    /// See [`not_quantum_safe`].
+    pub fn not_quantum_safe(&self) -> Option<&'static str> {
+        not_quantum_safe(self.kind, self.key.as_deref())
+    }
 }
 
 /// Daemon state.
@@ -896,7 +944,13 @@ pub enum Response {
         recovery_code: Option<Secret>,
     },
     /// Slots removed by a revoke.
-    Revoked { removed: Vec<SlotId> },
+    Revoked {
+        removed: Vec<SlotId>,
+        /// The ones among `removed` that were old Windows TPM slots
+        /// (`VWTPM1`), which a revoke never keeps.
+        #[serde(default)]
+        old_windows_removed: Vec<SlotId>,
+    },
     /// Item summaries.
     Items(Vec<ItemSummary>),
     /// One item.
@@ -1039,9 +1093,22 @@ impl Lookalike {
     }
 }
 
+/// Encode `value` with postcard into one exactly sized buffer, locked in
+/// RAM where the system allows and wiped when dropped. `postcard::to_allocvec`
+/// grows its `Vec` as it goes, and each reallocation leaves a partial
+/// plaintext copy in freed memory; this never reallocates.
+pub fn to_secret_vec<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<vault_core::SecretVec, postcard::Error> {
+    let n = postcard::experimental::serialized_size(value)?;
+    let out = postcard::to_extend(value, vault_core::SecretVec::with_capacity(n))?;
+    debug_assert_eq!(out.len(), n, "postcard size estimate was wrong");
+    Ok(out)
+}
+
 /// Write one frame: u32 little-endian length, then postcard bytes.
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()> {
-    let bytes = Zeroizing::new(postcard::to_allocvec(value).map_err(io::Error::other)?);
+    let bytes = to_secret_vec(value).map_err(io::Error::other)?;
     if bytes.len() > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1064,7 +1131,8 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<T> {
             "frame too large",
         ));
     }
-    let mut buf = Zeroizing::new(vec![0u8; len]);
+    // Locked and wiped on drop: frames carry passwords and items.
+    let mut buf = vault_core::SecretVec::zeroed(len);
     r.read_exact(&mut buf)?;
     postcard::from_bytes(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -1132,6 +1200,23 @@ mod tests {
         let mut big = ((MAX_FRAME + 1) as u32).to_le_bytes().to_vec();
         big.extend_from_slice(&[0; 8]);
         assert!(read_frame::<_, Envelope>(&mut big.as_slice()).is_err());
+    }
+
+    #[test]
+    fn secret_encodings_are_one_exact_allocation() {
+        let item = {
+            let mut i = ItemData::new(ItemKind::Login, "bank");
+            i.password = "p".repeat(10_000);
+            i.notes = "n".repeat(100_000);
+            i
+        };
+        let resp = Response::Item { id: [1; 16], item };
+        let bytes = to_secret_vec(&resp).unwrap();
+        assert!(bytes.capacity() >= bytes.len() && bytes.capacity() < bytes.len() + (64 << 10));
+        assert_eq!(
+            bytes.as_slice(),
+            postcard::to_allocvec(&resp).unwrap().as_slice()
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ fido2 = ["dep:ctap-hid-fido2"]
 # (to Google's and Apple's tunnel servers) is post-quantum only: vault-pqtls
 # is made the process default before libwebauthn runs (src/phone.rs).
 phone = ["fido2", "dep:libwebauthn", "dep:tokio", "dep:serde_bytes", "dep:base64-url", "dep:vault-pqtls"]
-# TPM 2.0: tss-esapi on Linux, the Platform Crypto Provider on Windows;
+# TPM 2.0: tss-esapi on Linux, TPM Base Services on Windows;
 # a no-op on macOS, which has no TPM.
 tpm = ["dep:tss-esapi", "dep:aes", "dep:hmac", "dep:subtle"]
 
