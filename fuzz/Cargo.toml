@@ -86,3 +86,9 @@ name = "native_message"
 path = "fuzz_targets/native_message.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "signed_records"
+path = "fuzz_targets/signed_records.rs"
+test = false
+doc = false

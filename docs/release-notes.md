@@ -33,6 +33,12 @@ to work yet.
   will use to lock your other devices is in the core library
   ([format.md section 8.3](format.md#83-signals)).
 
+### Tamper-evident activity log (groundwork)
+
+- Nothing changes for you yet. The signed, hash-chained format the
+  synced activity log will use is in the core library
+  ([format.md section 8.5](format.md#85-activity-log-segments)).
+
 ### Device keys (groundwork)
 
 - `vaultd` now makes this device's keys at the first unlock after the

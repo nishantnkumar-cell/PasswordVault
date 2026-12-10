@@ -260,6 +260,11 @@ Nothing relies on classical public-key cryptography alone.
 
 ## 11. Implementation plan
 
+> **Built:** slice 1 (system records, PR #177) and slice 2, the log core
+> (`crates/vault-core/src/actlog.rs`, format.md 8.5, fuzz target
+> `signed_records`). Next: `vaultd` logging (slice 3).
+
+
 1. **System record schema** — `crates/vault-core/src/item.rs`: schema byte
    `0x04` with `enum SystemRecord { LogSegment(..) }`, never returned as an
    `ItemData`; `vaultd` listings skip it; older-binary compatibility test
