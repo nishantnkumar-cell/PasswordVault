@@ -11,6 +11,7 @@
 /// Locked, wiped-on-drop bytes: decrypted items come back in one.
 pub use vault_secmem::SecretVec;
 
+pub mod actlog;
 mod clock;
 pub mod collection;
 mod crypto;

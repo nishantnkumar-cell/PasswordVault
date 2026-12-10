@@ -14,6 +14,12 @@ to work yet.
 
 ## Unreleased
 
+### Tamper-evident activity log (groundwork)
+
+- Nothing changes for you yet. The signed, hash-chained format the
+  synced activity log will use is in the core library
+  ([format.md section 8.5](format.md#85-activity-log-segments)).
+
 ### Device keys (groundwork)
 
 - Nothing changes for you yet. The core library can now make the per-device
