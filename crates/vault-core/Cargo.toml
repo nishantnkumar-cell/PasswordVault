@@ -15,7 +15,7 @@ getrandom = "=0.4.3"
 hkdf = "=0.13.0"
 hmac = "=0.13.0"
 kem = "=0.3.0-pre.0"
-ml-dsa = { version = "=0.0.4", default-features = false }
+ml-dsa = { version = "=0.0.4", default-features = false, features = ["zeroize"] }
 ml-kem = { version = "=0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }

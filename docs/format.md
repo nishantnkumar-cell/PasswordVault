@@ -440,10 +440,13 @@ device_fp  = SHA-256("vault/device-fp/v1"  || postcard(DevicePublic {kem, mldsa,
 standby_fp = SHA-256("vault/standby-fp/v1" || postcard(StandbyPublic {mldsa, ed25519}))
 ```
 
-A device key signs every `SignContext` except `secret-vault/log-pending/v1`;
-a standby key signs only `secret-vault/signal/v1` and
-`secret-vault/log-pending/v1`, and verifiers refuse any other context for
-it. Seeds are stored sealed (commitment AEAD, section 4.4):
+A device key signs only the device, device-revoke, device-decision, log
+and travel contexts, and signals of kind 2 or 3 naming the device key. A
+standby key signs only `secret-vault/log-pending/v1` and signals of kind 1
+naming the standby key (the frame's bytes 48 and 49, panic-lock.md 3.1).
+Verifiers apply the same rules. Seeds are stored sealed (commitment AEAD,
+section 4.4); the opener passes the hardware kind it expects from its own
+configuration and refuses a file that claims another:
 
 ```
 device-key  = "VDKEY\0\0\x01" || vault_id[16] || u64 LE device_id || hw_kind u8 ||
