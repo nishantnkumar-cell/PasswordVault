@@ -163,7 +163,6 @@ history. Passwords that apps save through the Secret Service keep no history.
 
 ```sh
 vault health
-vault health --online
 ```
 
 `vault health` looks over your logins and lists
@@ -171,18 +170,21 @@ vault health --online
 - passwords **reused** on several logins,
 - **weak** passwords that are easy to guess (the same strength check used for
   new master passwords),
-- passwords **not changed in over a year**, and
+- passwords **not changed in over a year** (from the password history, else
+  when the login was last edited), and
 - logins with a website but **no one-time code**, where the site may offer
   two-step sign-in.
 
-It prints titles only, never passwords. With `--online` it also checks each
-password against the **Have I Been Pwned** list of passwords seen in
-breaches. This is private by design: only the first 5 characters of the
-password's SHA-1 hash are sent (from `api.pwnedpasswords.com`, through the
-`curl` program that comes with Linux, macOS and Windows 10 or later), and the
-comparison happens on your computer. A hit means the password is public
-knowledge: change it. The check runs in the command line, so `vaultd` still
-needs no network access. The desktop app does not have a health page yet.
+The check runs inside `vaultd`, where your items already are: the `vault`
+command gets back titles only, never passwords. Logins in the trash are not
+checked. Nothing is sent over the network.
+
+The old `--online` option, which sent the first 5 characters of each
+password's SHA-1 hash to Have I Been Pwned, has been **removed**: the vault
+never sends passwords, hashes of them or parts of hashes anywhere. Using it
+now prints an error that says so. An offline breach list you download once is
+planned ([design](../design/vault-health.md)). The desktop app does not have a
+health page yet.
 
 ## Websites and matching
 

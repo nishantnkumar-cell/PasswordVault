@@ -238,7 +238,7 @@ or A when the feature is built and tested.
 | A7: secure-send links read by the server or used up by link-preview bots | Key only in the URL fragment; opening needs a proof from the key and a click ([secure-send.md](design/secure-send.md)) | Designed |
 | A7: secure-send recipient page altered by a hostile server | Not preventable by the sender; the Worker is the owner's own, and CSP/SRI stop third-party code, not the server itself ([secure-send.md](design/secure-send.md) 6) | Accepted |
 | Someone with a send link but not its passphrase destroys it by failing | Wrong proofs rate-limited, never delete ([secure-send.md](design/secure-send.md) 4.2) | Designed |
-| Network observers learn which passwords are checked for breaches | Offline breach filter; no hashes or prefixes sent; `--online` removed ([vault-health.md](design/vault-health.md)) | Designed |
+| Network observers learn which passwords are checked for breaches | `vault health --online` removed: nothing about passwords is sent; the analysis runs in `vaultd` and clients get ids and titles only (built). Offline breach filter ([vault-health.md](design/vault-health.md)) still to come | M (no network check); filter Designed |
 | Local accounts learn checked passwords from filter page reads; a mirror serves an older filter | File 0600 for `vaultd`, whole-block reads with decoys, cache dropped; older filters refused ([vault-health.md](design/vault-health.md) 5) | Designed |
 | Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS.txt ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
 

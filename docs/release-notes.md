@@ -14,6 +14,19 @@ to work yet.
 
 ## Unreleased
 
+### Password health stays on your computer
+
+- **`vault health --online` is removed.** It sent the first 5 characters of
+  each password's SHA-1 hash to Have I Been Pwned; the vault now never sends
+  anything about your passwords over the network. Running it with
+  `--online` explains this and stops. An offline breach list is planned.
+- **`vault health` now runs inside `vaultd`**: the command gets back the
+  titles of the logins it lists, never their passwords. "Old" now uses the
+  password history, so editing a login's notes no longer makes an old
+  password look new. Only full clients (not the browser plugin) may ask.
+  See [Password health](user-guide/03-items.md#password-health). Same on
+  Linux, Windows and macOS.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

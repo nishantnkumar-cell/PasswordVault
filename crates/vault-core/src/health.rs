@@ -1,0 +1,153 @@
+//! Password health (docs/design/vault-health.md): reused, weak and old
+//! passwords and logins without a one-time code. Runs where the items are
+//! (in `vaultd`), so a client receives item ids and reasons, never the
+//! passwords. Nothing here touches the network: the vault never sends a
+//! password, a hash of one or a hash prefix anywhere.
+
+use std::collections::BTreeMap;
+
+/// A password counts as old after this long (seconds).
+pub const OLD_AFTER: u64 = 365 * 86_400;
+
+/// One login to check. Borrowed from the decrypted item, so no extra copy
+/// of the password is made.
+pub struct Login<'a> {
+    /// The item's title, also given to the strength check as a word the
+    /// person might have used in the password.
+    pub title: &'a str,
+    /// The current password; empty means none.
+    pub password: &'a str,
+    /// When the password last changed (seconds since the Unix epoch), from
+    /// the password history if there is one, else the item's `modified`;
+    /// 0 when unknown.
+    pub changed: u64,
+    /// The login has a one-time code.
+    pub has_totp: bool,
+    /// The login has a website.
+    pub has_url: bool,
+}
+
+/// What [`analyze`] found, as indexes into the logins, in input order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Groups of logins that share one password.
+    pub reused: Vec<Vec<usize>>,
+    /// Easy to guess.
+    pub weak: Vec<usize>,
+    /// Not changed for over [`OLD_AFTER`].
+    pub old: Vec<usize>,
+    /// A website but no one-time code.
+    pub no_code: Vec<usize>,
+}
+
+/// Check `logins` at time `now`. `is_weak(password, title)` is the strength
+/// check (in `vaultd` the same zxcvbn rule as for new master passwords).
+pub fn analyze(
+    logins: &[Login<'_>],
+    now: u64,
+    is_weak: &mut dyn FnMut(&str, &str) -> bool,
+) -> Report {
+    let mut r = Report::default();
+    let mut by_password: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, l) in logins.iter().enumerate() {
+        if l.has_url && !l.has_totp {
+            r.no_code.push(i);
+        }
+        if l.password.is_empty() {
+            continue;
+        }
+        by_password.entry(l.password).or_default().push(i);
+        if is_weak(l.password, l.title) {
+            r.weak.push(i);
+        }
+        if l.changed != 0 && now.saturating_sub(l.changed) > OLD_AFTER {
+            r.old.push(i);
+        }
+    }
+    r.reused = by_password.into_values().filter(|v| v.len() > 1).collect();
+    r.reused.sort();
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login<'a>(title: &'a str, password: &'a str, changed: u64, totp: bool) -> Login<'a> {
+        Login {
+            title,
+            password,
+            changed,
+            has_totp: totp,
+            has_url: true,
+        }
+    }
+
+    #[test]
+    fn finds_reused_weak_old_and_codeless_logins() {
+        let now = 3 * OLD_AFTER;
+        let l = vec![
+            login("Mail", "correct horse battery staple", now, true),
+            login("Bank", "Tr0ub4dor&3-quartz-lantern", now, false),
+            login("Forum", "password123", now, true),
+            login(
+                "Shop",
+                "Tr0ub4dor&3-quartz-lantern",
+                now - OLD_AFTER - 1,
+                true,
+            ),
+            login("Empty", "", 0, true),
+        ];
+        let r = analyze(&l, now, &mut |p, _| p == "password123");
+        assert_eq!(r.reused, vec![vec![1, 3]]);
+        assert_eq!(r.weak, vec![2]);
+        assert_eq!(r.old, vec![3]);
+        assert_eq!(r.no_code, vec![1]);
+    }
+
+    #[test]
+    fn edge_cases() {
+        // Exactly a year old is not old yet; a time in the future is not old;
+        // unknown (0) is never old.
+        let now = 2 * OLD_AFTER;
+        let l = vec![
+            login("A", "x1", now - OLD_AFTER, true),
+            login("B", "x2", now + 10, true),
+            login("C", "x3", 0, true),
+        ];
+        let r = analyze(&l, now, &mut |_, _| false);
+        assert!(r.old.is_empty());
+        // Empty passwords are never "reused" with each other, nor checked
+        // for strength; a login without a website is never "no code".
+        let mut asked = 0;
+        let l = vec![
+            login("A", "", 1, true),
+            login("B", "", 1, true),
+            Login {
+                has_url: false,
+                ..login("C", "p", 1, false)
+            },
+        ];
+        let r = analyze(&l, now, &mut |_, _| {
+            asked += 1;
+            true
+        });
+        assert!(r.reused.is_empty());
+        assert_eq!(asked, 1);
+        assert!(r.no_code.is_empty());
+        assert_eq!(analyze(&[], now, &mut |_, _| true), Report::default());
+    }
+
+    #[test]
+    fn three_way_reuse_is_one_group() {
+        let l = vec![
+            login("A", "same", 1, true),
+            login("B", "other", 1, true),
+            login("C", "same", 1, true),
+            login("D", "same", 1, true),
+            login("E", "other", 1, true),
+        ];
+        let r = analyze(&l, 1, &mut |_, _| false);
+        assert_eq!(r.reused, vec![vec![0, 2, 3], vec![1, 4]]);
+    }
+}
