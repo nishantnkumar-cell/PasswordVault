@@ -89,6 +89,103 @@ impl Identity {
     pub(crate) fn sign(&self, context: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> {
         hybrid_sign(&self.mldsa(), &self.ed25519(), context, msg)
     }
+
+    /// Sign `msg` for one of the allowed [`SignContext`]s (ML-DSA-65 then
+    /// Ed25519, both required to verify).
+    pub fn sign_for(&self, context: SignContext, msg: &[u8]) -> Result<Vec<u8>, Error> {
+        self.sign(context.as_bytes(), msg)
+    }
+
+    /// The X-Wing secret key, to open boxes ([`crate::xbox`]) sealed to
+    /// this identity's public `kem` key.
+    pub fn kem_secret(&self) -> XWingSecret {
+        self.kem()
+    }
+}
+
+/// The signature contexts that code outside this crate may sign and verify
+/// with a sharing identity or a device key (docs/design/README.md B2). The
+/// shared-collection member list context is deliberately not here: only
+/// `collection.rs` signs those, so no caller can make a signature that would
+/// pass as a member list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignContext {
+    /// A recovery share delivery (recovery-split.md).
+    Share,
+    /// A recovery share returned to the recovering device.
+    ShareReturn,
+    /// An emergency access grant (emergency-access.md).
+    Emergency,
+    /// An emergency access invitation.
+    EmergencyInvite,
+    /// The read-only emergency copy.
+    EmergencyCopy,
+    /// A device registry entry (device-management.md).
+    Device,
+    /// A device revocation request.
+    DeviceRevoke,
+    /// A decision that resolves a revocation or dispute.
+    DeviceDecision,
+    /// A sharing identity succession.
+    IdentitySuccession,
+    /// A signal: panic lock, travel restore, revocation notice (panic-lock.md).
+    Signal,
+    /// An activity log segment (activity-log.md).
+    Log,
+    /// A locked-time activity log note.
+    LogPending,
+    /// A travel collection record (travel-mode.md).
+    TravelCollection,
+    /// A travel mode state change.
+    Travel,
+    /// An approval of a travel device.
+    TravelApproval,
+    /// A travel restore.
+    TravelRestore,
+}
+
+impl SignContext {
+    /// The context string signed with the message.
+    pub fn as_bytes(self) -> &'static [u8] {
+        match self {
+            SignContext::Share => b"secret-vault/share/v1",
+            SignContext::ShareReturn => b"secret-vault/share-return/v1",
+            SignContext::Emergency => b"secret-vault/emergency/v1",
+            SignContext::EmergencyInvite => b"secret-vault/emergency-invite/v1",
+            SignContext::EmergencyCopy => b"secret-vault/emergency-copy/v1",
+            SignContext::Device => b"secret-vault/device/v1",
+            SignContext::DeviceRevoke => b"secret-vault/device-revoke/v1",
+            SignContext::DeviceDecision => b"secret-vault/device-decision/v1",
+            SignContext::IdentitySuccession => b"secret-vault/identity-succession/v1",
+            SignContext::Signal => b"secret-vault/signal/v1",
+            SignContext::Log => b"secret-vault/log/v1",
+            SignContext::LogPending => b"secret-vault/log-pending/v1",
+            SignContext::TravelCollection => b"secret-vault/travel-collection/v1",
+            SignContext::Travel => b"secret-vault/travel/v1",
+            SignContext::TravelApproval => b"secret-vault/travel-approval/v1",
+            SignContext::TravelRestore => b"secret-vault/travel-restore/v1",
+        }
+    }
+
+    /// Every context, for tests and documentation checks.
+    pub const ALL: [SignContext; 16] = [
+        SignContext::Share,
+        SignContext::ShareReturn,
+        SignContext::Emergency,
+        SignContext::EmergencyInvite,
+        SignContext::EmergencyCopy,
+        SignContext::Device,
+        SignContext::DeviceRevoke,
+        SignContext::DeviceDecision,
+        SignContext::IdentitySuccession,
+        SignContext::Signal,
+        SignContext::Log,
+        SignContext::LogPending,
+        SignContext::TravelCollection,
+        SignContext::Travel,
+        SignContext::TravelApproval,
+        SignContext::TravelRestore,
+    ];
 }
 
 /// The ML-DSA-65 key pair from its 32-byte seed (xi).
@@ -204,6 +301,12 @@ impl PublicIdentity {
     pub(crate) fn verify(&self, context: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         hybrid_verify(&self.mldsa, &self.ed25519, context, msg, sig)
     }
+
+    /// Verify a signature made with [`Identity::sign_for`]: both the
+    /// ML-DSA-65 and the Ed25519 half must verify for this context.
+    pub fn verify_for(&self, context: SignContext, msg: &[u8], sig: &[u8]) -> bool {
+        self.verify(context.as_bytes(), msg, sig)
+    }
 }
 
 /// Six groups of four digits from a fingerprint.
@@ -243,5 +346,59 @@ mod tests {
         assert!(!pa.verify(b"test", b"hello", &half));
         assert_ne!(pa.fingerprint(), b.public().fingerprint());
         assert_eq!(pa.safety_code().len(), 6 * 4 + 5);
+    }
+
+    #[test]
+    fn sign_context_allow_list() {
+        let a = Identity::from_seed([5; 32]);
+        let pa = a.public();
+        let mut seen = std::collections::BTreeSet::new();
+        for c in SignContext::ALL {
+            let b = c.as_bytes();
+            assert!(b.starts_with(b"secret-vault/") && b.ends_with(b"/v1"));
+            assert!(seen.insert(b), "duplicate context");
+            // Never the member-list context: wrappers cannot forge one.
+            assert_ne!(b, crate::collection::SIGN_CONTEXT);
+        }
+        let sig = a.sign_for(SignContext::Signal, b"m").unwrap();
+        assert!(pa.verify_for(SignContext::Signal, b"m", &sig));
+        for c in SignContext::ALL {
+            if c != SignContext::Signal {
+                assert!(!pa.verify_for(c, b"m", &sig), "{c:?}");
+            }
+        }
+        assert!(!pa.verify(crate::collection::SIGN_CONTEXT, b"m", &sig));
+        // The X-Wing key of the identity opens boxes sealed to its public key.
+        assert_eq!(a.kem_secret().public_key(), pa.kem);
+    }
+
+    #[test]
+    fn single_half_signatures_are_refused() {
+        // A valid ML-DSA half joined to another key's valid Ed25519 half, and
+        // the other way round, must both fail.
+        let a = Identity::from_seed([6; 32]);
+        let b = Identity::from_seed([7; 32]);
+        let pa = a.public();
+        let sa = a.sign_for(SignContext::Log, b"m").unwrap();
+        let sb = b.sign_for(SignContext::Log, b"m").unwrap();
+        let mut mix = sa[..MLDSA_SIG_LEN].to_vec();
+        mix.extend_from_slice(&sb[MLDSA_SIG_LEN..]);
+        assert!(!pa.verify_for(SignContext::Log, b"m", &mix));
+        let mut mix = sb[..MLDSA_SIG_LEN].to_vec();
+        mix.extend_from_slice(&sa[MLDSA_SIG_LEN..]);
+        assert!(!pa.verify_for(SignContext::Log, b"m", &mix));
+        // Wrong lengths.
+        assert!(!pa.verify_for(SignContext::Log, b"m", &sa[..SIGNATURE_LEN - 1]));
+        assert!(!pa.verify_for(SignContext::Log, b"m", &[]));
+        let mut long = sa.clone();
+        long.push(0);
+        assert!(!pa.verify_for(SignContext::Log, b"m", &long));
+        // Zeroed halves.
+        let mut z = sa.clone();
+        z[MLDSA_SIG_LEN..].fill(0);
+        assert!(!pa.verify_for(SignContext::Log, b"m", &z));
+        let mut z = sa.clone();
+        z[..MLDSA_SIG_LEN].fill(0);
+        assert!(!pa.verify_for(SignContext::Log, b"m", &z));
     }
 }
