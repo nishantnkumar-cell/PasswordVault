@@ -14,6 +14,14 @@ to work yet.
 
 ## Unreleased
 
+### Device keys (groundwork)
+
+- Nothing changes for you yet. The core library can now make the per-device
+  keys that device management, panic lock and the activity log will use:
+  a device key (post-quantum, only while the vault is unlocked) and a
+  standby key that can only ask for a lock or note a failed unlock. Their
+  sealed file format is in [format.md section 8.2](format.md#82-device-keys).
+
 ### Groundwork for the new security features
 
 - Nothing changes for you yet. The building blocks that split recovery,

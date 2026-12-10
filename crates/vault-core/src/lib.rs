@@ -14,6 +14,7 @@ pub use vault_secmem::SecretVec;
 mod clock;
 pub mod collection;
 mod crypto;
+pub mod device;
 mod error;
 mod format;
 pub mod generator;

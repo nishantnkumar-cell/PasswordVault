@@ -383,6 +383,10 @@ vault/conflict-id/v1   vault/key-order/v1     vault/kek-recipient/v1
 vault/identity/v1/     vault/identity-fp/v1   vault/signed/v1
 secret-vault/collection/v1 (signature context)
 
+Device keys (8.2):
+vault/device/v1/ (prefix)  vault/standby/v1/ (prefix)  vault/device-fp/v1
+vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1
+
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
 vault/travel-restore/v1
@@ -421,6 +425,41 @@ box      = ct || nonce || commit || u32 LE len(c) || c
 Opening refuses a box whose length field does not match, checks the
 commitment in constant time (a mismatch means another recipient, purpose,
 binding or `extra`), then the AEAD tag. Plaintexts are at most 1 MiB + 4 KiB.
+
+### 8.2 Device keys
+
+Each installation has a device key and a standby key (design
+device-management.md 3.1, `vault-core::device`), each a 32-byte seed
+expanded like a sharing identity (3.2) with its own prefix:
+
+```
+part(seed, prefix, name) = HKDF-SHA256(seed, salt = none, info = prefix || name)
+device:  prefix "vault/device/v1/"   names "kem", "mldsa", "ed25519"
+standby: prefix "vault/standby/v1/"  names "mldsa", "ed25519"
+device_fp  = SHA-256("vault/device-fp/v1"  || postcard(DevicePublic {kem, mldsa, ed25519}))
+standby_fp = SHA-256("vault/standby-fp/v1" || postcard(StandbyPublic {mldsa, ed25519}))
+```
+
+A device key signs every `SignContext` except `secret-vault/log-pending/v1`;
+a standby key signs only `secret-vault/signal/v1` and
+`secret-vault/log-pending/v1`, and verifiers refuse any other context for
+it. Seeds are stored sealed (commitment AEAD, section 4.4):
+
+```
+device-key  = "VDKEY\0\0\x01" || vault_id[16] || u64 LE device_id || hw_kind u8 ||
+              u16 LE len || hw_blob || nonce[24] || commit[32] || ciphertext[32+16]
+  key = HKDF(ikm = vault_key || hw_secret, salt = vault_id,
+             info = "vault/device-seed-wrap/v1" || u64 LE device_id)
+standby-key = "VSKEY\0\0\x01" || u64 LE device_id || hw_kind u8 || u16 LE len || hw_blob ||
+              nonce[24] || commit[32] || ciphertext[32+16]
+  key = HKDF(ikm = hw_secret, salt = u64 LE device_id, info = "vault/standby-seal/v1")
+aad = every byte before the nonce; hw_secret = 32 zero bytes when hw_kind = 0
+hw_kind: 0 none (hw_blob empty), 1 TPM, 2 Secure Enclave, 3 Android Keystore,
+         4 iOS Keychain (hw_blob non-empty, at most 4096 bytes); others refused
+```
+
+A revoke changes the vault key, so the device key file is re-sealed with
+the new key while both are at hand.
 
 ## 9. Test vectors
 
