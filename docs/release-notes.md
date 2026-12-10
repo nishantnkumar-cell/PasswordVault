@@ -88,6 +88,13 @@ to work yet.
 - Known limit: server certificates are still classical (EC P-256 for your
   own server). They only prove who the server is while connecting, so a
   recording can't be opened with them later.
+### Room for hidden system records
+
+- Nothing changes for you yet. The vault file can now hold hidden **system
+  records** (item schema 4) that the coming activity log will use. They are
+  never shown as items, and this version and older ones keep them through
+  edits, sync merges and revokes ([format.md section 5](format.md#5-body)).
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

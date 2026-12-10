@@ -286,6 +286,16 @@ item_data_aad = "vault/item-data/v1" || vault_id || item_id || u64(version) || u
 
 `ItemData` (title, URLs, username, password, TOTP, notes, custom fields, timestamps) is specified in `docs/items.md` and is not part of this document's freeze.
 
+The decrypted item data starts with a schema byte: 1, 2 and 3 are items
+(`ItemData`, older schemas upgraded when next saved). **4 is a system
+record** (design README B5): a hidden record the vault keeps for itself,
+such as an activity log segment. It is never decoded as an item, so every
+listing, fill, search and health check skips it, and a client cannot read,
+overwrite, trash or purge it through `vaultd`; merges, writes and revokes
+copy and re-key it at the byte level like any record. Versions before 0.3
+treat it the same way, because they skip any record that does not decode
+(`vaultd` test `system_records_are_kept_and_never_listed`).
+
 ### 5.1 Merging copies
 
 Two copies of one vault (same `vault_id`), edited on different devices, merge into one (`Vault::merge`; docs/sync.md has the user-facing rules). Each writer has a random 64-bit device ID kept outside the file.

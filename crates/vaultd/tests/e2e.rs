@@ -2802,3 +2802,110 @@ fn the_browser_is_warned_about_lookalikes_and_reused_passwords() {
     };
     assert_eq!(here.len(), 1);
 }
+
+/// The vault file in `path`, opened with the password slot.
+fn open_file(path: &Path) -> vault_core::Vault {
+    let bytes = std::fs::read(path).unwrap();
+    let parsed = vault_core::ParsedVault::parse(&bytes).unwrap();
+    let slot = parsed
+        .slots()
+        .find(|s| matches!(s.factor, vault_core::Factor::PasswordOnly))
+        .unwrap()
+        .id;
+    parsed
+        .unlock(
+            &slot,
+            &vault_core::Unlock::Password {
+                password: PW,
+                hw_key: None,
+            },
+        )
+        .unwrap()
+}
+
+/// docs/design/README.md B5: a system record (item schema 4) written by a
+/// newer version survives everything this version does to the vault, and
+/// never shows up as an item. The handling of records that do not decode as
+/// items is the same as in the 0.2.0 releases, so this is also the
+/// older-version check.
+#[test]
+fn system_records_are_kept_and_never_listed() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = C::new(&start(
+        dir.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    let kept = put(&mut c, None, "Ordinary");
+    set_sync(&mut c, Some(&synced));
+
+    // A newer version on another device adds a system record.
+    let record: Vec<u8> = [
+        &[vault_core::item::SYSTEM_RECORD_SCHEMA][..],
+        b"log segment",
+    ]
+    .concat();
+    let mut v = open_file(&synced);
+    let rid = v.new_item_id(&mut vault_core::OsRandom).unwrap();
+    v.put_item(&mut vault_core::OsRandom, &rid, &record)
+        .unwrap();
+    std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
+    assert_eq!(sync_now(&mut c).error, None);
+
+    // Never listed, searched, filled, checked or offered.
+    assert_eq!(titles(&mut c), ["Ordinary"]);
+    let Response::Items(found) = c.ok(Request::FindForOrigin {
+        origin: "https://example.com".into(),
+    }) else {
+        panic!()
+    };
+    assert!(found.iter().all(|i| i.id != rid));
+    let Response::Trash(t) = c.ok(Request::ListTrash) else {
+        panic!()
+    };
+    assert!(t.is_empty());
+    // A client cannot read, overwrite, trash or purge it.
+    c.err(Request::GetItem { id: rid });
+    c.err(Request::PutItem {
+        id: Some(rid),
+        item: login("Takeover", "https://example.com"),
+    });
+    c.err(Request::DeleteItem { id: rid });
+    c.err(Request::PurgeItem { id: rid });
+    c.ok(Request::EmptyTrash);
+
+    // Writes, edits, deletes and a revoke (new vault key) keep it.
+    put(&mut c, Some(kept), "Ordinary, edited");
+    let gone = put(&mut c, None, "Short-lived");
+    c.ok(Request::DeleteItem { id: gone });
+    c.ok(Request::PurgeItem { id: gone });
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        unreachable!()
+    };
+    let pw_slot = slots.iter().find(|s| s.kind == "password").unwrap().id;
+    c.ok(Request::Revoke {
+        keep: vec![(pw_slot, pw())],
+    });
+    assert_eq!(sync_now(&mut c).error, None);
+    assert_eq!(titles(&mut c), ["Ordinary, edited"]);
+
+    // The record is still there, byte for byte, in the local and the synced
+    // copy, under the new vault key.
+    for path in [dir.path().join("data/vault.svault"), synced] {
+        let v = open_file(&path);
+        assert_eq!(
+            v.get_item(&rid).unwrap().as_slice(),
+            &record[..],
+            "{path:?}"
+        );
+    }
+}
