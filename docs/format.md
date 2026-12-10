@@ -291,10 +291,15 @@ The decrypted item data starts with a schema byte: 1, 2 and 3 are items
 record** (design README B5): a hidden record the vault keeps for itself,
 such as an activity log segment. It is never decoded as an item, so every
 listing, fill, search and health check skips it, and a client cannot read,
-overwrite, trash or purge it through `vaultd`; merges, writes and revokes
-copy and re-key it at the byte level like any record. Versions before 0.3
-treat it the same way, because they skip any record that does not decode
-(`vaultd` test `system_records_are_kept_and_never_listed`).
+overwrite, trash, restore, purge or move it through `vaultd`; merges,
+writes and revokes copy and re-key it at the byte level like any record
+(`vaultd` test `system_records_are_kept_and_never_listed`). Earlier
+versions skip any record that does not decode in the same places; that is
+read from their code, not yet tested with their binaries. Two devices
+editing the same system record at once leave a conflict copy under a new
+id, as for items; the activity log avoids this by giving each device its
+own records. A shared collection's item count (`vault share ls`) counts
+system records too.
 
 ### 5.1 Merging copies
 
