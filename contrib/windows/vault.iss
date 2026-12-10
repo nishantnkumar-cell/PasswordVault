@@ -16,7 +16,8 @@
 ; %LOCALAPPDATA%\Programs, HKCU) or "for all users" (one administrator prompt
 ; during setup: Program Files, HKLM). Either way vaultd runs as each signed-in
 ; user, never elevated: the installer starts it with the original user's
-; rights, and at sign-in it starts from the Run key through vaultw.exe.
+; rights, and at sign-in it starts from the Run key through vaultw.exe, which
+; also starts the cloud sync helper (vault-sync.exe).
 
 #ifndef AppVersion
   #define AppVersion "0.2.0"
@@ -92,6 +93,7 @@ Source: "{#BinDir}\vault-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\vault-prompt.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\vault-native-host.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\vault-gpg.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\vault-sync.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -215,10 +217,10 @@ procedure StopVault;
 var
   Code: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM vaultd.exe /IM vault-gui.exe /IM vault-prompt.exe',
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM vaultd.exe /IM vault-sync.exe /IM vault-gui.exe /IM vault-prompt.exe',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(2000);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM vaultd.exe /IM vault-gui.exe /IM vault-prompt.exe',
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM vaultd.exe /IM vault-sync.exe /IM vault-gui.exe /IM vault-prompt.exe',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 

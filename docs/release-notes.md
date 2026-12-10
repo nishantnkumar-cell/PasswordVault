@@ -14,6 +14,21 @@ to work yet.
 
 ## Unreleased
 
+### Cloud sync helper in the Windows installer, macOS sync docs fixed
+
+- **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
+  (the sign-in task) starts it together with `vaultd`, hidden, logging to
+  `%LOCALAPPDATA%\vault\state\vault-sync.log`. Until you set up or join
+  cloud sync it only waits. Before, you had to build it and add a Startup
+  shortcut. Install the newest installer over the old one; tick the sign-in
+  task if it is not ticked. See [cloud sync](cloud-sync.md#windows).
+- **macOS:** the cloud sync documentation said the helper was not in the
+  `.pkg` and had to be built. It has been in the `.pkg` and `install.sh`
+  since `0.2.0-beta.2`, as the launch agent `dev.passwordvault.vault-sync`.
+  [cloud-sync.md](cloud-sync.md#macos) and the user guide now say how to
+  restart it, where its log is, and that the device token is a file
+  (`cloud/device.conf`, mode 0600), not a Keychain item.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +
