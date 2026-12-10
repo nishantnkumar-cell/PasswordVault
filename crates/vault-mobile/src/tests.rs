@@ -853,3 +853,148 @@ fn passkeys_for_the_system_provider() {
             .is_err()
     );
 }
+
+// ---- shared collections ---------------------------------------------------
+
+mod shared_collections {
+    use super::*;
+    use vault_core::identity::Identity as SharingIdentity;
+
+    fn dummy_device() -> vault_ipc::CloudDevice {
+        vault_ipc::CloudDevice::from_text(
+            "server=https://sync.example.test\nmailbox=abc\ndevice=0123456789abcdef\ntoken=not-a-real-token",
+        )
+        .unwrap()
+    }
+
+    /// A collection owned by someone else that `card`'s owner is a member of,
+    /// listed in the session's own vault as the apps' join would.
+    fn joined_collection(s: &VaultSession) -> (String, Vec<u8>, SharingIdentity) {
+        let card = s.sharing_card(Some("Sam Example".into())).unwrap();
+        let body = card.card.strip_prefix(CARD).unwrap();
+        let bytes = data_encoding::BASE64URL_NOPAD
+            .decode(body.as_bytes())
+            .unwrap();
+        let c: super::super::shared::CardForTests = postcard::from_bytes(&bytes).unwrap();
+        let owner = SharingIdentity::from_seed([9; 32]);
+        let mut v = Vault::new_collection(&mut OsRandom, &owner, "Alex Example", "Family").unwrap();
+        v.add_member(&mut OsRandom, &owner, "Sam Example", &c.identity)
+            .unwrap();
+        let id = v.vault_id();
+        let file = v.to_bytes(&mut OsRandom).unwrap();
+        s.list_for_tests(id, owner.public().fingerprint(), "Family", dummy_device());
+        (hex(&id), file, owner)
+    }
+
+    const CARD: &str = "svcard1.";
+
+    #[test]
+    fn a_card_names_the_person_and_is_stable() {
+        let nv = new_vault();
+        let s = &nv.session;
+        assert!(s.sharing_card(None).is_err());
+        let a = s.sharing_card(Some("  Sam Example ".into())).unwrap();
+        let b = s.sharing_card(None).unwrap();
+        assert_eq!(a.card, b.card);
+        assert_eq!(a.name, "Sam Example");
+        assert!(a.card.starts_with(CARD));
+        assert_eq!(s.sharing_name().as_deref(), Some("Sam Example"));
+    }
+
+    #[test]
+    fn a_member_reads_edits_and_reopens_a_collection() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, file, _owner) = joined_collection(s);
+        let info = s.shared_load(id.clone(), file).unwrap();
+        assert_eq!(info.name, "Family");
+        assert!(!info.owner);
+        assert_eq!(info.error, None);
+        assert_eq!(info.members.len(), 2);
+
+        let item = s
+            .shared_save_item(id.clone(), None, login("Streaming", "example.com"))
+            .unwrap();
+        assert_eq!(s.shared_items(id.clone()).unwrap().len(), 1);
+        assert_eq!(
+            s.shared_item(id.clone(), item.clone()).unwrap().title,
+            "Streaming"
+        );
+        assert!(
+            s.shared_totp(id.clone(), item.clone(), 59)
+                .unwrap()
+                .is_some()
+        );
+        // The own vault is untouched.
+        assert!(s.items().is_empty());
+
+        let stored = s.shared_bytes(id.clone()).unwrap();
+        let list = s.shared_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].items, 1);
+        // The stored copy opens again, as after the app restarts.
+        let reopened = s.shared_load(id.clone(), stored).unwrap();
+        assert_eq!(reopened.error, None);
+        assert_eq!(reopened.items, 1);
+
+        // Deleting puts it in the trash, which the list hides.
+        s.shared_delete_item(id.clone(), item).unwrap();
+        assert!(s.shared_items(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn items_move_between_the_own_vault_and_a_collection() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, file, _owner) = joined_collection(s);
+        s.shared_load(id.clone(), file).unwrap();
+        let mine = s.save_item(None, login("Rent", "example.org")).unwrap();
+        s.shared_move_in(id.clone(), mine).unwrap();
+        assert!(s.items().is_empty());
+        let moved = s.shared_items(id.clone()).unwrap();
+        assert_eq!(moved.len(), 1);
+        s.shared_move_out(id.clone(), moved[0].id.clone()).unwrap();
+        assert_eq!(s.items().len(), 1);
+        assert!(s.shared_items(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_copy_this_person_cannot_open_is_reported_not_trusted() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, _file, owner) = joined_collection(s);
+        // The same collection id but opened for someone who was never added.
+        let stranger = SharingIdentity::from_seed([3; 32]);
+        let mut other =
+            Vault::new_collection(&mut OsRandom, &stranger, "Mallory", "Family").unwrap();
+        let bytes = other.to_bytes(&mut OsRandom).unwrap();
+        let info = s.shared_load(id.clone(), bytes).unwrap();
+        assert!(info.error.is_some());
+        assert!(s.shared_items(id).is_err());
+        drop(owner);
+    }
+
+    #[test]
+    fn an_owner_cannot_leave_from_a_phone() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let card = s.sharing_card(Some("Sam Example".into())).unwrap();
+        let fp = unhex::<32>(&card.fingerprint).unwrap();
+        s.list_for_tests([4; 16], fp, "Mine", dummy_device());
+        assert!(s.shared_leave(hex(&[4; 16])).is_err());
+        assert_eq!(s.shared_list().len(), 1);
+    }
+
+    /// `vaultd` writes these settings too; their bytes must not drift.
+    #[test]
+    fn identity_setting_bytes_are_stable() {
+        let raw = postcard::to_allocvec(&super::super::shared::identity_setting_for_tests(
+            [7; 32], "Sam",
+        ))
+        .unwrap();
+        let mut want = vec![7u8; 32];
+        want.push(3);
+        want.extend_from_slice(b"Sam");
+        assert_eq!(raw, want);
+    }
+}

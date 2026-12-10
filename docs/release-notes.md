@@ -14,6 +14,19 @@ to work yet.
 
 ## Unreleased
 
+### Phones: shared collections and updates without refreshing
+
+- **Shared collections on iPhone, iPad and Android**: join a family collection
+  with the owner's invite link (after sending them your sharing card), read and
+  edit its items, move items in and out, leave. Making a collection and
+  adding or removing people stay on a computer. See
+  [Shared collections on the phone](user-guide/14-phone-apps.md#shared-collections).
+- **Updates arrive on their own**: while the app is open and unlocked it checks
+  the sync server every 30 seconds (your choice in Settings) and merges what
+  changed, for your vault and for shared collections. The server has no push
+  channel, so this is a quick check rather than a live connection.
+- Not yet: iOS is untested on a device (no Apple developer account here).
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

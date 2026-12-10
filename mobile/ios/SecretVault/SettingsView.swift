@@ -49,6 +49,15 @@ struct SettingsView: View {
                     }
                 }
                 NavigationLink {
+                    SharedCollectionsView()
+                } label: {
+                    LabeledContent {
+                        Text("\(vault.shared.count)")
+                    } label: {
+                        Label("Shared Collections", systemImage: "person.2")
+                    }
+                }
+                NavigationLink {
                     ImportView()
                 } label: {
                     Label("Import from Another App", systemImage: "square.and.arrow.down")

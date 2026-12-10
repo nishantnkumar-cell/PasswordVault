@@ -23,8 +23,10 @@ uniffi::setup_scaffolding!();
 mod cloud;
 mod manage;
 mod passkeys;
+mod shared;
 pub use cloud::{CloudJoin, CloudSync, cloud_join, cloud_leave, cloud_server};
 pub use manage::{ImportResult, KeyPublic, SshKeyKind};
+pub use shared::{MemberView, SharedInfo, SharedSync, SharingCard};
 
 #[cfg(test)]
 mod tests;
@@ -898,6 +900,10 @@ pub struct VaultSession {
     vault: Mutex<Vault>,
     /// Argon2id cost for new password slots (the tests use the minimum).
     cost: KdfCost,
+    /// The shared collections opened with this person's sharing identity.
+    shared: Mutex<shared::Collections>,
+    /// This device's ID, for the shared collections it opens.
+    device: u64,
 }
 
 impl VaultSession {
@@ -910,6 +916,8 @@ impl VaultSession {
         Arc::new(VaultSession {
             vault: Mutex::new(v),
             cost,
+            shared: Mutex::new(shared::Collections::default()),
+            device,
         })
     }
 
@@ -934,6 +942,55 @@ impl VaultSession {
     }
 }
 
+impl VaultSession {
+    /// The items of `v`, sorted by title. Items that fail to decode are skipped.
+    fn items_in(v: &Vault) -> Vec<ItemSummary> {
+        let mut out: Vec<ItemSummary> = v
+            .item_ids()
+            .filter_map(|id| Self::read(v, id).ok().map(|i| summary(id, &i)))
+            .collect();
+        out.sort_by_cached_key(|s| (s.title.to_lowercase(), s.id.clone()));
+        out
+    }
+
+    /// [`Self::save_item`] on any vault (the person's own or a shared one).
+    fn save_in(v: &mut Vault, id: Option<String>, edit: ItemEdit) -> R<String> {
+        let (id, mut item) = match id {
+            Some(s) => {
+                let id = item_id(&s)?;
+                let item = Self::read(v, &id)?;
+                (id, item)
+            }
+            None => (v.new_item_id(&mut OsRandom)?, ItemData::default()),
+        };
+        if !passkeys::editable(&item) || edit.kind == Kind::Passkey {
+            return Err(invalid(
+                "A website makes its passkey; it can't be typed in or edited.",
+            ));
+        }
+        let before = item.clone();
+        apply(&mut item, edit, now())?;
+        // Keep the vault's own fields (trash mark, earlier passwords) and add
+        // the old password to the history when it changed.
+        item.carry_over(&before, now());
+        v.put_item(&mut OsRandom, &id, &item.to_bytes())?;
+        Ok(hex(&id))
+    }
+
+    /// [`Self::delete_item`] on any vault.
+    fn delete_in(v: &mut Vault, id: String) -> R<()> {
+        let id = item_id(&id)?;
+        let mut item = Self::read_any(v, &id)?;
+        if item.trashed_at().is_some() {
+            v.remove_item(&id)?;
+        } else {
+            item.set_trashed(Some(now()));
+            v.put_item(&mut OsRandom, &id, &item.to_bytes())?;
+        }
+        Ok(())
+    }
+}
+
 #[uniffi::export]
 impl VaultSession {
     /// Hex vault ID.
@@ -954,13 +1011,7 @@ impl VaultSession {
 
     /// Every item, sorted by title. Items that fail to decode are skipped.
     pub fn items(&self) -> Vec<ItemSummary> {
-        let v = self.lock();
-        let mut out: Vec<ItemSummary> = v
-            .item_ids()
-            .filter_map(|id| Self::read(&v, id).ok().map(|i| summary(id, &i)))
-            .collect();
-        out.sort_by_cached_key(|s| (s.title.to_lowercase(), s.id.clone()));
-        out
+        Self::items_in(&self.lock())
     }
 
     /// One item in full.
@@ -973,27 +1024,7 @@ impl VaultSession {
     /// Create (`id` = None) or update an item; returns its ID. Call
     /// [`Self::to_bytes`] and save the file afterwards.
     pub fn save_item(&self, id: Option<String>, edit: ItemEdit) -> R<String> {
-        let mut v = self.lock();
-        let (id, mut item) = match id {
-            Some(s) => {
-                let id = item_id(&s)?;
-                let item = Self::read(&v, &id)?;
-                (id, item)
-            }
-            None => (v.new_item_id(&mut OsRandom)?, ItemData::default()),
-        };
-        if !passkeys::editable(&item) || edit.kind == Kind::Passkey {
-            return Err(invalid(
-                "A website makes its passkey; it can't be typed in or edited.",
-            ));
-        }
-        let before = item.clone();
-        apply(&mut item, edit, now())?;
-        // Keep the vault's own fields (trash mark, earlier passwords) and add
-        // the old password to the history when it changed.
-        item.carry_over(&before, now());
-        v.put_item(&mut OsRandom, &id, &item.to_bytes())?;
-        Ok(hex(&id))
+        Self::save_in(&mut self.lock(), id, edit)
     }
 
     /// Add a one-time code from the Codes screen: to the login `to`,
@@ -1038,16 +1069,7 @@ impl VaultSession {
     /// Delete an item: it goes to the trash for 30 days (it is hidden here;
     /// restore it on a computer). Synced devices get the same move.
     pub fn delete_item(&self, id: String) -> R<()> {
-        let id = item_id(&id)?;
-        let mut v = self.lock();
-        let mut item = Self::read_any(&v, &id)?;
-        if item.trashed_at().is_some() {
-            v.remove_item(&id)?;
-        } else {
-            item.set_trashed(Some(now()));
-            v.put_item(&mut OsRandom, &id, &item.to_bytes())?;
-        }
-        Ok(())
+        Self::delete_in(&mut self.lock(), id)
     }
 
     /// The item's current one-time code, if it has a seed.
