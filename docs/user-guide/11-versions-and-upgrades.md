@@ -189,6 +189,30 @@ gh attestation verify secret-vault_0.2.0_amd64.deb --repo nishantnkumar-cell/Pas
 It prints `Verification succeeded` and the workflow that built the file, or
 fails if the file was changed or came from somewhere else.
 
+### Rebuilding the Linux downloads yourself (optional)
+
+The Linux `.deb` and `.tar.gz` are **reproducible**: building the release's
+source again on the same Ubuntu release with the Rust version named in its
+`BUILDINFO.txt` gives exactly the same bytes. Every release build makes them
+twice, in different folders with separate caches, and stops if the two
+differ. `BUILDINFO.txt` in each release names the commit, the Rust version
+and the time stamp used. To check a release yourself on Debian or Ubuntu,
+from a clone of the repository:
+
+```sh
+git fetch --tags
+contrib/release/verify-reproducible.sh v0.2.0
+```
+
+It downloads the release's checksums, signature and Linux files, builds the
+tag's source, checks the signature with the `vault` it just built (it never
+runs a downloaded program), and prints `REPRODUCED` or `DIFFERENT` for each
+file. Install the build packages first (`libtss2-dev libudev-dev
+libhidapi-dev libdbus-1-dev pkg-config dpkg-dev`). The project's builds run
+on Ubuntu; another distribution's linker can give different bytes. The
+Windows, macOS, Arch and phone downloads, and the `.crate` sources of the
+LGPL libraries, are signed but not compared yet.
+
 ### Warnings the first time you open a download
 
 The Windows installer is not signed with a paid code-signing certificate
