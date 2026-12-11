@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd"]
+members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd", "crates/vault-pqtls", "crates/vault-sync-front"]
+# The Docker sync server's front (server/sync) is built in its image only, not
+# with the desktop programs.
+default-members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd", "crates/vault-pqtls"]
 # Patched copies of third-party crates (vendor/README.md). Not workspace members.
 exclude = ["vendor"]
 

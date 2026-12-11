@@ -4,9 +4,14 @@
 #      computer in SYNC_HOSTS below.
 #   2. docker compose up -d --build
 #   3. docker compose exec vault-sync show
+#
+# Only the post-quantum TLS front (port 8443) is published; the server
+# behind it listens on 127.0.0.1 inside the container.
 services:
   vault-sync:
-    build: .
+    build:
+      context: ../..
+      dockerfile: server/sync/Dockerfile
     image: secret-vault-sync:local
     restart: unless-stopped
     environment:
@@ -17,6 +22,14 @@ services:
       - "8443:8443"
     volumes:
       - vault-sync-data:/data
+    # Nothing in the container is writable except the data volume and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   vault-sync-data:

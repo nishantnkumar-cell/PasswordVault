@@ -29,6 +29,55 @@ to work yet.
   restart it, where its log is, and that the device token is a file
   (`cloud/device.conf`, mode 0600), not a Keychain item.
 
+
+### Cloud sync is post-quantum only
+
+- Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
+  key exchange only** (X25519 combined with the post-quantum ML-KEM-768).
+  Before, the vault offered only classical key exchange, and TLS 1.2 too, so
+  someone recording your sync traffic today could have opened it with a
+  future quantum computer. That traffic is the encrypted vault file and
+  device tokens, never a password or key. There is no fallback: a server that
+  can't do this is refused with "this server does not support post-quantum
+  encryption".
+- This covers the desktop (Linux, Windows and macOS), the sync helper and
+  the iPhone, iPad and Android apps, which share the same code; Cloudflare
+  setup and updates go the same way.
+- **Cloudflare:** nothing to do; Cloudflare already speaks it.
+- **Docker server (your own computer): rebuild it BEFORE updating the
+  apps.** Docker servers built before this version don't have the
+  post-quantum key exchange, so updated apps can't reach them ("this server
+  does not support post-quantum encryption") until the server is rebuilt.
+  Run `git pull` and `docker compose up -d --build` in `server/sync` (take
+  the new `compose.yaml` and copy your `SYNC_HOSTS` into it), then update
+  Secret Vault on your computers and phones. The rebuilt server still
+  accepts the older apps meanwhile, keeps your vaults, and keeps its
+  fingerprint, so devices don't need to join again. The first build takes a
+  few minutes. How to: [Updating the server](user-guide/16-cloud-sync-docker.md#updating-the-server).
+- What changed in the Docker server: a new front program takes the
+  connections with post-quantum TLS only and passes them on to the server,
+  which now listens only inside the container. It has the same limits as
+  vault-server (connections per address, time limits, request size). The
+  image has no shell, runs as an ordinary user, and `compose.yaml` makes it
+  read-only. Same on Linux, Windows and macOS hosts.
+- **Your own vault-server:** every version already speaks it, so this
+  version of the vault works with it as it is. The next vault-server goes
+  further and refuses classical connections, which means older vault
+  versions: **update the vault on every device and phone first, then
+  vault-server.** See [How it works](cloud-sync.md#tls-post-quantum-only).
+- **Phone passkeys:** the connection to the phone maker's relay (Google or
+  Apple), used when you unlock with a passkey on your phone, is
+  post-quantum too. Both relays support it; if it can't be used, the
+  vault refuses instead of falling back.
+- The Docker server only counts a connection as one of yours once the
+  server accepted its device token, so strangers can't fill it and lock
+  your devices out; live-update connections now count against its limits.
+  The server code goes to revision 3 (`vault cloud status` says when your
+  Cloudflare server is older; updating it is optional).
+- Known limit: server certificates are still classical (EC P-256 for your
+  own server). They only prove who the server is while connecting, so a
+  recording can't be opened with them later.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

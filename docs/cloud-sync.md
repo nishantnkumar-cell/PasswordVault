@@ -20,7 +20,7 @@ same servers; see [sharing.md](sharing.md).
 | Part | Where | What it does |
 | --- | --- | --- |
 | Sync server | `server/sync/src/index.js`, a Cloudflare Worker with one Durable Object per mailbox | Keeps the file, a version number and each device's access token (only its SHA-256) |
-| Docker image | `server/sync/Dockerfile`, `compose.yaml`, `docker/entrypoint.sh` | The same `index.js` in workerd, Cloudflare's open-source Workers runtime, with its own certificate authority |
+| Docker image | `server/sync/Dockerfile`, `compose.yaml`, `crates/vault-sync-front` | The same `index.js` in workerd, Cloudflare's open-source Workers runtime, on 127.0.0.1 behind a post-quantum TLS front, with its own certificate authority |
 | `vault-cloud` flows | `crates/vault-cloud/src/flows.rs` | Setup, link, join, devices, update and off, shared by `vault cloud` and the desktop app's Sync page |
 | `vault-cloud` crate | `crates/vault-cloud` | Uploads the server to your account; talks to it; join links |
 | `vault-sync` | `crates/vault-cloud/src/bin/vault-sync.rs` | Background helper: mirrors the mailbox to the `cloud` folder next to the vault file |
@@ -69,14 +69,54 @@ ADMIN_KEY`) and asks for its admin key instead of a token. Add
 
 ## A server on your own computer (Docker)
 
-`docker compose up -d --build` in `server/sync` builds an image with the
-`workerd` binary (npm package `workerd`, pinned in
-`server/sync/docker/package-lock.json`) and the same `src/index.js`. The
-entrypoint writes a workerd configuration on every start: the Durable
-Object storage is `localDisk` with SQLite in the volume (`/data/mailboxes`),
-and the HTTPS socket listens on `0.0.0.0:8443`.
+`docker compose up -d --build` in `server/sync` builds an image, from the
+repository root, with the `workerd` binary (npm package `workerd`, pinned in
+`server/sync/docker/package-lock.json`), the same `src/index.js`, and
+`vault-sync-front` (`crates/vault-sync-front`), its only other program.
 
-Certificates, all in the volume:
+`vault-sync-front` is the container's entry point. On every start it gets
+the volume ready (below), writes workerd's configuration (Durable Object
+storage `localDisk` with SQLite in `/data/mailboxes`, and one plain HTTP
+socket on **127.0.0.1:8080 inside the container**), starts workerd, and
+serves `0.0.0.0:8443` itself:
+
+- **TLS 1.3 with X25519MLKEM768 only**, from the same `vault-pqtls` crate the
+  clients use, so a classical or TLS 1.2 client is refused. workerd's own TLS
+  (BoringSSL) has no setting for the key exchange and does not offer the
+  hybrid as a server, which is why it no longer terminates TLS.
+- HTTP/1.1 is passed to workerd, and WebSocket upgrades (live updates)
+  are passed through both ways.
+- The same bounds as vault-server: 512 connections, 64 per address (an IPv6
+  address counts by its /64), 20 s for the handshake and for each request's
+  headers, 2 minutes idle and for a whole request, request bodies of at most
+  4 MiB plus 64 KiB (the server's own limit answers just over 4 MiB). When
+  full, the oldest connection that has not been trusted makes room. Only
+  the server decides trust: it marks its answer with `x-vault-authenticated`
+  when it accepted the device token, admin key or join ticket, and the
+  front strips that mark before passing the answer on. A made-up
+  Authorization header earns nothing. A live-update socket keeps its
+  connection's place while it is open, so it counts against both caps, and
+  one device token may have at most 4 open and 16 connections in all, so
+  one device's token cannot fill the places that are never evicted.
+  The front also tells workerd (which speaks plain HTTP to it) that the
+  request came in over https, with workerd's `forwardedProtoHeader`,
+  replacing any such header from the client; the worker refuses plain http
+  for hosts other than localhost.
+  A live-update socket with no traffic for 5 minutes is closed (devices ping
+  every 50 s).
+- It stops workerd and exits on `docker compose stop`, and exits if workerd
+  stops, so Docker restarts both.
+
+The image: base images pinned by digest; the final stage is `scratch` with
+the two programs, the C libraries they load, and `index.js`, so there is no
+shell or package manager. It runs as user 10001 (as before, so old volumes
+keep working); `compose.yaml` makes the root file system read-only, drops
+every capability and sets `no-new-privileges`. `docker compose exec
+vault-sync show` runs the same program under the name `show`.
+
+Certificates, all in the volume (made with rcgen; keys from the old
+OpenSSL entrypoint are read as they are, so an updated image keeps the
+fingerprint):
 
 - On first start, an own **certificate authority** (EC P-256, 20 years,
   `pathlen:0`) in `/data/tls/ca.pem`, and a random admin key in
@@ -105,8 +145,44 @@ https://192.168.1.20:8443/join#v1.<mailbox>.<ticket>.<fingerprint>
 
 `vault cloud update` refuses for a server it did not deploy; for Docker the
 update is `git pull` and `docker compose up -d --build`. The CI job
-`sync-server` builds the image and checks, with curl, that it serves TLS
-with its own authority and keeps the same fingerprint across a restart.
+`sync-server` builds the image and runs it read-only without capabilities;
+checks that a hybrid-only client (the vault's own settings) gets in, saves
+and receives a live update; that classical, TLS 1.2 and plain HTTP clients
+are refused and workerd's port is not reachable; that the fingerprint stays
+across a restart; and that a volume made by the old OpenSSL entrypoint
+keeps its fingerprint.
+
+## TLS: post-quantum only
+
+Every connection `vault-cloud` makes goes through one set of TLS settings,
+`crates/vault-cloud/src/tls.rs`: the Cloudflare API during setup and
+updates, the server's HTTPS calls, the live-update WebSocket, and the
+`/ca.pem` download from an own server. The phone apps use the same code
+through `vault-mobile`, so iPhone, iPad and Android are the same.
+
+- **TLS 1.3 only.** rustls is built without its TLS 1.2 code, and the
+  crypto provider (aws-lc-rs) has only TLS 1.3 cipher suites. ureq is built
+  without TLS features of its own (its rustls feature always compiles TLS 1.2
+  in); `tls.rs` hands it our rustls client through ureq's transport API.
+- **X25519MLKEM768 only.** The hybrid of X25519 and ML-KEM-768 is the one key
+  exchange group offered. There is no classical fallback: a recording of
+  the traffic stays closed unless both are broken.
+- A server that cannot do this fails with *this server does not support
+  post-quantum encryption*, never with a weaker connection. Cloudflare's
+  edge (`api.cloudflare.com`, `workers.dev`) has it; the ignored test
+  `cloudflare_speaks_post_quantum_tls` checks it
+  (`cargo test -p vault-cloud --lib cloudflare_speaks -- --ignored`).
+  Every [vault-server](https://github.com/nishantnkumar-cell/vault-server)
+  version has it (hybrid first). The **Docker server has it only from this
+  change** (its new TLS front, above): Docker images built before it are
+  refused, so **rebuild the Docker server before updating the devices**.
+  vault-server's next release offers nothing but the hybrid and so refuses
+  vault versions from before this change; update the devices before that
+  one.
+- Certificates are not post-quantum yet: Cloudflare's are web ones (ECDSA or
+  RSA), an own server's authority is EC P-256. They only prove who the
+  server is at connection time, so a recording cannot be opened with them
+  later.
 
 ## Settings in the vault
 
@@ -208,8 +284,9 @@ runs on.
 ## Updating the server
 
 `vault cloud status` compares the server's `revision` with the copy built
-into this program (revision 2 added `/ca.pem`). `vault cloud update`
-uploads the newer code to Cloudflare with the same admin key; mailboxes and
+into this program (revision 2 added `/ca.pem`; revision 3 marks answers
+to accepted credentials with `x-vault-authenticated`, for the Docker
+front). `vault cloud update` uploads the newer code to Cloudflare with the same admin key; mailboxes and
 devices stay. A Docker server is updated by rebuilding the image.
 
 ## Platform differences

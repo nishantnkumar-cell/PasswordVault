@@ -401,6 +401,7 @@ the source code, then `vault cloud setup --server https://your-address` (or
 | `a Worker named vault-sync already exists and is not a Secret Vault server` | Use `--worker` with another name |
 | `this join link was used already or has expired` | Make a new link; each link works once, for 10 minutes |
 | `the server said 401 ... this device may have been removed` | The device was removed: get a new link and join again |
+| `this server does not support post-quantum encryption` | Secret Vault connects only with TLS 1.3 and the post-quantum X25519MLKEM768 key exchange, so a recording of your sync can't be opened by a future quantum computer. Cloudflare and every vault-server version have it. Something between you and the server (a company proxy or a "secure web" filter) may be replacing the connection; try another network. For a server of your own, update it |
 | **Sync helper: not started on this computer yet** or **not running** | Start it (step 3) |
 | "merged here: not yet (unlock to sync)" | Unlock the vault; syncing happens only while it is unlocked |
 | `vault cloud` shows "merged here: 2 s ago (with this computer's copy only ...)" | The vault was merged with the copy on this computer, but the helper cannot reach the server; its line above says why (for example a removed device: join again with a new link). The desktop app shows the same as **Last merged here** with the helper problem in red |
