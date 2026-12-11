@@ -52,7 +52,8 @@ pub enum HwKind {
 }
 
 impl HwKind {
-    fn from_u8(b: u8) -> Result<HwKind, Error> {
+    /// The kind for its byte in a key file; unknown bytes are refused.
+    pub fn from_u8(b: u8) -> Result<HwKind, Error> {
         Ok(match b {
             0 => HwKind::None,
             1 => HwKind::Tpm,

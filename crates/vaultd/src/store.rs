@@ -280,6 +280,16 @@ impl Store {
         Ok(u64::from_le_bytes(b))
     }
 
+    /// A raw state file (device and standby key files), if it exists.
+    pub fn read_state(&self, name: &str) -> Option<Vec<u8>> {
+        fs::read(self.state_dir.join(name)).ok()
+    }
+
+    /// Write a raw state file atomically, readable only by this user.
+    pub fn write_state(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        write_atomic(&self.state_dir.join(name), bytes)
+    }
+
     /// The synced copy's path, if sync is on.
     pub fn sync_path(&self) -> Option<PathBuf> {
         self.load::<SyncPath>("sync").0.map(PathBuf::from)

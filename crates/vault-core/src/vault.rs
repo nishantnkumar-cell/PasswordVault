@@ -673,6 +673,13 @@ impl Vault {
         self.generation
     }
 
+    /// The vault key's epoch: +1 on every revoke, and taken from the other
+    /// copy when a merge takes its newer key. A caller that sealed something
+    /// under the vault key (a device key file) re-seals it when this changes.
+    pub fn key_epoch(&self) -> u64 {
+        self.key_epoch
+    }
+
     /// Public metadata of every keyslot.
     pub fn slots(&self) -> impl Iterator<Item = &KeyslotMeta> {
         self.slots.iter().map(|s| &s.meta)
