@@ -220,6 +220,23 @@ fn printable(b: &[u8]) -> String {
         .collect()
 }
 
+/// Entry point for the fuzz target (`fuzz/fuzz_targets/ssh_agent.rs`): feeds
+/// untrusted bytes to every agent-protocol parser that does not need the
+/// daemon. Not part of the public API.
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    let _ = read_message(&mut &data[..]);
+    let _ = purpose(data);
+    let _ = public_blob(&String::from_utf8_lossy(data));
+    let mut r = Reader(data);
+    if let Ok(b) = parse_binding(&mut r) {
+        let _ = binding_context(&[b], data);
+    }
+    let mut r = Reader(data);
+    while r.string().is_some() {}
+    let _ = binding_context(&[], data);
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {

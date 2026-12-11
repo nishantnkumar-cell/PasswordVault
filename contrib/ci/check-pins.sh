@@ -27,7 +27,8 @@ for f in "${dockerfiles[@]}"; do
             *@sha256:*) ;;
             *) fail "$f:$line base image '$image' has no @sha256 digest" ;;
         esac
-    done < <(awk 'tolower($1) == "from" { img = $2; if (!(img in stage)) print NR, img; if (tolower($3) == "as") stage[$4] = 1 }' "$f")
+    done < <(awk 'tolower($1) == "from" { img = $2; if (img !~ /^\$/ && img != "scratch" && !(img in stage)) print NR, img; if (tolower($3) == "as") stage[$4] = 1 }
+        /^ARG [A-Z_]*IMAGE=/ { sub(/^ARG [A-Z_]*IMAGE=/, ""); print NR, $0 }' "$f")
 done
 
 while IFS=: read -r file line text; do
