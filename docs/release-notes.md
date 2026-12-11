@@ -23,6 +23,9 @@ to work yet.
   entry changed by anyone else is not shown. See
   [Your devices](user-guide/10-sync.md#your-devices). The desktop and phone
   apps do not show the list yet.
+- The list is kept in the vault file, so after the first unlock with this
+  version the file can no longer be opened by versions before
+  0.2.0-beta.2. Upgrade every device before syncing.
 
 ### Panic lock signals (groundwork)
 

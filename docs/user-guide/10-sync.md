@@ -126,7 +126,8 @@ the others: name, system, the day it was last unlocked, and a **safety code**
 own entry, signs it with its own post-quantum key, and updates "last seen"
 at most once a day. An entry that was edited by anyone else stops being
 listed. A device that has not been unlocked with this version yet is not in
-the list.
+the list. Because the list is kept in the vault file, versions before
+0.2.0-beta.2 cannot open the file after that first unlock.
 
 Removing a lost device ("Revoke device") comes in a later version; for now
 use `vault revoke` as described below.
