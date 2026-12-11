@@ -223,14 +223,17 @@ Start it once; after that it starts by itself.
 |---|---|
 | Linux, `vaultd` as your own user service (the default with `install.sh`) | `systemctl --user enable --now vault-sync` |
 | Linux, the system service `vaultd@you` (the default with the `.deb`, the Arch package and `get.sh`) | `sudo systemctl enable --now vault-sync@$USER` |
-| Windows | Not in the installer yet. Build it with `cargo build --release -p vault-cloud`. Press Win+R, type `shell:startup`, press Enter, and in the folder that opens make a shortcut to `target\release\vault-sync.exe`. Double-click the shortcut once to start it now |
-| macOS | Nothing: the `.pkg` and `install.sh` install it, and it starts when you sign in (after `0.2.0-beta.2`) |
+| Windows | Nothing: the installer includes it, and `vaultw.exe` starts it with vaultd when you sign in (installers before this change do not have it: install the newest one, with the sign-in task ticked). If you built from source, put `vault-sync.exe` next to `vaultw.exe` and run `vaultw` |
+| macOS | Nothing: the `.pkg` and `install.sh` install it, and a launch agent starts it when you sign in (after `0.2.0-beta.2`). Restart it with `launchctl kickstart -k gui/$(id -u)/dev.passwordvault.vault-sync` |
 
 The Linux packages (`.deb`, Arch package, `.tar.gz` with `install.sh` or
 `get.sh`) include the helper and its service files. If you built from
 source on Linux, copy `contrib/systemd/vault-sync.service` to
 `~/.config/systemd/user/`, fix its `ExecStart=` path, and run the command
 above.
+
+On a Mac its log is `~/Library/Logs/vault-sync.log`; on Windows,
+`%LOCALAPPDATA%\vault\state\vault-sync.log`.
 
 Check it: the **Sync** page shows **Sync helper: running; connected to the
 server and listening for changes**, and `vault cloud` prints the same. On
@@ -378,7 +381,7 @@ the source code, then `vault cloud setup --server https://your-address` (or
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | Desktop app Sync page and `vault cloud` | Yes | Yes | Yes |
-| Background helper | In the packages; systemd service, starts with the computer or at sign-in | Build from source; Startup folder shortcut | Build from source; start it yourself |
+| Background helper | In the packages; systemd service, starts with the computer or at sign-in | In the installer; `vaultw.exe` starts it at sign-in | In the `.pkg` and `install.sh`; launch agent at sign-in |
 | iPhone and iPad | Join with the link, as above; no helper needed | | |
 | Android | Join with the link, as above; no helper needed | | |
 
