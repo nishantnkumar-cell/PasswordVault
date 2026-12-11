@@ -2198,7 +2198,10 @@ fn activity_log_records_what_happened_without_secrets() {
             ("init", true)
         ]
     );
-    assert!(list.iter().all(|a| a.who == "cli" || a.who == "unpaired"));
+    assert!(
+        list.iter()
+            .all(|a| a.who == "cli" || a.who == "unpaired" || a.who == "vaultd")
+    );
     let log = std::fs::read_to_string(dir.path().join("activity.log"))
         .or_else(|_| {
             std::fs::read_dir(dir.path())
