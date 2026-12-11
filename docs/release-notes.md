@@ -14,6 +14,19 @@ to work yet.
 
 ## Unreleased
 
+### Android: one-time codes and saving logins
+
+- **Codes in autofill**: on a page that asks for a verification code, the
+  autofill suggestion fills the current code of the login saved for that site.
+- **Save a login**: after you submit a sign-in or sign-up form, Android asks
+  "Save this login?"; an existing login for the same account is offered an
+  update instead of a copy. You can also share a page from the browser to Secret
+  Vault to start a new login with a strong password. Nothing is saved without
+  your tap. See [Phone apps](user-guide/14-phone-apps.md).
+- iPhone and iPad: not yet. iOS does not tell an AutoFill provider when a form
+  is submitted, so it would need a Share extension, which cannot be built and
+  tested here (no Mac or Apple developer account).
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

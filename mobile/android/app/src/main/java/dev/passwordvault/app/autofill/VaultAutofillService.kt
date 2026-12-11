@@ -9,6 +9,7 @@ import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
 import android.service.autofill.SaveCallback
+import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
 import android.text.InputType
 import android.view.View
@@ -26,8 +27,10 @@ data class FillTarget(
     /** The web page's domain as the browser reported it; null in native apps. */
     val webDomain: String?,
     val packageName: String,
+    /** A field for a one-time code (on a second-step page). */
+    val otp: AutofillId? = null,
 ) {
-    val ids: List<AutofillId> get() = listOfNotNull(username, password)
+    val ids: List<AutofillId> get() = listOfNotNull(username, password, otp)
 }
 
 /**
@@ -45,9 +48,15 @@ class VaultAutofillService : AutofillService() {
         val vault = (application as VaultApp).vault
         val response = FillResponse.Builder()
         if (vault.isUnlocked && target.webDomain != null) {
-            vault.loginsFor(target.webDomain).take(5).forEach { s ->
-                vault.item(s.id)?.let { response.addDataset(dataset(this, target, it, s.title, s.subtitle)) }
-            }
+            vault.loginsFor(target.webDomain)
+                // On a code-only page only logins that have a code are useful.
+                .filter { target.otp == null || target.password != null || it.hasTotp }
+                .take(5)
+                .forEach { s ->
+                    vault.item(s.id)?.let {
+                        response.addDataset(dataset(this, target, it, s.title, s.subtitle, otpFor(vault, target, s.id)))
+                    }
+                }
         }
         // Always offer to open the vault: to unlock it, or to pick by hand.
         val label = if (vault.isUnlocked) getString(R.string.autofill_search) else getString(R.string.autofill_unlock)
@@ -56,12 +65,26 @@ class VaultAutofillService : AutofillService() {
         target.ids.forEach { open.setValue(it, null) }
         open.setAuthentication(AutofillActivity.intentSender(this, target))
         response.addDataset(open.build())
+        // Ask to save what the user types when they submit a login form. The
+        // password is required: a page with only a username or code is not a
+        // sign-up or sign-in worth saving.
+        if (target.password != null) {
+            val info = SaveInfo.Builder(
+                SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD,
+                arrayOf(target.password),
+            )
+            target.username?.let { info.setOptionalIds(arrayOf(it)) }
+            response.setSaveInfo(info.build())
+        }
         callback.onSuccess(response.build())
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        // Saving from other apps is not offered yet (docs/mobile.md).
-        callback.onSuccess()
+        val structure = request.fillContexts.lastOrNull()?.structure ?: return callback.onSuccess()
+        val draft = parseSave(structure)
+        // Nothing typed, or this app's own screen: nothing to offer.
+        if (draft == null || draft.packageName == packageName) return callback.onSuccess()
+        callback.onSuccess(SaveLoginActivity.intentSender(this, draft))
     }
 
     companion object {
@@ -72,15 +95,43 @@ class VaultAutofillService : AutofillService() {
             }
 
         @Suppress("DEPRECATION")
-        fun dataset(context: Context, target: FillTarget, item: ItemDetail, title: String, subtitle: String): Dataset {
+        fun dataset(context: Context, target: FillTarget, item: ItemDetail, title: String, subtitle: String, otp: String? = null): Dataset {
             val b = Dataset.Builder(presentation(context, title, subtitle))
             target.username?.let { b.setValue(it, AutofillValue.forText(item.username)) }
             target.password?.let { b.setValue(it, AutofillValue.forText(item.password)) }
+            target.otp?.let { id -> otp?.let { b.setValue(id, AutofillValue.forText(it)) } }
             return b.build()
         }
 
+        /** The item's current one-time code, when the screen has a field for one. */
+        fun otpFor(vault: dev.passwordvault.app.data.VaultRepository, target: FillTarget, id: String): String? =
+            if (target.otp == null) null else vault.totp(id)?.code
+
         fun parse(structure: AssistStructure): FillTarget {
-            val fields = mutableListOf<FieldCandidate<AutofillId>>()
+            val fields = collect(structure)
+            val chosen = chooseFields(fields.map { it.candidate })
+            return FillTarget(chosen.username, chosen.password, chosen.webDomain, structure.activityComponent.packageName, chosen.otp)
+        }
+
+        /** What the user typed into the login form, after they submitted it. */
+        fun parseSave(structure: AssistStructure): SaveDraft? {
+            val fields = collect(structure)
+            val chosen = chooseFields(fields.map { it.candidate })
+            fun text(id: AutofillId?) = fields.firstOrNull { it.candidate.id == id }?.text.orEmpty()
+            val password = text(chosen.password)
+            if (chosen.password == null || password.isEmpty()) return null
+            return SaveDraft(
+                username = text(chosen.username),
+                password = password,
+                webDomain = chosen.webDomain,
+                packageName = structure.activityComponent.packageName,
+            )
+        }
+
+        private class Collected(val candidate: FieldCandidate<AutofillId>, val text: String)
+
+        private fun collect(structure: AssistStructure): List<Collected> {
+            val fields = mutableListOf<Collected>()
             // A node's web domain applies to everything under it, until an
             // inner frame (an iframe from another site) reports its own.
             fun visit(n: AssistStructure.ViewNode, inherited: String?) {
@@ -99,22 +150,25 @@ class VaultAutofillService : AutofillService() {
                         variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                         variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
                         listOf("user", "email", "login", "account").any { it in words }
-                    if (secretField || isUser) fields += FieldCandidate(id, domain, secretField, isUser)
+                    val isOtp = !secretField && looksLikeOtpField(hints, words)
+                    if (secretField || isUser || isOtp) {
+                        val text = n.autofillValue?.takeIf { it.isText }?.textValue?.toString().orEmpty()
+                        fields += Collected(FieldCandidate(id, domain, secretField, isUser && !isOtp, otp = isOtp), text)
+                    }
                 }
                 for (i in 0 until n.childCount) visit(n.getChildAt(i), domain)
             }
             for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, null)
-            val chosen = chooseFields(fields)
-            return FillTarget(chosen.username, chosen.password, chosen.webDomain, structure.activityComponent.packageName)
+            return fields
         }
     }
 }
 
 /** A text field that may take a username or a password, with the web domain of the frame it is in. */
-data class FieldCandidate<T>(val id: T, val webDomain: String?, val secret: Boolean, val user: Boolean)
+data class FieldCandidate<T>(val id: T, val webDomain: String?, val secret: Boolean, val user: Boolean, val otp: Boolean = false)
 
 /** The fields to fill, and the one web domain they all belong to (null if none or if they differ). */
-data class ChosenFields<T>(val username: T?, val password: T?, val webDomain: String?)
+data class ChosenFields<T>(val username: T?, val password: T?, val webDomain: String?, val otp: T? = null)
 
 /**
  * Pick the password field (the first one) and the username field before
@@ -124,13 +178,43 @@ data class ChosenFields<T>(val username: T?, val password: T?, val webDomain: St
  * the screen.
  */
 fun <T> chooseFields(fields: List<FieldCandidate<T>>): ChosenFields<T> {
-    val passIndex = fields.indexOfFirst { it.secret }
-    val pass = fields.getOrNull(passIndex)
+    val logins = fields.filter { !it.otp }
+    val passIndex = logins.indexOfFirst { it.secret }
+    val pass = logins.getOrNull(passIndex)
     val user = if (pass != null) {
-        fields.subList(0, passIndex).firstOrNull { it.user && !it.secret && it.webDomain == pass.webDomain }
+        logins.subList(0, passIndex).firstOrNull { it.user && !it.secret && it.webDomain == pass.webDomain }
     } else {
-        fields.firstOrNull { it.user && !it.secret }
+        logins.firstOrNull { it.user && !it.secret }
     }
     val domain = (pass ?: user)?.webDomain
-    return ChosenFields(user?.id, pass?.id, domain)
+    // A code field is filled only when it is in the same frame as the login
+    // fields; on a page of its own (no login fields) it decides the domain.
+    val otp = if (pass != null || user != null) {
+        fields.firstOrNull { it.otp && it.webDomain == domain }
+    } else {
+        fields.firstOrNull { it.otp }
+    }
+    return ChosenFields(user?.id, pass?.id, if (pass == null && user == null) otp?.webDomain else domain, otp?.id)
 }
+
+/**
+ * Whether a text field takes a one-time code. Uses what the app or page says
+ * about the field (autofill hints, id, name, hint text), never what is typed.
+ * [words] is the lowercase id, hint and name joined with spaces.
+ */
+fun looksLikeOtpField(hints: List<String>, words: String): Boolean {
+    if (hints.any { "otp" in it || "one-time" in it || "onetime" in it }) return true
+    val tokens = words.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    val marks = setOf("otp", "totp", "2fa", "mfa", "authenticator", "onetime", "verification", "passcode")
+    if (tokens.any { it in marks }) return true
+    return words.contains("one-time") || words.contains("one time")
+}
+
+/** What the user typed into a login form, for the "save this login?" question. */
+data class SaveDraft(
+    val username: String,
+    val password: String,
+    /** The web page's domain as the browser reported it; null in native apps. */
+    val webDomain: String?,
+    val packageName: String,
+)

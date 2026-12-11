@@ -35,6 +35,19 @@
             android:excludeFromRecents="true"
             android:theme="@style/Theme.SecretVault.Sheet" />
 
+        <!-- "Save this login?" after a form was submitted (autofill save), and the share sheet. -->
+        <activity
+            android:name=".autofill.SaveLoginActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.SecretVault.Sheet">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".passkey.PasskeyActivity"
             android:enabled="@bool/passkeys_supported"
