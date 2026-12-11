@@ -34,3 +34,13 @@ at the Mac (macos-signing.md).
 
 Android emulator tests, iOS builds, the Windows and macOS installers and the
 container jobs still run only on GitHub.
+
+## Android emulator on this computer
+
+`tools/ci-android.sh [AVD]` builds the app, starts the emulator without a
+window (needs `/dev/kvm`), runs the same UI tour as the android-ui CI job and
+shuts the emulator down. Screenshots are in `mobile/android/build/screenshots`.
+It needs the Rust Android standard libraries, so Rust must come from `rustup`
+with `rustup target add aarch64-linux-android x86_64-linux-android`; a Rust
+installed by the distribution's package manager cannot add them, and the
+script says so.
