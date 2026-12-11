@@ -10,6 +10,7 @@ use vault_core::device::{DeviceKey, HwKind, StandbyKey};
 use vault_core::generator;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
 use vault_core::origin::{Origin, may_fill};
+use vault_core::registry::{self, DeviceRecord, Platform};
 use vault_core::{
     Factor, HwKey, ItemId, KdfCost, KeyslotMeta, OsRandom, ParkedKey, ParsedVault, PcrPolicy,
     SecureRandom, SlotId, Unlock, Vault,
@@ -17,9 +18,10 @@ use vault_core::{
 use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
-    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request,
-    Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
+    ClientToken, CloudDevice, CloudInfo, CloudSettings, DeviceInfo, Envelope, HelperStatus,
+    ImportFormat, ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle,
+    QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod,
+    UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -718,6 +720,9 @@ impl Daemon {
         self.sync_now(None, true);
         self.sync_shared(true);
         self.reseal_device_key();
+        if let Err(err) = self.publish_device_record(None) {
+            eprintln!("vaultd: could not update this device's registry entry: {err}");
+        }
         Ok(Response::Ok)
     }
 
@@ -1804,6 +1809,85 @@ impl Daemon {
         self.sync_now(Some(method), true);
         self.sync_shared(true);
         self.reseal_device_key();
+        if let Err(err) = self.publish_device_record(None) {
+            eprintln!("vaultd: could not update this device's registry entry: {err}");
+        }
+    }
+
+    /// This device's registry record as it is in the vault, if valid.
+    fn own_record(&self) -> Option<DeviceRecord> {
+        let v = self.vault.as_ref()?;
+        let name = registry::setting_name(self.device);
+        DeviceRecord::open(&name, v.setting(&name)?).ok()
+    }
+
+    /// Write this device's registry record (device-management.md 3.3, 4.3)
+    /// when it is missing, names other keys, or was last seen before today;
+    /// `rename` changes its name. Written at most once a day otherwise, so
+    /// syncing does not churn.
+    fn publish_device_record(&mut self, rename: Option<&str>) -> R<()> {
+        let Some(d) = self.device_key.as_ref() else {
+            return Ok(());
+        };
+        let today = registry::day(now());
+        let old = self.own_record();
+        let public = d.key.public();
+        let keys_changed = old.as_ref().is_none_or(|o| o.device_pub != public);
+        if !keys_changed && rename.is_none() && old.as_ref().is_some_and(|o| o.last_seen >= today) {
+            return Ok(());
+        }
+        let standby = self
+            .open_standby()
+            .ok_or("this device's standby key does not open")?;
+        let platform = Platform::current();
+        let rec = DeviceRecord {
+            device_id: self.device,
+            name: rename.map(str::to_owned).unwrap_or_else(|| {
+                old.as_ref().map_or_else(
+                    || format!("{} device {:04x}", platform.name(), self.device & 0xffff),
+                    |o| o.name.clone(),
+                )
+            }),
+            platform,
+            created: old.as_ref().map_or(now(), |o| o.created),
+            device_pub: public,
+            standby_pub: standby.public(),
+            key_epoch: match &old {
+                Some(o) if keys_changed => o.key_epoch + 1,
+                Some(o) => o.key_epoch,
+                None => 0,
+            },
+            cloud_device: old.as_ref().and_then(|o| o.cloud_device.clone()),
+            local_slots: old
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.local_slots.clone()),
+            last_seen: today,
+        };
+        let value = rec.sign(&d.key).map_err(e)?;
+        let name = registry::setting_name(self.device);
+        self.vault()?.set_setting(&name, Some(&value)).map_err(e)?;
+        self.save()
+    }
+
+    /// Every valid registry record, this device's first.
+    fn devices(&mut self) -> R<Vec<DeviceInfo>> {
+        let v = self.vault()?;
+        let mut out: Vec<DeviceInfo> = v
+            .settings_with_prefix(registry::SETTING_PREFIX)
+            .filter_map(|(n, b)| DeviceRecord::open(n, b).ok())
+            .map(|r| DeviceInfo {
+                id: r.device_id,
+                name: r.name,
+                platform: r.platform.name().into(),
+                created: r.created,
+                last_seen: r.last_seen,
+                safety_code: vault_core::identity::safety_code(&r.device_pub.fingerprint()),
+                key_epoch: r.key_epoch,
+                this_device: r.device_id == self.device,
+            })
+            .collect();
+        out.sort_by_key(|d| (!d.this_device, d.name.to_lowercase()));
+        Ok(out)
     }
 
     /// The hardware that protects this device's key files: the TPM on Linux
@@ -3153,6 +3237,21 @@ impl Daemon {
                 if !ids.is_empty() {
                     self.save()?;
                 }
+                Ok(Response::Ok)
+            }
+            Request::Devices => Ok(Response::Devices(self.devices()?)),
+            Request::DeviceRename { name } => {
+                let name = name.trim();
+                if name.is_empty()
+                    || name.len() > registry::MAX_NAME
+                    || name.chars().any(char::is_control)
+                {
+                    return Err("a device name is 1 to 64 bytes, with no control characters".into());
+                }
+                if self.device_key.is_none() {
+                    return Err("this device has no device key yet; unlock again".into());
+                }
+                self.publish_device_record(Some(name))?;
                 Ok(Response::Ok)
             }
             Request::PasswordHistory { id } => {

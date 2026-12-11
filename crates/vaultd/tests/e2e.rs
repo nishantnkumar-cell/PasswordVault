@@ -2890,3 +2890,109 @@ fn device_keys_are_made_once_and_follow_the_vault_key() {
     assert_ne!(renewed, fake);
     assert_eq!(device_seed_info(&renewed).unwrap().hw_kind, HwKind::Tpm);
 }
+
+fn devices(c: &mut C) -> Vec<vault_ipc::DeviceInfo> {
+    let Response::Devices(d) = c.ok(Request::Devices) else {
+        panic!()
+    };
+    d
+}
+
+/// device-management.md 3.3: every device publishes a signed record in the
+/// synced registry; each device sees the others; only a device renames
+/// itself; a tampered record is not listed.
+#[test]
+fn devices_publish_signed_registry_records() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let long = Duration::from_secs(600);
+    let mut a = C::new(&start(dir_a.path(), server::current_user(), long));
+    let Response::Initialized { token, .. } = a.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    a.token = Some(token);
+    set_sync(&mut a, Some(&synced));
+    a.ok(Request::Lock);
+    a.ok(Request::Unlock { method: pw() });
+    let mine = devices(&mut a);
+    assert_eq!(mine.len(), 1);
+    assert!(mine[0].this_device);
+    assert_eq!(mine[0].key_epoch, 0);
+    assert_eq!(mine[0].last_seen % 86_400, 0);
+    assert_eq!(mine[0].safety_code.len(), 29);
+
+    // Renames: refused when empty, too long or with control characters.
+    for bad in ["", "   ", "a\nb", &"x".repeat(65)] {
+        a.err(Request::DeviceRename { name: bad.into() });
+    }
+    a.ok(Request::DeviceRename {
+        name: "Work laptop".into(),
+    });
+    assert_eq!(devices(&mut a)[0].name, "Work laptop");
+
+    // A second device joins through the folder and publishes its own.
+    let mut b = C::new(&start(dir_b.path(), server::current_user(), long));
+    assert!(set_sync(&mut b, Some(&synced)).initialized);
+    let Response::Paired { token } = b.ok(Request::Pair {
+        client_name: "cli".into(),
+        scope: ClientScope::Full,
+        method: Some(pw()),
+    }) else {
+        unreachable!()
+    };
+    b.token = Some(token);
+    b.ok(Request::Lock);
+    b.ok(Request::Unlock { method: pw() });
+    sync_now(&mut a);
+    let seen_by_a = devices(&mut a);
+    assert_eq!(seen_by_a.len(), 2, "{seen_by_a:?}");
+    assert_eq!(seen_by_a.iter().filter(|d| d.this_device).count(), 1);
+    assert!(
+        seen_by_a
+            .iter()
+            .any(|d| d.name == "Work laptop" && d.this_device)
+    );
+    let seen_by_b = devices(&mut b);
+    assert_eq!(seen_by_b.len(), 2);
+    assert!(
+        seen_by_b
+            .iter()
+            .any(|d| d.name == "Work laptop" && !d.this_device)
+    );
+
+    // Someone with the vault key edits A's record by hand: it no longer
+    // verifies and is not listed.
+    let mut v = open_with_password(&synced);
+    let a_id = seen_by_a.iter().find(|d| d.this_device).unwrap().id;
+    let name = vault_core::registry::setting_name(a_id);
+    let mut value = v.setting(&name).unwrap().to_vec();
+    let at = value.len() / 3;
+    value[at] ^= 1;
+    v.set_setting(&name, Some(&value)).unwrap();
+    std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
+    sync_now(&mut b);
+    assert_eq!(devices(&mut b).len(), 1);
+}
+
+/// A vault file opened with its password-only slot.
+fn open_with_password(path: &Path) -> vault_core::Vault {
+    let parsed = vault_core::ParsedVault::parse(&std::fs::read(path).unwrap()).unwrap();
+    let slot = parsed
+        .slots()
+        .find(|s| matches!(s.factor, vault_core::Factor::PasswordOnly))
+        .unwrap()
+        .id;
+    parsed
+        .unlock(
+            &slot,
+            &vault_core::Unlock::Password {
+                password: PW,
+                hw_key: None,
+            },
+        )
+        .unwrap()
+}

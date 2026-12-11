@@ -120,6 +120,8 @@ BACKUPS
   backup FILE [--snapshot NAME] [--force]
                                save the encrypted vault file (or a snapshot) to FILE
   snapshots                    list the copies vaultd keeps before merges, imports and revokes
+  devices                      this vault's devices: name, system, last seen, safety code
+  devices rename NAME          rename this device
   activity [--last N]          what unlocked, read, exported or signed lately (no secrets)
 
 SYNC                           keep one vault on several devices. Pick ONE way (`vault sync` explains):
@@ -363,6 +365,59 @@ fn health_report(online: bool) {
             "Add --online to also check Have I Been Pwned (5 hash characters per password leave this computer)."
         );
     }
+}
+
+/// `vault devices` and `vault devices rename NAME`.
+fn devices(rest: &[String]) {
+    let mut c = Client::connect();
+    match rest.first().map(String::as_str) {
+        None => {}
+        Some("rename") => {
+            let name = rest[1..].join(" ");
+            if name.trim().is_empty() {
+                die("usage: vault devices rename NAME");
+            }
+            c.call(Request::DeviceRename { name });
+            println!("Renamed this device.");
+            return;
+        }
+        Some(other) => die(format!(
+            "unknown option {other}; usage: vault devices [rename NAME]"
+        )),
+    }
+    let Response::Devices(list) = c.call(Request::Devices) else {
+        die("unexpected response")
+    };
+    if list.is_empty() {
+        println!("No device has a key yet: unlock once with this version.");
+    }
+    for d in list {
+        let day = d.last_seen / 86_400;
+        println!(
+            "{}{}  ({}, keys {})\n    last seen {}  safety code {}",
+            d.name,
+            if d.this_device { "  [this device]" } else { "" },
+            d.platform,
+            d.key_epoch + 1,
+            date_of_day(day),
+            d.safety_code
+        );
+    }
+}
+
+/// `YYYY-MM-DD` for a day number since 1970-01-01 (civil calendar).
+fn date_of_day(days: u64) -> String {
+    // Howard Hinnant's days-to-civil algorithm.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn die(msg: impl std::fmt::Display) -> ! {
@@ -1377,6 +1432,7 @@ fn main() {
                 );
             }
         }
+        "devices" => devices(rest),
         "activity" => {
             let limit = flag_value(rest, "--last")
                 .and_then(|n| n.parse().ok())
