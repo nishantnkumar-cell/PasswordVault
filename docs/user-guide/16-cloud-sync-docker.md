@@ -43,6 +43,14 @@ checks that certificate against a **fingerprint** that the join link
 carries, so another computer on your network cannot pretend to be your
 server.
 
+The connection is **post-quantum**: TLS 1.3 with the X25519MLKEM768 key
+exchange (X25519 together with ML-KEM-768) and nothing else, like Cloudflare
+and vault-server, so a recording of your sync stays closed even to a future
+quantum computer. Inside the container, a small front program takes the
+connections and passes them on to the server, which only listens inside the
+container. The container has no shell, runs as an ordinary user, and can
+write only to its volume.
+
 ## Step 1: install Docker on the server computer
 
 | The server computer | What to install |
@@ -187,7 +195,10 @@ curl -k https://192.168.1.20:8443/ca.pem
 It prints a block that starts with `-----BEGIN CERTIFICATE-----`. (`-k`
 skips the certificate check for this test only; Secret Vault checks the
 fingerprint instead.) If it hangs or says `Connection refused`, look at the
-firewall and the address again.
+firewall and the address again. If it says `curl: (35)` and `handshake
+failure`, the network is fine: the server speaks only post-quantum TLS, and
+that computer's curl is too old for it (OpenSSL before 3.5, such as
+Ubuntu 24.04's). Try from another computer or a current browser.
 
 ## Step 6: set up the first computer
 
@@ -285,6 +296,18 @@ docker compose up -d --build
 `server/sync` folder.) Your vault, the certificate and the fingerprint are
 in the volume and stay as they are.
 
+**Moving to post-quantum TLS: update the server first.** Secret Vault
+versions with post-quantum cloud sync connect only with the X25519MLKEM768
+key exchange, which servers built before that change don't have. Rebuild the
+server as above **before** updating Secret Vault on your computers and
+phones; the new server still accepts the older versions until you update
+them. If a device updated first, it shows `this server does not support
+post-quantum encryption` until the server is rebuilt; nothing is lost.
+
+The new image is built from the whole source folder (the front program is
+Rust), so the first build takes a few minutes. `compose.yaml` changed too:
+take the new one, and copy your `SYNC_HOSTS` and port into it.
+
 ### Backing it up
 
 The volume holds the encrypted vault files, the device tokens and the
@@ -351,6 +374,9 @@ signing in.
 | `could not reach the server` | Check the address and port from `show`, the firewall (step 5), and that both computers are on the same network |
 | `the server's certificate does not have that fingerprint` | The fingerprint was mistyped, or this is not your server. Copy it again from `show`. If you deleted the volume, the server has a new fingerprint: set cloud sync up again |
 | `wrong admin key` | Copy it again from `show`, without spaces |
+| `this server does not support post-quantum encryption` | The server was built before post-quantum TLS: update it (see "Updating the server"), then sync again |
+| `curl: (35) ... handshake failure` when checking the server | That curl can't do post-quantum TLS (OpenSSL before 3.5). The server is fine; see step 5 |
+| `docker compose up` says `failed to read dockerfile` or cannot find `crates` | Run it in `server/sync` of a complete source folder (`git pull`, or a fresh ZIP): the image is built from the folder two levels up |
 | `vault cloud update` says `this server was set up by hand` | Normal for your own server; see "Updating the server" |
 | It worked, then stopped after a restart | `docker compose ps`; on Windows and macOS, check that Docker Desktop starts at sign-in |
 | Works at home, not away | Expected without a VPN (see "Away from home") |
