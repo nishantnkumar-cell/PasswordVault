@@ -83,6 +83,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The same tree as linux-rebuild, even if main moves meanwhile.
+          ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
           toolchain: stable
@@ -123,6 +125,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
           path: second/build-here
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
@@ -132,6 +135,13 @@ jobs:
         with:
           name: linux-packages
           path: first
+      # The same Rust as the first build, from its BUILDINFO.txt.
+      - name: Same Rust version
+        run: |
+          v=$(sed -n 's/^rustc: rustc \([0-9.]*\) .*/\1/p' first/BUILDINFO.txt)
+          rustup toolchain install --profile minimal "$v"
+          rustup default "$v"
+          rustc -V
       - name: Build again
         working-directory: second/build-here
         env:
@@ -152,6 +162,7 @@ jobs:
               status=1
             fi
           done
+          grep '^rustc' first/BUILDINFO.txt second/build-here/target/packages/BUILDINFO.txt
           diff <(sed -n '/^files:/,$p' first/BUILDINFO.txt) <(sed -n '/^files:/,$p' second/build-here/target/packages/BUILDINFO.txt) || status=1
           if [ $status -ne 0 ]; then
             mkdir a b

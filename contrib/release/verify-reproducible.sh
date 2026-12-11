@@ -22,6 +22,7 @@ cd "$(dirname "$0")/../.."
 tag=${1:?usage: verify-reproducible.sh TAG [--keep]}
 keep=${2:-}
 repo=nishantnkumar-cell/PasswordVault
+case $tag in v[0-9]*) ;; *) echo "TAG looks like v0.2.0" >&2; exit 2 ;; esac
 git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null || {
     echo "no tag $tag here; run: git fetch --tags" >&2
     exit 2
@@ -41,12 +42,20 @@ gh release download "$tag" --repo "$repo" --dir "$work/dl" \
     -p SHA256SUMS.txt -p SHA256SUMS.txt.sig -p BUILDINFO.txt -p "$deb" -p "$tgz"
 
 info() { sed -n "s/^$1: //p" "$work/dl/BUILDINFO.txt"; }
-commit=$(git rev-parse "$tag^{commit}")
+commit=$(git rev-parse "refs/tags/$tag^{commit}")
 if [ "$(info commit)" != "$commit" ]; then
     echo "BUILDINFO.txt names commit $(info commit), but $tag is $commit" >&2
     exit 1
 fi
 want_rustc=$(info rustc | awk '{print $2}')
+epoch=$(info SOURCE_DATE_EPOCH)
+# BUILDINFO.txt is checked against the signed sums below; until then its
+# values are only used once they look like what they should be.
+[[ $want_rustc =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "BUILDINFO.txt: odd rustc version" >&2; exit 1; }
+[[ $epoch =~ ^[0-9]+$ ]] || { echo "BUILDINFO.txt: odd SOURCE_DATE_EPOCH" >&2; exit 1; }
+if [ -e "${CARGO_HOME:-$HOME/.cargo}/config.toml" ] || [ -e "${CARGO_HOME:-$HOME/.cargo}/config" ]; then
+    echo "warning: your cargo config can change the bytes (linker, flags); move it aside if this reports DIFFERENT" >&2
+fi
 if command -v rustup >/dev/null; then
     rustup toolchain install --profile minimal "$want_rustc" >/dev/null
     export RUSTUP_TOOLCHAIN=$want_rustc
@@ -55,16 +64,16 @@ if [ "$(rustc -V | awk '{print $2}')" != "$want_rustc" ]; then
     echo "warning: the release was built with rustc $want_rustc, this is $(rustc -V)" >&2
 fi
 
-git archive "$tag" | tar -x -C "$work/src"
+git archive "$commit" | tar -x -C "$work/src"
 (
     cd "$work/src"
-    SOURCE_DATE_EPOCH=$(info SOURCE_DATE_EPOCH) VAULT_COMMIT_SHA=$commit \
+    SOURCE_DATE_EPOCH=$epoch VAULT_COMMIT_SHA=$commit \
         contrib/release/build-linux.sh "$ver" >/dev/null
 )
 built=$work/src/target/packages
 
 # The signature, checked by the vault program built from the tag's source.
-(cd "$work/dl" && "$work/src/target/release/vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig "$deb" "$tgz")
+(cd "$work/dl" && "$work/src/target/release/vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig BUILDINFO.txt "$deb" "$tgz")
 
 status=0
 for f in "$deb" "$tgz"; do

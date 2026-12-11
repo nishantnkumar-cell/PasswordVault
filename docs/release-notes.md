@@ -16,8 +16,8 @@ to work yet.
 
 ### Reproducible Linux downloads
 
-- The Linux `.deb` and `.tar.gz` are now built so the same source gives the
-  same bytes: fixed paths, time stamps, file order, owners and modes. Every
+- The Linux `.deb` and `.tar.gz` are now built so the same source, on the
+  same Ubuntu release and Rust version, gives the same bytes: fixed paths, time stamps, file order, owners and modes. Every
   build makes them twice and fails if they differ, and each release has a
   `BUILDINFO.txt` (listed in the signed `SHA256SUMS.txt`).
   `contrib/release/verify-reproducible.sh TAG` rebuilds a release and

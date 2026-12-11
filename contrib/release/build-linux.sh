@@ -24,7 +24,14 @@ umask 022
 # cargo's crate sources and the toolchain are mapped to fixed names, and the
 # linker's build id is a hash of the contents.
 src=$(pwd -P)
+mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
 cargo_home=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+case $cargo_home/ in "$src"/*)
+    echo "build-linux.sh: CARGO_HOME must not be inside the checkout" >&2
+    exit 1
+    ;;
+esac
+unset CARGO_ENCODED_RUSTFLAGS CFLAGS_x86_64_unknown_linux_gnu CXXFLAGS_x86_64_unknown_linux_gnu
 rustup_home=$(cd "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null && pwd -P || echo /nonexistent-rustup)
 export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$src=/build -C link-arg=-Wl,--build-id=sha1"
 export CFLAGS="-ffile-prefix-map=$src=/build -ffile-prefix-map=$cargo_home=/cargo"
@@ -32,6 +39,7 @@ export CXXFLAGS=$CFLAGS
 export CARGO_INCREMENTAL=0
 
 cargo build --release --locked
+rm -rf target/packages
 contrib/linux/package.sh "$ver"
 
 out=target/packages

@@ -192,7 +192,8 @@ fails if the file was changed or came from somewhere else.
 ### Rebuilding the Linux downloads yourself (optional)
 
 The Linux `.deb` and `.tar.gz` are **reproducible**: building the release's
-source again gives exactly the same bytes. Every release build makes them
+source again on the same Ubuntu release with the Rust version named in its
+`BUILDINFO.txt` gives exactly the same bytes. Every release build makes them
 twice, in different folders with separate caches, and stops if the two
 differ. `BUILDINFO.txt` in each release names the commit, the Rust version
 and the time stamp used. To check a release yourself on Debian or Ubuntu,
@@ -209,7 +210,8 @@ runs a downloaded program), and prints `REPRODUCED` or `DIFFERENT` for each
 file. Install the build packages first (`libtss2-dev libudev-dev
 libhidapi-dev libdbus-1-dev pkg-config dpkg-dev`). The project's builds run
 on Ubuntu; another distribution's linker can give different bytes. The
-Windows, macOS, Arch and phone downloads are signed but not reproducible yet.
+Windows, macOS, Arch and phone downloads, and the `.crate` sources of the
+LGPL libraries, are signed but not compared yet.
 
 ### Warnings the first time you open a download
 
