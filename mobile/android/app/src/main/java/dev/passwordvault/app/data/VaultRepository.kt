@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.vault_mobile.ItemDetail
 import uniffi.vault_mobile.ItemEdit
+import uniffi.vault_mobile.ImportResult
 import uniffi.vault_mobile.ItemSummary
 import uniffi.vault_mobile.LockedVault
 import uniffi.vault_mobile.MobileException
@@ -241,6 +242,89 @@ class VaultRepository(private val context: Context) {
     fun loginsFor(domain: String): List<ItemSummary> = session?.loginsFor(domain).orEmpty()
 
     fun slots(): List<SlotInfo> = session?.slots().orEmpty()
+
+    // ---- unlock methods and import -----------------------------------------
+
+    /** After a slot change: save, and re-seal quick unlock when the vault key changed. */
+    private suspend fun afterSlotChange(s: VaultSession, rekeyed: Boolean, activity: FragmentActivity?) {
+        persist(s)
+        if (rekeyed && quickUnlock.isEnabled) {
+            // The parked key belongs to the old vault key. Seal it again when we can
+            // ask for the fingerprint, otherwise turn quick unlock off.
+            if (activity != null) {
+                runCatching { quickUnlock.enable(activity) { wrap -> s.park(wrap) } }
+                    .onFailure { quickUnlock.disable() }
+            } else {
+                quickUnlock.disable()
+            }
+        }
+        refreshState()
+    }
+
+    /** Replace the master password (runs Argon2id several times). */
+    suspend fun changePassword(current: String, new: String) = withContext(Dispatchers.Default) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            s.changePassword(current, new)
+            settings.lastFullUnlockMillis = System.currentTimeMillis()
+            afterSlotChange(s, rekeyed = false, activity = null)
+        }
+    }
+
+    /** A new recovery code (shown once); older codes stop working. */
+    suspend fun newRecoveryCode(): String = withContext(Dispatchers.Default) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            val code = s.newRecoveryCode()
+            afterSlotChange(s, rekeyed = false, activity = null)
+            code
+        }
+    }
+
+    suspend fun removeSlot(id: String) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            s.removeSlot(id)
+            afterSlotChange(s, rekeyed = false, activity = null)
+        }
+    }
+
+    /** Lost device or key: new vault key, only this password and a new recovery code remain. */
+    suspend fun revokeOthers(password: String, activity: FragmentActivity?): String = withContext(Dispatchers.Default) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            val code = s.revokeOthers(password)
+            settings.lastFullUnlockMillis = System.currentTimeMillis()
+            afterSlotChange(s, rekeyed = true, activity = activity)
+            code
+        }
+    }
+
+    /** Import a Bitwarden JSON or a password CSV the user picked. */
+    suspend fun importFile(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(readUri(uri))).toString()
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            throw IOException("That file isn't a text export. Export as CSV or unencrypted JSON.")
+        }
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            val r = s.importExport(text)
+            persist(s)
+            r
+        }
+    }
+
+    /** Delete an export file after importing it: it holds every password in plain text. */
+    suspend fun deleteFile(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            .getOrDefault(false)
+    }
 
     /** Create (`id` null) or update an item; returns its ID. */
     suspend fun save(id: String?, edit: ItemEdit): String = withContext(Dispatchers.IO) {
