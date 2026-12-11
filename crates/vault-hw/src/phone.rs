@@ -139,7 +139,26 @@ mod linux {
 
     use super::*;
 
+    /// Every phone operation starts here, before libwebauthn runs. Its caBLE
+    /// tunnel (pxp) builds its TLS client with rustls's process default,
+    /// after trying to make ring (classical key exchange, TLS 1.2) that
+    /// default. Ours goes in first, so that attempt fails and the tunnel to
+    /// Google's or Apple's server is TLS 1.3 with X25519MLKEM768 only, which
+    /// both accept. If something else got there first, refuse.
+    fn post_quantum_tunnel() -> HwResult<()> {
+        if vault_pqtls::install_process_default() {
+            Ok(())
+        } else {
+            Err(
+                "phone: the connection to the phone's tunnel server would not be \
+                 post-quantum, so it is not opened"
+                    .into(),
+            )
+        }
+    }
+
     fn runtime() -> HwResult<tokio::runtime::Runtime> {
+        post_quantum_tunnel()?;
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -378,5 +397,39 @@ mod linux {
                 Ok((id, HwKey::new(out.first)))
             },
         ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn hybrid_and_tls13_only(p: &rustls::crypto::CryptoProvider) {
+            assert!(vault_pqtls::is_post_quantum_only(p), "{p:?}");
+        }
+
+        #[test]
+        fn the_tunnel_gets_post_quantum_tls_and_ours_is_unchanged() {
+            runtime().unwrap();
+            // What pxp's tunnel does before connecting (pxp/src/tunnel.rs).
+            assert!(
+                rustls::crypto::ring::default_provider()
+                    .install_default()
+                    .is_err()
+            );
+            hybrid_and_tls13_only(rustls::crypto::CryptoProvider::get_default().unwrap());
+            // tokio-tungstenite builds the tunnel's client like this.
+            hybrid_and_tls13_only(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth()
+                    .crypto_provider(),
+            );
+            hybrid_and_tls13_only(
+                vault_pqtls::client_config(rustls::RootCertStore::empty())
+                    .unwrap()
+                    .crypto_provider(),
+            );
+            assert!(post_quantum_tunnel().is_ok());
+        }
     }
 }
