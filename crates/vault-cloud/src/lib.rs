@@ -31,6 +31,7 @@ use vault_ipc::Secret;
 
 pub mod flows;
 pub mod share;
+pub mod tls;
 
 /// The sync server, uploaded as it is by [`Cloudflare::deploy`].
 pub const WORKER_JS: &str = include_str!("../../../server/sync/src/index.js");
@@ -70,23 +71,26 @@ fn err(s: impl Into<String>) -> Error {
     Error(s.into())
 }
 
-fn agent(ca: Option<&OwnCa>) -> Agent {
-    let mut tls = ureq::tls::TlsConfig::builder();
-    if let Some(ca) = ca {
-        tls = tls.root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
-            ureq::tls::Certificate::from_der(ca.der.as_ref()).to_owned(),
-        ])));
-    }
-    Agent::config_builder()
-        .tls_config(tls.build())
+fn agent(ca: Option<&OwnCa>) -> Result<Agent> {
+    let tls = match ca {
+        Some(ca) => ca.rustls()?,
+        None => tls::public_client_config()?,
+    };
+    let config = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
+        // A redirect could lead to plain http or another host, with our
+        // bearer token: never follow one (the answer is a refusal).
+        .max_redirects(0)
         .user_agent(concat!("secret-vault/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+        .build();
+    Ok(tls::ureq_agent(config, tls))
 }
 
 fn net(e: ureq::Error) -> Error {
+    if let Some(m) = tls::explain(&e) {
+        return err(m);
+    }
     err(format!("could not reach the server: {e}"))
 }
 
@@ -202,16 +206,14 @@ impl OwnCa {
                 "the fingerprint is 43 characters, as `docker compose exec vault-sync show` prints it",
             ));
         }
-        let unchecked: Agent = Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(true)
-                    .build(),
-            )
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let unchecked = tls::ureq_agent(
+            Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(30)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build(),
+            tls::unverified_client_config()?,
+        );
         let mut r = unchecked
             .get(&format!("{base}/ca.pem"))
             .call()
@@ -238,13 +240,7 @@ impl OwnCa {
         roots
             .add(self.der.clone())
             .map_err(|e| err(format!("unusable certificate: {e}")))?;
-        Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| err(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+        tls::client_config(roots)
     }
 }
 
@@ -395,7 +391,7 @@ impl Server {
         }
         let ca = own_ca(ca)?;
         Ok(Server {
-            agent: agent(ca.as_ref()),
+            agent: agent(ca.as_ref())?,
             base: base.to_owned(),
             ca,
         })
@@ -702,9 +698,13 @@ impl Mailbox {
         stream
             .set_read_timeout(Some(read_timeout))
             .map_err(|e| err(e.to_string()))?;
+        // Always our own TLS settings (tls.rs), never tungstenite's default.
         let connector = match (&self.ca, tls) {
             (Some(ca), true) => Some(tungstenite::Connector::Rustls(Arc::new(ca.rustls()?))),
-            _ => None,
+            (None, true) => Some(tungstenite::Connector::Rustls(Arc::new(
+                tls::public_client_config()?,
+            ))),
+            (_, false) => None,
         };
         // The server only ever sends a short version notice: a large message is
         // not worth holding in memory.
@@ -712,7 +712,13 @@ impl Mailbox {
             .max_message_size(Some(MAX_NOTICE))
             .max_frame_size(Some(MAX_NOTICE));
         let (ws, _) = tungstenite::client_tls_with_config(req, stream, Some(small), connector)
-            .map_err(|e| err(format!("could not watch the mailbox: {e}")))?;
+            .map_err(|e| match &e {
+                tungstenite::HandshakeError::Failure(f) => match tls::explain_ws(f) {
+                    Some(m) => err(m),
+                    None => err(format!("could not watch the mailbox: {e}")),
+                },
+                _ => err(format!("could not watch the mailbox: {e}")),
+            })?;
         Ok(ws)
     }
 }
@@ -778,7 +784,7 @@ impl Cloudflare {
             return Err(err("paste the API token as Cloudflare shows it"));
         }
         Ok(Cloudflare {
-            agent: agent(None),
+            agent: agent(None)?,
             account: account.to_owned(),
             token: Secret::new(token.to_owned()),
         })
@@ -1130,5 +1136,40 @@ mod tests {
         assert_eq!(header_name("Alex's laptop"), "Alex's laptop");
         assert_eq!(header_name("\u{1F600}\n"), "device");
         assert_eq!(header_name(&"a".repeat(100)).len(), 64);
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/x", target.local_addr().unwrap());
+        target.set_nonblocking(true).unwrap();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", first.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = first.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            n.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                s,
+                "HTTP/1.1 302 Found\r\nlocation: {target_url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        });
+        let r = agent(None)
+            .unwrap()
+            .get(&format!("{base}/v1/m/x"))
+            .header("authorization", "Bearer secret")
+            .call()
+            .unwrap();
+        t.join().unwrap();
+        assert_eq!(r.status(), 302);
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+        // Nothing connected to the redirect's target.
+        assert!(target.accept().is_err());
     }
 }
