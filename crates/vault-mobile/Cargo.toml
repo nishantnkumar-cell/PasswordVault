@@ -22,7 +22,7 @@ cli = ["uniffi/cli"]
 [dependencies]
 # Public halves of SSH and OpenPGP keys for the key screen, and new SSH keys.
 # Same versions and features as vaultd.
-pgp = { version = "0.21.0", default-features = false, features = ["pqc"] }
+pgp = { version = "0.22.0", default-features = false, features = ["pqc"] }
 # Same release candidate as vaultd (see its Cargo.toml for why).
 getrandom = { version = "=0.4.4", features = ["sys_rng"] }
 ssh-key = { version = "=0.7.0", default-features = false, features = ["std", "ed25519", "p256", "getrandom"] }
