@@ -34,6 +34,9 @@ on a phone opens on a computer and the other way round.
 | `VaultSession::change_password`, `new_recovery_code`, `remove_slot`, `revoke_others` | Unlock methods (iOS **Settings > Unlock Methods**). `revoke_others` rotates the vault key ([format.md section 6.4](format.md)), keeps the password slots the password opens and adds a new recovery slot. New slots are test-unlocked before they are kept |
 | `VaultSession::sharing_card`, `shared_list`, `shared_load`, `shared_join`, `shared_sync`, `shared_items`, `shared_item`, `shared_save_item`, `shared_delete_item`, `shared_move_in`, `shared_move_out`, `shared_leave` | Shared collections ([sharing.md](sharing.md)): a member's device. `src/shared.rs` |
 | `VaultSession::import_export` | Bitwarden JSON or a browser / Apple Passwords CSV, through `vault-import` (format chosen by the first character) |
+
+| `VaultSession::change_password`, `new_recovery_code`, `remove_slot`, `revoke_others` | Unlock methods (iOS **Settings > Unlock Methods**, Android **Settings > Unlock methods**). `revoke_others` rotates the vault key ([format.md section 6.4](format.md)), keeps the password slots the password opens and adds a new recovery slot. New slots are test-unlocked before they are kept |
+| `VaultSession::import_export` | (iOS **Settings > Import**, Android **Settings > Import from another app**) Bitwarden JSON or a browser / Apple Passwords CSV, through `vault-import` (format chosen by the first character) |
 | `VaultSession::key_public`, `generate_ssh_key` | Public half and fingerprint of an SSH (`ssh-key`) or OpenPGP (`pgp`) key item; a new Ed25519 or ECDSA P-256 SSH key. Private keys never cross into Swift or Kotlin |
 
 Errors arrive as one `MobileError` type whose message is a finished sentence
@@ -41,7 +44,8 @@ for the user.
 
 The apps only open password and recovery-code slots. The iOS app can remove
 any slot except the last password-only one, which is how a phone unlocks;
-Android has no unlock-method screen yet. Security-key, TPM and
+Android does the same from **Settings > Unlock methods** (and re-seals
+quick unlock after a vault-key rotation). Security-key, TPM and
 phone-passkey slots belong to the computer they were made on and are listed
 as working on that computer.
 

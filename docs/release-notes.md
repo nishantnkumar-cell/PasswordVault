@@ -27,6 +27,17 @@ to work yet.
   channel, so this is a quick check rather than a live connection.
 - Not yet: iOS is untested on a device (no Apple developer account here).
 
+### Android: unlock methods and import
+
+- **Android unlock methods**: **Settings > Unlock methods** can change the
+  master password, make a new recovery code, remove one method and remove
+  all other methods (new vault key), as on iPhone. The fingerprint unlock is
+  sealed again after a key change. See
+  [Change unlock methods](user-guide/14-phone-apps.md#change-unlock-methods-on-the-phone).
+- **Android import**: **Settings > Import from another app** reads a Bitwarden
+  JSON or a Chrome, Edge, Firefox or Apple Passwords CSV.
+- Not yet: the Android UI tests for these run in CI only.
+
 ### Cloud sync is post-quantum only
 
 - Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
