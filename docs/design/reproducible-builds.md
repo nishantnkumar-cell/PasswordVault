@@ -132,6 +132,17 @@ classical ECDSA and are not part of the post-quantum chain.
 
 ## 11. Implementation plan
 
+> **Built (slice 1):** `contrib/release/build-linux.sh` (fixed paths, time,
+> locale, umask, build id), deterministic `.tar.gz` and `.deb`, explicit
+> modes, `BUILDINFO.txt`, a second CI build from another folder with its own
+> crate cache that must match (`linux-rebuild` in `package.yml`), and
+> `contrib/release/verify-reproducible.sh`. `codegen-units = 1` was not
+> needed: two builds in different folders gave the same `vault` and
+> `vaultd` locally, and it would slow every release build. Not yet: the
+> pinned container and `rust-toolchain.toml` (it would also pin the phone
+> and fuzz jobs, which need their own targets and nightly).
+
+
 1. **Pin the toolchain** — `rust-toolchain.toml` (new), workflows read it;
    a new `[profile.release]` in `Cargo.toml` (benchmark the size and speed
    change of `codegen-units = 1` first).
