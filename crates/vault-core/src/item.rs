@@ -16,6 +16,18 @@ use crate::totp::TotpConfig;
 const ITEM_SCHEMA_V1: u8 = 1;
 const ITEM_SCHEMA_V2: u8 = 2;
 const ITEM_SCHEMA_V3: u8 = 3;
+/// Schema byte of a **system record** (docs/design/README.md B5): a hidden
+/// record the vault keeps for itself, such as an activity log segment. It
+/// is never an [`ItemData`]: [`ItemData::from_bytes`] refuses it, exactly as
+/// versions before system records did, so every listing, fill and search
+/// skips it, while merges, writes and revokes copy it as bytes.
+pub const SYSTEM_RECORD_SCHEMA: u8 = 4;
+
+/// Whether decrypted item bytes (from [`crate::Vault::get_item`]) are a
+/// system record rather than an item.
+pub fn is_system_record(bytes: &[u8]) -> bool {
+    bytes.first() == Some(&SYSTEM_RECORD_SCHEMA)
+}
 
 /// What an item holds.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -598,6 +610,8 @@ impl ItemData {
                 item.modified = v1.modified;
                 Ok(item)
             }
+            // A system record (schema 4) or an unknown later schema: not an
+            // item. Callers skip it; older versions behaved the same.
             _ => Err(Error::CorruptItem),
         }
     }
@@ -906,5 +920,27 @@ mod tests {
         let copy = ItemData::from_bytes(&ItemMerge.conflict_copy(&a.to_bytes())).unwrap();
         assert_eq!(copy.title, "Wifi (conflict)");
         assert_eq!(copy.modified, 10);
+    }
+
+    #[test]
+    fn system_records_are_never_items() {
+        assert!(is_system_record(&[SYSTEM_RECORD_SCHEMA, 1, 2, 3]));
+        assert!(!is_system_record(&[]));
+        assert!(!is_system_record(
+            &ItemData::new(ItemKind::Login, "x").to_bytes()
+        ));
+        // A system record whose payload happens to decode as a schema 3
+        // item is still refused.
+        let item = ItemData::new(ItemKind::Login, "x").to_bytes();
+        let mut forged = item.as_slice().to_vec();
+        forged[0] = SYSTEM_RECORD_SCHEMA;
+        assert_eq!(
+            ItemData::from_bytes(&forged).err(),
+            Some(Error::CorruptItem)
+        );
+        assert_eq!(
+            ItemData::from_bytes(&[SYSTEM_RECORD_SCHEMA]).err(),
+            Some(Error::CorruptItem)
+        );
     }
 }
