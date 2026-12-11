@@ -43,7 +43,7 @@ fn token_path() -> PathBuf {
 /// extension's background script, which takes it from the browser.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-enum HostRequest {
+pub(crate) enum HostRequest {
     Status,
     Pair,
     Unlock {
@@ -177,7 +177,7 @@ fn id(s: &str) -> Result<[u8; 16], String> {
 }
 
 /// Map one extension message to a daemon request and the reply back to JSON.
-fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value {
+pub(crate) fn handle(req: HostRequest, call: &mut dyn FnMut(Request) -> Response) -> Value {
     let request = match req {
         HostRequest::Status => Request::Status,
         HostRequest::Pair => return json!({ "ok": false, "error": "already paired" }),
@@ -331,7 +331,7 @@ fn warning_json(w: &PageWarning) -> Value {
     }
 }
 
-fn read_message(r: &mut impl Read) -> io::Result<Option<vault_core::SecretVec>> {
+pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Option<vault_core::SecretVec>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len) {
         Ok(()) => {}
