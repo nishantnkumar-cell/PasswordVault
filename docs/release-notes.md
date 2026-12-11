@@ -14,6 +14,14 @@ to work yet.
 
 ## Unreleased
 
+### Groundwork for the new security features
+
+- Nothing changes for you yet. The building blocks that split recovery,
+  emergency access and travel mode will use are now in the core library:
+  a post-quantum sealed box (X-Wing) and signatures limited to a fixed list
+  of purposes, both halves (ML-DSA-65 and Ed25519) required. Their formats
+  are in [format.md section 8.1](format.md#81-x-wing-box).
+
 ### Android: unlock methods and import
 
 - **Android unlock methods**: **Settings > Unlock methods** can change the

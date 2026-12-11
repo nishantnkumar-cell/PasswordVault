@@ -382,7 +382,45 @@ vault/item-data/v1     vault/recovery-check/v1 vault/parked-key/v1
 vault/conflict-id/v1   vault/key-order/v1     vault/kek-recipient/v1
 vault/identity/v1/     vault/identity-fp/v1   vault/signed/v1
 secret-vault/collection/v1 (signature context)
+
+X-Wing box purposes (8.1):
+vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
+vault/travel-restore/v1
+
+Signature contexts open to other crates (identity::SignContext):
+secret-vault/share/v1  secret-vault/share-return/v1  secret-vault/emergency/v1
+secret-vault/emergency-invite/v1  secret-vault/emergency-copy/v1
+secret-vault/device/v1  secret-vault/device-revoke/v1
+secret-vault/device-decision/v1  secret-vault/identity-succession/v1
+secret-vault/signal/v1  secret-vault/log/v1  secret-vault/log-pending/v1
+secret-vault/travel-collection/v1  secret-vault/travel/v1
+secret-vault/travel-approval/v1  secret-vault/travel-restore/v1
 ```
+
+### 8.1 X-Wing box
+
+A message sealed to one X-Wing public key (`vault-core::xbox`, design
+README B1). `label` is the purpose's label above; `extra` is an optional
+second 32-byte secret (emergency access); `bind` names the recipient and the
+context, length-prefixed so that two bindings never encode the same:
+
+```
+bind = recipient_fp (32, never all zero) || u16 LE n || (u16 LE len || id){n}
+       n <= 16, len <= 1024; each feature fixes which ids, in which order
+```
+
+```
+(ct, ss) = X-Wing.Encapsulate(pk)                          ct: 1120 bytes
+K        = HKDF-SHA256(ikm = ss [|| extra], salt = SHA-256(ct), info = label || bind)
+nonce    = random(24)
+commit   = HMAC-SHA256(K_commit(K), nonce)                 section 4.4
+c        = XChaCha20-Poly1305(K_enc(K), nonce, pt, aad = label || aad)
+box      = ct || nonce || commit || u32 LE len(c) || c
+```
+
+Opening refuses a box whose length field does not match, checks the
+commitment in constant time (a mismatch means another recipient, purpose,
+binding or `extra`), then the AEAD tag. Plaintexts are at most 1 MiB + 4 KiB.
 
 ## 9. Test vectors
 
