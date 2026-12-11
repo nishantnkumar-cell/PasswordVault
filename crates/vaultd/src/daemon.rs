@@ -1871,6 +1871,7 @@ impl Daemon {
 
     /// Every valid registry record, this device's first.
     fn devices(&mut self) -> R<Vec<DeviceInfo>> {
+        let me = self.device;
         let v = self.vault()?;
         let mut out: Vec<DeviceInfo> = v
             .settings_with_prefix(registry::SETTING_PREFIX)
@@ -1883,7 +1884,7 @@ impl Daemon {
                 last_seen: r.last_seen,
                 safety_code: vault_core::identity::safety_code(&r.device_pub.fingerprint()),
                 key_epoch: r.key_epoch,
-                this_device: r.device_id == self.device,
+                this_device: r.device_id == me,
             })
             .collect();
         out.sort_by_key(|d| (!d.this_device, d.name.to_lowercase()));
