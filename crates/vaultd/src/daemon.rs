@@ -1937,7 +1937,11 @@ impl Daemon {
             .read_state(STANDBY_KEYS)
             .and_then(|b| StandbyKeys::decode(&b))
             .unwrap_or_default();
-        let new = old.refresh(v.vault_id(), now);
+        let new = old.refresh(v.vault_id(), now, self::now());
+        if new != old {
+            // Files waiting for an unknown issuer are looked at again.
+            self.panic_rx.looked.clear();
+        }
         if new != old
             && let Err(err) = self.store.write_state(STANDBY_KEYS, &new.encode())
         {
@@ -1951,6 +1955,7 @@ impl Daemon {
         self.lock();
         self.parked = None;
         self.quick_until = None;
+        self.app_allowed.clear();
     }
 
     /// `Request::Panic` (panic-lock.md 5.1): lock first, then sign and
@@ -1978,7 +1983,12 @@ impl Daemon {
             .open_standby()
             .ok_or(format!("{locked}: this device's standby key does not open"))?;
         let key_epoch = u32::try_from(self.highest_epoch()).map_err(|_| locked.to_string())?;
-        let mut seen = Seen::decode(&self.store.read_state(SIGNAL_SEEN).unwrap_or_default());
+        let mut seen = match self.store.read_state(SIGNAL_SEEN) {
+            None => Seen::default(),
+            Some(b) => Seen::decode(&b).ok_or(format!(
+                "{locked}: this device's signal counter file is damaged"
+            ))?,
+        };
         let mut sig = Signal {
             vault_id,
             issuer: self.device,
@@ -2003,9 +2013,7 @@ impl Daemon {
             .map_err(|err| format!("{locked}: {err}"))?;
         let bytes = sig.sign_standby(&standby).map_err(e)?;
         let dir = crate::panic::folder(&synced);
-        let path = dir.join(crate::panic::file_name(&sig));
-        std::fs::create_dir_all(&dir)
-            .and_then(|()| crate::store::write_atomic(&path, &bytes))
+        crate::panic::write_signal(&dir, &crate::panic::file_name(&sig), &bytes)
             .map_err(|err| format!("{locked}: {}: {err}", dir.display()))?;
         Ok(Response::Panicked {
             sent_to: Some(dir.display().to_string()),
@@ -2013,15 +2021,18 @@ impl Daemon {
     }
 
     /// Look for new panic signals in the sync folder (panic-lock.md 5.2),
-    /// locked or not, and lock when one is for this device.
+    /// locked or not, and lock when one is for this device. A file is
+    /// looked at again only when its size or time changes (or the known
+    /// keys do), at most 256 files per scan.
     fn scan_signals(&mut self) {
         use crate::panic::{
-            MAX_FILE, MAX_FILES_PER_SCAN, Outcome, SIGNAL_SEEN, STANDBY_KEYS, Seen, StandbyKeys,
+            MAX_ENTRIES, MAX_FILES_PER_SCAN, Outcome, SIGNAL_SEEN, STANDBY_KEYS, Seen, StandbyKeys,
         };
         let Some(synced) = self.store.sync_path() else {
             return;
         };
-        let Ok(entries) = std::fs::read_dir(crate::panic::folder(&synced)) else {
+        let dir = crate::panic::folder(&synced);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
         let Some(keys) = self
@@ -2031,40 +2042,62 @@ impl Daemon {
         else {
             return;
         };
-        let mut names: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.file_name())
-            .filter(|n| !self.panic_rx.handled.contains(n))
-            .filter(|n| n.to_str().is_some_and(|s| s.ends_with(".sig")))
-            .collect();
-        if names.is_empty() {
+        let mut todo: Vec<(std::ffi::OsString, crate::panic::Stamp)> = Vec::new();
+        for e in entries.filter_map(Result::ok).take(MAX_ENTRIES) {
+            let name = e.file_name();
+            if !name
+                .to_str()
+                .is_some_and(|s| s.ends_with(".sig") && !s.starts_with('.'))
+            {
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            let stamp = (m.len(), m.modified().ok());
+            if self.panic_rx.looked.get(&name) != Some(&stamp) {
+                todo.push((name, stamp));
+            }
+        }
+        if todo.is_empty() {
             return;
         }
-        names.sort();
-        names.truncate(MAX_FILES_PER_SCAN);
-        let mut seen = Seen::decode(&self.store.read_state(SIGNAL_SEEN).unwrap_or_default());
-        let dir = crate::panic::folder(&synced);
-        for name in names {
-            let path = dir.join(&name);
-            let ok_size =
-                std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
-            let outcome = if ok_size {
-                match std::fs::read(&path) {
-                    Ok(bytes) => crate::panic::judge(
-                        &bytes,
-                        self.device,
-                        &keys,
-                        &mut seen,
-                        &mut self.panic_rx.last_acted,
-                    ),
-                    Err(_) => Outcome::Later,
-                }
-            } else {
-                Outcome::Refused("not a signal file")
+        todo.sort();
+        todo.truncate(MAX_FILES_PER_SCAN);
+        if self.panic_rx.looked.len() + todo.len() > MAX_ENTRIES {
+            self.panic_rx.looked.clear();
+        }
+        let mut seen = match self.store.read_state(SIGNAL_SEEN) {
+            None => Seen::default(),
+            Some(b) => Seen::decode(&b).unwrap_or_else(|| {
+                // Damaged: start afresh, but obey nothing issued before now.
+                eprintln!("vaultd: the signal counter file was damaged; older signals are ignored");
+                let fresh = StandbyKeys {
+                    since: now(),
+                    ..keys.clone()
+                };
+                let _ = self.store.write_state(STANDBY_KEYS, &fresh.encode());
+                Seen::default()
+            }),
+        };
+        let keys = self
+            .store
+            .read_state(STANDBY_KEYS)
+            .and_then(|b| StandbyKeys::decode(&b))
+            .unwrap_or(keys);
+        let before = seen.clone();
+        let mut refused = 0usize;
+        for (name, stamp) in todo {
+            let outcome = match crate::panic::read_signal(&dir.join(&name)) {
+                Some((bytes, _)) => crate::panic::judge(
+                    &bytes,
+                    self.device,
+                    &keys,
+                    &mut seen,
+                    &mut self.panic_rx.last_acted,
+                    now(),
+                ),
+                None => Outcome::Refused("not a signal file"),
             };
-            if outcome != Outcome::Later {
-                self.panic_rx.handled.insert(name.clone());
-            }
+            self.panic_rx.looked.insert(name.clone(), stamp);
             match outcome {
                 Outcome::Lock { issuer, .. } => {
                     // Stored before acting (5.2 step 5).
@@ -2077,16 +2110,23 @@ impl Daemon {
                     );
                 }
                 Outcome::Refused(why) => {
-                    self.store.log_activity(
-                        "panic-signal-refused",
-                        &format!("{why}: {}", name.to_string_lossy()),
-                        false,
-                    );
+                    refused += 1;
+                    // A few per scan: a folder full of junk must not push the
+                    // real entries out of the log.
+                    if refused <= 3 {
+                        self.store.log_activity(
+                            "panic-signal-refused",
+                            &format!("{why}: {}", name.to_string_lossy()),
+                            false,
+                        );
+                    }
                 }
                 Outcome::Ignored | Outcome::Later => {}
             }
         }
-        let _ = self.store.write_state(SIGNAL_SEEN, &seen.encode());
+        if seen != before {
+            let _ = self.store.write_state(SIGNAL_SEEN, &seen.encode());
+        }
     }
 
     /// Every valid registry record, this device's first. At most
