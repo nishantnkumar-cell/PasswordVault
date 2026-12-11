@@ -14,6 +14,16 @@ to work yet.
 
 ## Unreleased
 
+### See your devices
+
+- **`vault devices`** lists every computer that unlocked the vault with this
+  version: name, system, the day it was last unlocked and a safety code for
+  its device key. **`vault devices rename NAME`** renames the one you are
+  on. Each device signs its own entry with its post-quantum device key; an
+  entry changed by anyone else is not shown. See
+  [Your devices](user-guide/10-sync.md#your-devices). The desktop and phone
+  apps do not show the list yet.
+
 ### Panic lock signals (groundwork)
 
 - Nothing changes for you yet. The signed message format that panic lock

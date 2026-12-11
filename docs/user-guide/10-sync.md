@@ -112,6 +112,25 @@ catches up when you next unlock it.
 - `vault sync off` (or **Turn off**) stops syncing on this device. The file
   in the folder stays, and the other devices keep using it.
 
+## Your devices
+
+```sh
+vault devices
+vault devices rename "Work laptop"
+```
+
+Each computer (and, later, each phone) that unlocks the vault with this
+version adds itself to a list kept inside the vault, so every device sees
+the others: name, system, the day it was last unlocked, and a **safety code**
+(six groups of four digits) for its device key. A device changes only its
+own entry, signs it with its own post-quantum key, and updates "last seen"
+at most once a day. An entry that was edited by anyone else stops being
+listed. A device that has not been unlocked with this version yet is not in
+the list.
+
+Removing a lost device ("Revoke device") comes in a later version; for now
+use `vault revoke` as described below.
+
 ## When two devices change the same item
 
 - If only one device changed it, that change wins.

@@ -475,6 +475,19 @@ pairing, unknown kinds, a zero counter, a body over 4,096 bytes and trailing
 bytes. A receiver accepts a counter only if `last < counter <= last + 1024`
 per series (issuer, key, key epoch, kind).
 
+### 8.4 Device registry
+
+Setting `device/<16 hex device_id>` (section 5.2), written only by that
+device: `postcard(Signed { record, sig })` where `record` is
+`postcard(version 1, device_id, name (1..=64 bytes, no control characters),
+platform (1 Linux, 2 Windows, 3 macOS, 4 iOS, 5 Android), created,
+DevicePublic bytes, StandbyPublic bytes, key_epoch, cloud_device (16 hex or
+none), local_slots (at most 16), last_seen (a multiple of 86,400))` and
+`sig` is the device key's signature (context `secret-vault/device/v1`). A
+reader refuses a record filed under another device's name, with bad fields,
+or not signed by the device key it names (`vault-core::registry`). Every
+release since 0.2.0-beta.2 opens a body with settings; earlier ones cannot.
+
 ## 9. Test vectors
 
 `vault-core` pins a golden file built from a deterministic random source (`golden_file_is_stable`): any change to its length or SHA-256 is a format change. The same file as written with a v1 body is kept in `src/testdata/body-v1.svault` and must keep opening (`body_v1_files_still_open`). Still to add as standalone hex vectors:

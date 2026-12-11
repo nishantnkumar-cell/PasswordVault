@@ -351,6 +351,11 @@ fn full_lifecycle() {
     a.token = Some(at);
     assert!(a.err(Request::ListItems).contains("autofill"));
     assert!(a.err(Request::GetItem { id }).contains("autofill"));
+    assert!(a.err(Request::Devices).contains("autofill"));
+    assert!(
+        a.err(Request::DeviceRename { name: "x".into() })
+            .contains("autofill")
+    );
     assert!(
         a.err(Request::GetForFill {
             id,
@@ -2933,6 +2938,17 @@ fn devices_publish_signed_registry_records() {
         name: "Work laptop".into(),
     });
     assert_eq!(devices(&mut a)[0].name, "Work laptop");
+    a.err(Request::DeviceRename {
+        name: "evil\u{202e}potpal".into(),
+    });
+    // The name stays across a lock, and the same day's unlock does not
+    // write the record again.
+    let before = std::fs::read(&synced).unwrap();
+    a.ok(Request::Lock);
+    a.ok(Request::Unlock { method: pw() });
+    assert_eq!(devices(&mut a)[0].name, "Work laptop");
+    assert_eq!(devices(&mut a)[0].key_epoch, 0);
+    assert_eq!(std::fs::read(&synced).unwrap(), before);
 
     // A second device joins through the folder and publishes its own.
     let mut b = C::new(&start(dir_b.path(), server::current_user(), long));

@@ -1814,8 +1814,10 @@ impl Daemon {
         }
     }
 
-    /// This device's registry record as it is in the vault, if valid.
-    fn own_record(&self) -> Option<DeviceRecord> {
+    /// The record filed under this device's id, if it verifies. It may have
+    /// been signed by another key (someone with the vault key, or an old
+    /// key of this device): callers compare `device_pub`.
+    fn record_under_my_id(&self) -> Option<DeviceRecord> {
         let v = self.vault.as_ref()?;
         let name = registry::setting_name(self.device);
         DeviceRecord::open(&name, v.setting(&name)?).ok()
@@ -1824,67 +1826,98 @@ impl Daemon {
     /// Write this device's registry record (device-management.md 3.3, 4.3)
     /// when it is missing, names other keys, or was last seen before today;
     /// `rename` changes its name. Written at most once a day otherwise, so
-    /// syncing does not churn.
+    /// syncing does not churn. `key_epoch` only ever goes up: it is one more
+    /// than any record ever filed under this id whenever the keys differ, so
+    /// an older record put back by someone with the vault key is visible as
+    /// an older epoch.
     fn publish_device_record(&mut self, rename: Option<&str>) -> R<()> {
         let Some(d) = self.device_key.as_ref() else {
             return Ok(());
         };
         let today = registry::day(now());
-        let old = self.own_record();
         let public = d.key.public();
-        let keys_changed = old.as_ref().is_none_or(|o| o.device_pub != public);
-        if !keys_changed && rename.is_none() && old.as_ref().is_some_and(|o| o.last_seen >= today) {
-            return Ok(());
-        }
         let standby = self
             .open_standby()
-            .ok_or("this device's standby key does not open")?;
+            .ok_or("this device's standby key does not open")?
+            .public();
+        let filed = self.record_under_my_id();
+        // Name, creation time and cloud details are only taken over from a
+        // record this device signed itself.
+        let mine = filed.as_ref().filter(|o| o.device_pub == public);
+        let keys_same = mine.is_some_and(|o| o.standby_pub == standby);
+        let name = rename
+            .map(str::to_owned)
+            .or_else(|| mine.map(|o| o.name.clone()));
+        if keys_same
+            && mine
+                .is_some_and(|o| o.last_seen >= today && name.as_deref() == Some(o.name.as_str()))
+        {
+            return Ok(());
+        }
         let platform = Platform::current();
+        let seen_epoch = self
+            .highest_epoch()
+            .max(filed.as_ref().map_or(0, |o| o.key_epoch));
+        let key_epoch = match (&filed, keys_same) {
+            (None, _) if seen_epoch == 0 => 0,
+            (Some(o), true) => o.key_epoch.max(seen_epoch),
+            _ => seen_epoch + 1,
+        };
         let rec = DeviceRecord {
             device_id: self.device,
-            name: rename.map(str::to_owned).unwrap_or_else(|| {
-                old.as_ref().map_or_else(
-                    || format!("{} device {:04x}", platform.name(), self.device & 0xffff),
-                    |o| o.name.clone(),
-                )
+            name: name.unwrap_or_else(|| {
+                format!("{} device {:04x}", platform.name(), self.device & 0xffff)
             }),
             platform,
-            created: old.as_ref().map_or(now(), |o| o.created),
+            created: mine.map_or(now(), |o| o.created),
             device_pub: public,
-            standby_pub: standby.public(),
-            key_epoch: match &old {
-                Some(o) if keys_changed => o.key_epoch + 1,
-                Some(o) => o.key_epoch,
-                None => 0,
-            },
-            cloud_device: old.as_ref().and_then(|o| o.cloud_device.clone()),
-            local_slots: old
-                .as_ref()
-                .map_or_else(Vec::new, |o| o.local_slots.clone()),
+            standby_pub: standby,
+            key_epoch,
+            cloud_device: mine.and_then(|o| o.cloud_device.clone()),
+            local_slots: mine.map_or_else(Vec::new, |o| o.local_slots.clone()),
             last_seen: today,
         };
         let value = rec.sign(&d.key).map_err(e)?;
-        let name = registry::setting_name(self.device);
-        self.vault()?.set_setting(&name, Some(&value)).map_err(e)?;
+        let _ = self
+            .store
+            .write_state("registry-epoch", &key_epoch.to_le_bytes());
+        let setting = registry::setting_name(self.device);
+        self.vault()?
+            .set_setting(&setting, Some(&value))
+            .map_err(e)?;
         self.save()
     }
 
-    /// Every valid registry record, this device's first.
+    /// The highest key epoch this device has published (state file).
+    fn highest_epoch(&self) -> u64 {
+        self.store
+            .read_state("registry-epoch")
+            .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
+            .map_or(0, u64::from_le_bytes)
+    }
+
+    /// Every valid registry record, this device's first. At most
+    /// [`MAX_LISTED`] records are checked, so a vault filled with records by
+    /// a misbehaving device cannot stall the list.
     fn devices(&mut self) -> R<Vec<DeviceInfo>> {
+        const MAX_LISTED: usize = 256;
         let me = self.device;
+        let my_pub = self.device_key.as_ref().map(|d| d.key.public());
         let v = self.vault()?;
         let mut out: Vec<DeviceInfo> = v
             .settings_with_prefix(registry::SETTING_PREFIX)
+            .take(MAX_LISTED)
             .filter_map(|(n, b)| DeviceRecord::open(n, b).ok())
             .map(|r| DeviceInfo {
                 id: r.device_id,
+                // Filed under this id but signed by another key: not ours.
+                this_device: r.device_id == me && my_pub.as_ref() == Some(&r.device_pub),
+                safety_code: vault_core::identity::safety_code(&r.device_pub.fingerprint()),
                 name: r.name,
                 platform: r.platform.name().into(),
                 created: r.created,
                 last_seen: r.last_seen,
-                safety_code: vault_core::identity::safety_code(&r.device_pub.fingerprint()),
                 key_epoch: r.key_epoch,
-                this_device: r.device_id == me,
             })
             .collect();
         out.sort_by_key(|d| (!d.this_device, d.name.to_lowercase()));
@@ -3243,11 +3276,11 @@ impl Daemon {
             Request::Devices => Ok(Response::Devices(self.devices()?)),
             Request::DeviceRename { name } => {
                 let name = name.trim();
-                if name.is_empty()
-                    || name.len() > registry::MAX_NAME
-                    || name.chars().any(char::is_control)
-                {
-                    return Err("a device name is 1 to 64 bytes, with no control characters".into());
+                if !registry::name_ok(name) {
+                    return Err(
+                        "a device name is 1 to 64 bytes, with no control or invisible characters"
+                            .into(),
+                    );
                 }
                 if self.device_key.is_none() {
                     return Err("this device has no device key yet; unlock again".into());

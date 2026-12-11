@@ -128,17 +128,31 @@ pub fn setting_name(device_id: u64) -> String {
     format!("{SETTING_PREFIX}{device_id:016x}")
 }
 
+/// Whether `name` is a valid device name: 1..=64 bytes, no leading or
+/// trailing space, and no control, format (bidi overrides, zero-width) or
+/// line/paragraph separator characters that could make it look like another.
+pub fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.trim() == name
+        && !name.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+                    '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        })
+}
+
 impl DeviceRecord {
     fn check(&self) -> Result<(), Error> {
-        if self.name.is_empty()
-            || self.name.len() > MAX_NAME
-            || self.name.chars().any(char::is_control)
+        if !name_ok(&self.name)
             || self.local_slots.len() > MAX_LOCAL_SLOTS
             || self
                 .cloud_device
                 .as_ref()
                 .is_some_and(|c| c.len() != 16 || !c.bytes().all(|b| b.is_ascii_hexdigit()))
-            || self.last_seen % 86_400 != 0
+            || !self.last_seen.is_multiple_of(86_400)
         {
             return Err(Error::Malformed);
         }
@@ -298,6 +312,18 @@ mod tests {
             },
             DeviceRecord {
                 name: "a\nb".into(),
+                ..r.clone()
+            },
+            DeviceRecord {
+                name: "evil\u{202e}potpal".into(),
+                ..r.clone()
+            },
+            DeviceRecord {
+                name: "lap\u{200b}top".into(),
+                ..r.clone()
+            },
+            DeviceRecord {
+                name: " laptop".into(),
                 ..r.clone()
             },
             DeviceRecord {
