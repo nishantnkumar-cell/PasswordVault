@@ -26,6 +26,8 @@ import uniffi.vault_mobile.MobileException
 import uniffi.vault_mobile.PasskeyIdentity
 import uniffi.vault_mobile.PasskeyMade
 import uniffi.vault_mobile.PasskeySigned
+import uniffi.vault_mobile.PrfOutput
+import uniffi.vault_mobile.CxfImport
 import uniffi.vault_mobile.SlotInfo
 import uniffi.vault_mobile.TotpCode
 import uniffi.vault_mobile.VaultSession
@@ -289,6 +291,38 @@ class VaultRepository(private val context: Context) {
     fun signPasskey(itemId: String, rpId: String, clientDataHash: ByteArray, verified: Boolean): PasskeySigned {
         val s = session ?: throw IllegalStateException("locked")
         return s.passkeySign(itemId, rpId, clientDataHash, verified)
+    }
+
+    fun passkeyPrf(itemId: String, rpId: String, first: ByteArray, second: ByteArray?): PrfOutput {
+        val s = session ?: throw IllegalStateException("locked")
+        return s.passkeyPrf(itemId, rpId, first, second)
+    }
+
+    fun passkeyLargeBlob(itemId: String, rpId: String): ByteArray? =
+        (session ?: throw IllegalStateException("locked")).passkeyLargeBlob(itemId, rpId)
+
+    suspend fun setPasskeyLargeBlob(itemId: String, rpId: String, blob: ByteArray) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            s.passkeySetLargeBlob(itemId, rpId, blob)
+            persist(s)
+        }
+    }
+
+    /** Every passkey as a Credential Exchange file (holds private keys). */
+    suspend fun exportPasskeysCxf(): String = withContext(Dispatchers.IO) {
+        lock.withLock { (session ?: throw IllegalStateException("locked")).passkeysExportCxf() }
+    }
+
+    suspend fun importPasskeysCxf(text: String): CxfImport = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            val r = s.passkeysImportCxf(text)
+            if (r.imported > 0u) persist(s)
+            r
+        }
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {

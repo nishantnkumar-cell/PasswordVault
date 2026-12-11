@@ -41,6 +41,9 @@ import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.PendingIntentHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.passwordvault.app.VaultApp
 import dev.passwordvault.app.data.VaultState
 import dev.passwordvault.app.ui.theme.VaultTheme
@@ -93,24 +96,39 @@ class PasskeyActivity : FragmentActivity() {
         val request = PendingIntentHandler.retrieveProviderGetCredentialRequest(intent) ?: return cancel()
         val item = intent.getStringExtra(EXTRA_ITEM) ?: return cancel()
         val option = request.credentialOptions.filterIsInstance<GetPublicKeyCredentialOption>().firstOrNull() ?: return cancel()
-        try {
-            val origin = originOf(request.callingAppInfo, option.requestData.getString(ORIGIN_KEY))
-            val get = WebAuthn.parseGet(option.requestJson, WebAuthn.hostOf(origin))
-            require(WebAuthn.mayUse(origin, get.rpId)) { "This page may not use passkeys for ${get.rpId}." }
-            val given = option.clientDataHash.takeIf { request.callingAppInfo.isOriginPopulated() }
-            val clientData = clientDataFor(given, "webauthn.get", get.challenge, origin)
-            val hash = given ?: WebAuthn.sha256(clientData)
-            val signed = vault.signPasskey(item, get.rpId, hash, verified)
-            val json = WebAuthn.assertionJson(signed.credentialId, clientData, signed.authenticatorData, signed.signature, signed.userHandle)
-            val result = Intent()
-            PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PublicKeyCredential(json)))
-            setResult(RESULT_OK, result)
-            finish()
-        } catch (e: Exception) {
-            val result = Intent()
-            PendingIntentHandler.setGetCredentialException(result, androidx.credentials.exceptions.GetCredentialUnknownException(e.message))
-            setResult(RESULT_OK, result)
-            finish()
+        lifecycleScope.launch {
+            try {
+                val origin = originOf(request.callingAppInfo, option.requestData.getString(ORIGIN_KEY))
+                val get = WebAuthn.parseGet(option.requestJson, WebAuthn.hostOf(origin))
+                authorize(request.callingAppInfo, origin, get.rpId)
+                val given = option.clientDataHash.takeIf { request.callingAppInfo.isOriginPopulated() }
+                val clientData = clientDataFor(given, "webauthn.get", get.challenge, origin)
+                val hash = given ?: WebAuthn.sha256(clientData)
+                val signed = vault.signPasskey(item, get.rpId, hash, verified)
+                val ext = WebAuthn.parseGetExtensions(option.requestJson, signed.credentialId)
+                val prf = if (ext.prf && ext.prfFirst != null) {
+                    vault.passkeyPrf(item, get.rpId, ext.prfFirst, ext.prfSecond).let { it.first to it.second }
+                } else null
+                var blob: ByteArray? = null
+                var written = false
+                if (ext.blobRead) blob = vault.passkeyLargeBlob(item, get.rpId)
+                ext.blobWrite?.let { w ->
+                    written = runCatching { vault.setPasskeyLargeBlob(item, get.rpId, w) }.isSuccess
+                }
+                val results = WebAuthn.getResults(ext, prf, blob, written)
+                val json = WebAuthn.assertionJson(
+                    signed.credentialId, clientData, signed.authenticatorData, signed.signature, signed.userHandle, results,
+                )
+                val result = Intent()
+                PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PublicKeyCredential(json)))
+                setResult(RESULT_OK, result)
+                finish()
+            } catch (e: Exception) {
+                val result = Intent()
+                PendingIntentHandler.setGetCredentialException(result, androidx.credentials.exceptions.GetCredentialUnknownException(e.message))
+                setResult(RESULT_OK, result)
+                finish()
+            }
         }
     }
 
@@ -156,7 +174,7 @@ class PasskeyActivity : FragmentActivity() {
                         busy = true
                         scope.launch {
                             val given = call.clientDataHash.takeIf { request!!.callingAppInfo.isOriginPopulated() }
-                            runCatching { make(origin, create, given, verified) }
+                            runCatching { make(request!!.callingAppInfo, origin, create, call.requestJson, given, verified) }
                                 .onFailure { error = it.message; busy = false }
                         }
                     },
@@ -166,13 +184,27 @@ class PasskeyActivity : FragmentActivity() {
         }
     }
 
-    private suspend fun make(origin: String, create: WebAuthn.Create, clientDataHash: ByteArray?, verified: Boolean) {
+    private suspend fun make(
+        callingApp: CallingAppInfo,
+        origin: String,
+        create: WebAuthn.Create,
+        requestJson: String,
+        clientDataHash: ByteArray?,
+        verified: Boolean,
+    ) {
         require(create.es256) { "This website asks for a kind of passkey Secret Vault can't make." }
-        require(WebAuthn.mayUse(origin, create.rpId)) { "This page may not make passkeys for ${create.rpId}." }
+        authorize(callingApp, origin, create.rpId)
         val clientData = clientDataFor(clientDataHash, "webauthn.create", create.challenge, origin)
         // The hash the website checks: the browser's, or that of the JSON built here.
         val made = vault.createPasskey(create.rpId, create.userHandle, create.userName, create.displayName, create.exclude, verified)
-        val json = WebAuthn.registrationJson(made.credentialId, clientData, made.attestationObject, made.authenticatorData, made.publicKey)
+        val ext = WebAuthn.parseCreateExtensions(requestJson)
+        val prf = if (ext.prf && ext.prfFirst != null) {
+            vault.passkeyPrf(made.itemId, create.rpId, ext.prfFirst, ext.prfSecond).let { it.first to it.second }
+        } else null
+        val json = WebAuthn.registrationJson(
+            made.credentialId, clientData, made.attestationObject, made.authenticatorData, made.publicKey,
+            WebAuthn.createResults(ext, prf),
+        )
         val result = Intent()
         PendingIntentHandler.setCreateCredentialResponse(result, CreatePublicKeyCredentialResponse(json))
         setResult(RESULT_OK, result)
@@ -186,11 +218,47 @@ class PasskeyActivity : FragmentActivity() {
      * app's own (`android:apk-key-hash:` and its signing certificate's SHA-256).
      */
     private fun originOf(app: CallingAppInfo, reported: String?): String {
-        // Only a browser Android allows to name a page's origin gets here with one.
-        if (app.isOriginPopulated() && !reported.isNullOrEmpty()) return reported.trimEnd('/')
-        val cert = app.signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
-            ?: throw IllegalStateException("The app asking has no signature.")
-        return "android:apk-key-hash:" + WebAuthn.b64(WebAuthn.sha256(cert))
+        // A browser is trusted to name a page's origin only if it is on the
+        // list of privileged apps (Google's, bundled; a debug build trusts
+        // any caller Android lets set an origin, for testing).
+        if (app.isOriginPopulated() && !reported.isNullOrEmpty()) {
+            val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            val allowed = runCatching { app.getOrigin(privilegedApps()) }.getOrNull()
+            if (allowed != null) return allowed.trimEnd('/')
+            if (debuggable) return reported.trimEnd('/')
+            throw IllegalStateException("This browser is not on the list of apps trusted to name a website.")
+        }
+        return "android:apk-key-hash:" + WebAuthn.b64(WebAuthn.sha256(signerCerts(app).first()))
+    }
+
+    private fun privilegedApps(): String =
+        resources.openRawResource(dev.passwordvault.app.R.raw.privileged_apps).bufferedReader().use { it.readText() }
+
+    private fun signerCerts(app: CallingAppInfo): List<ByteArray> {
+        val certs = app.signingInfo.apkContentsSigners.map { it.toByteArray() }
+        if (certs.isEmpty()) throw IllegalStateException("The app asking has no signature.")
+        return certs
+    }
+
+    /**
+     * Whether the caller may use passkeys for [rpId]: its own page or a
+     * parent domain; an app that the website's `assetlinks.json` lists; a
+     * page from another site that the website's `.well-known/webauthn`
+     * lists (related origin requests, at most five domain labels).
+     */
+    private suspend fun authorize(app: CallingAppInfo, origin: String, rpId: String) {
+        if (origin.startsWith("android:apk-key-hash:")) {
+            val certs = signerCerts(app).map { c ->
+                WebAuthn.sha256(c).joinToString(":") { "%02X".format(it) }
+            }.toSet()
+            val ok = withContext(Dispatchers.IO) { AssetLinks.verify(rpId, app.packageName, certs) }
+            check(ok) { "$rpId does not list this app (its assetlinks.json must name it)." }
+        } else if (!WebAuthn.mayUse(origin, rpId)) {
+            val doc = withContext(Dispatchers.IO) { AssetLinks.fetchWellKnown(rpId, "webauthn") }
+            check(doc != null && uniffi.vault_mobile.relatedOriginAllowed(origin, rpId, doc)) {
+                "This page may not use passkeys for $rpId."
+            }
+        }
     }
 
     /**

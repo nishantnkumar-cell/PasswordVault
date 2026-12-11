@@ -24,8 +24,10 @@ cli = ["uniffi/cli"]
 # Same versions and features as vaultd.
 pgp = { version = "0.21.0", default-features = false, features = ["pqc"] }
 # Same release candidate as vaultd (see its Cargo.toml for why).
+data-encoding = "2"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ed25519", "p256", "getrandom"] }
+serde_json = "1"
 thiserror = "2.0.21"
 uniffi = "0.33.0"
 # Cloud sync: the phone talks to the sync server itself (src/cloud.rs).

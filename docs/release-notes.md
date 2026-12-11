@@ -14,6 +14,18 @@ to work yet.
 
 ## Unreleased
 
+### Passkeys on the phone: more of the standard
+
+- **Android apps must be listed by the website**: a passkey is made or used
+  for an app only when the website's `assetlinks.json` names that app and its
+  signing certificates. Browsers are trusted to name a page only if they are on
+  the bundled list of privileged apps.
+- **PRF, largeBlob and related origins** on Android, and Credential Exchange
+  Format import and export in the shared core. Honest limits: not on iPhone,
+  no screen for the file transfer yet, and support through third-party providers
+  depends on the browser. See [Passkeys](passkeys.md). Passkeys are still not
+  quantum-safe.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +

@@ -6,7 +6,8 @@
 //!
 //! Only what a synced passkey needs is implemented: ES256, attestation
 //! `none`, a signature counter that stays at zero (copies on several devices
-//! cannot keep one), and no extensions.
+//! cannot keep one). The PRF extension is answered ([`Passkey::prf`]);
+//! other extensions are not.
 
 use core::fmt;
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::crypto;
 use crate::origin::Origin;
 use crate::{Error, SecureRandom};
 
@@ -51,6 +53,8 @@ pub enum PasskeyError {
     BadUserHandle,
     /// The stored private key is not a P-256 key.
     BadKey,
+    /// An imported key is not an ES256 (P-256) key in PKCS#8 form.
+    UnsupportedKey,
     /// The random number generator failed.
     Rng,
 }
@@ -62,6 +66,9 @@ impl fmt::Display for PasskeyError {
             PasskeyError::WrongRelyingParty => "this page may not use passkeys for that website",
             PasskeyError::BadUserHandle => "the website sent an invalid account identifier",
             PasskeyError::BadKey => "the stored passkey is damaged",
+            PasskeyError::UnsupportedKey => {
+                "that passkey uses a kind of key Secret Vault does not keep"
+            }
             PasskeyError::Rng => "could not get random numbers",
         })
     }
@@ -257,6 +264,101 @@ impl Passkey {
     }
 }
 
+/// PKCS#8 `PrivateKeyInfo` for a P-256 key with its public key, up to the
+/// 32-byte scalar (RFC 5958 and RFC 5915; 36 bytes).
+const PKCS8_P256_HEAD: [u8; 36] = [
+    0x30, 0x81, 0x87, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x6d, 0x30, 0x6b, 0x02,
+    0x01, 0x01, 0x04, 0x20,
+];
+/// The same without the public key (some programs leave it out; 35 bytes).
+const PKCS8_P256_SHORT_HEAD: [u8; 35] = [
+    0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01,
+    0x01, 0x04, 0x20,
+];
+/// Before the public key: `[1] { BIT STRING }`.
+const PKCS8_PUBLIC_HEAD: [u8; 5] = [0xa1, 0x44, 0x03, 0x42, 0x00];
+
+impl Passkey {
+    /// The PRF extension (WebAuthn level 3): a 32-byte secret that is the
+    /// same for the same `salt` on every device that holds this passkey, and
+    /// unrelated for any other salt or passkey. The salt is processed as the
+    /// specification says (`SHA-256("WebAuthn PRF" || 0x00 || salt)`); the
+    /// per-credential secret is derived with HKDF-SHA256 from the private key,
+    /// which syncs with the passkey, so the vault format does not change.
+    pub fn prf(&self, salt: &[u8]) -> Zeroizing<[u8; 32]> {
+        let cred_random = crypto::hkdf(
+            &self.private_key,
+            None,
+            &[b"secret-vault/passkey/prf/v1/credRandom"],
+        );
+        let mut input = Sha256::new();
+        input.update(b"WebAuthn PRF\0");
+        input.update(salt);
+        Zeroizing::new(crypto::hmac(&cred_random, &[&input.finalize()]))
+    }
+
+    /// The private key as PKCS#8 DER (with its public key), the form the
+    /// Credential Exchange Format carries. Wiped when dropped.
+    pub fn private_key_pkcs8(&self) -> Result<Zeroizing<Vec<u8>>, PasskeyError> {
+        let key = SigningKey::from_slice(&self.private_key).map_err(|_| PasskeyError::BadKey)?;
+        let point = key.verifying_key().to_sec1_point(false);
+        let mut out = Zeroizing::new(PKCS8_P256_HEAD.to_vec());
+        out.extend_from_slice(&self.private_key);
+        out.extend_from_slice(&PKCS8_PUBLIC_HEAD);
+        out.extend_from_slice(point.as_bytes());
+        Ok(out)
+    }
+
+    /// A passkey from another password manager: its key as PKCS#8 DER. Only
+    /// P-256 keys are accepted; when the encoding carries a public key it must
+    /// belong to the private one.
+    pub fn from_pkcs8(
+        rp_id: &str,
+        credential_id: &[u8],
+        user_handle: &[u8],
+        user_display_name: &str,
+        pkcs8: &[u8],
+    ) -> Result<Passkey, PasskeyError> {
+        if user_handle.is_empty() || user_handle.len() > MAX_USER_HANDLE_LEN {
+            return Err(PasskeyError::BadUserHandle);
+        }
+        if credential_id.is_empty() || credential_id.len() > 1023 {
+            return Err(PasskeyError::UnsupportedKey);
+        }
+        let (scalar, public) = if let Some(rest) = pkcs8.strip_prefix(&PKCS8_P256_HEAD[..]) {
+            let (scalar, tail) = rest
+                .split_at_checked(32)
+                .ok_or(PasskeyError::UnsupportedKey)?;
+            let public = tail
+                .strip_prefix(&PKCS8_PUBLIC_HEAD[..])
+                .ok_or(PasskeyError::UnsupportedKey)?;
+            (scalar, Some(public))
+        } else if let Some(rest) = pkcs8.strip_prefix(&PKCS8_P256_SHORT_HEAD[..]) {
+            if rest.len() != 32 {
+                return Err(PasskeyError::UnsupportedKey);
+            }
+            (rest, None)
+        } else {
+            return Err(PasskeyError::UnsupportedKey);
+        };
+        let key = SigningKey::from_slice(scalar).map_err(|_| PasskeyError::UnsupportedKey)?;
+        if let Some(public) = public
+            && key.verifying_key().to_sec1_point(false).as_bytes() != public
+        {
+            return Err(PasskeyError::UnsupportedKey);
+        }
+        Ok(Passkey {
+            rp_id: rp_id.to_owned(),
+            credential_id: credential_id.to_vec(),
+            user_handle: user_handle.to_vec(),
+            user_display_name: user_display_name.to_owned(),
+            private_key: scalar.to_vec(),
+        })
+    }
+}
+
 /// `rpIdHash || flags || signCount`. Every passkey here can sync, so it is
 /// always reported as backed up.
 fn header(rp_id: &str, user_verified: bool, extra: u8) -> Vec<u8> {
@@ -409,5 +511,57 @@ mod tests {
         let mut key = registration().passkey;
         key.private_key = vec![0; 32];
         assert_eq!(key.assert(&[0; 32], true).err(), Some(PasskeyError::BadKey));
+    }
+
+    #[test]
+    fn prf_is_stable_and_separated() {
+        let a = registration().passkey;
+        let b = registration().passkey;
+        assert_eq!(*a.prf(b"salt"), *a.prf(b"salt"));
+        assert_ne!(*a.prf(b"salt"), *a.prf(b"other"));
+        assert_ne!(*a.prf(b"salt"), *b.prf(b"salt"));
+        // Not the private key, and not the plain hash of the salt.
+        assert_ne!(&a.prf(b"")[..], &a.private_key[..]);
+        assert_ne!(&a.prf(b"salt")[..], &Sha256::digest(b"salt")[..]);
+    }
+
+    #[test]
+    fn pkcs8_round_trips_and_checks_the_public_key() {
+        let a = registration().passkey;
+        let der = a.private_key_pkcs8().unwrap();
+        assert_eq!(der.len(), 138);
+        let b =
+            Passkey::from_pkcs8(&a.rp_id, &a.credential_id, &a.user_handle, "Alex", &der).unwrap();
+        assert_eq!(b.private_key, a.private_key);
+        // The same key signs the same way.
+        let hash = [7u8; 32];
+        assert_eq!(
+            a.assert(&hash, true).unwrap().authenticator_data,
+            b.assert(&hash, true).unwrap().authenticator_data
+        );
+        // A public key that is not this key's is refused.
+        let mut bad = der.to_vec();
+        let n = bad.len();
+        bad[n - 1] ^= 1;
+        assert_eq!(
+            Passkey::from_pkcs8("example.com", b"id", b"u", "A", &bad).err(),
+            Some(PasskeyError::UnsupportedKey)
+        );
+        // A key without a public key is accepted.
+        let mut short = PKCS8_P256_SHORT_HEAD.to_vec();
+        short.extend_from_slice(&a.private_key);
+        assert!(Passkey::from_pkcs8("example.com", b"id", b"u", "A", &short).is_ok());
+        // Other keys are not.
+        assert!(
+            Passkey::from_pkcs8(
+                "example.com",
+                b"id",
+                b"u",
+                "A",
+                &[0x30, 0x03, 0x02, 0x01, 0x00]
+            )
+            .is_err()
+        );
+        assert!(Passkey::from_pkcs8("example.com", b"id", b"", "A", &der).is_err());
     }
 }

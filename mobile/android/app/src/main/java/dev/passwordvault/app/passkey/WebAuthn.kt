@@ -82,11 +82,14 @@ object WebAuthn {
 
     /**
      * Whether a web page at [origin] may use passkeys for [rpId]: its own host
-     * or a parent domain of it. App origins (`android:apk-key-hash:...`) are
-     * checked by the website itself, which lists the apps it accepts.
+     * or a parent domain of it. Other websites need related origin requests
+     * (`.well-known/webauthn`, see PasskeyActivity); apps need Digital Asset
+     * Links ([AssetLinks]).
      */
     fun mayUse(origin: String, rpId: String): Boolean {
-        if (origin.startsWith("android:apk-key-hash:")) return true
+        // An app is not a web page: it is accepted only when the website's
+        // assetlinks.json lists it (AssetLinks.verify), never here.
+        if (origin.startsWith("android:apk-key-hash:")) return false
         val host = hostOf(origin) ?: return false
         val rp = rpId.lowercase()
         return host == rp || (host.endsWith(".$rp") && rp.contains('.'))
@@ -98,6 +101,7 @@ object WebAuthn {
         attestationObject: ByteArray,
         authenticatorData: ByteArray,
         publicKey: ByteArray,
+        extensionResults: JSONObject = JSONObject().put("credProps", JSONObject().put("rk", true)),
     ): String {
         val id = b64(credentialId)
         return JSONObject()
@@ -115,7 +119,7 @@ object WebAuthn {
                     .put("publicKeyAlgorithm", ES256)
                     .put("transports", JSONArray().put("internal").put("hybrid")),
             )
-            .put("clientExtensionResults", JSONObject().put("credProps", JSONObject().put("rk", true)))
+            .put("clientExtensionResults", extensionResults)
             .toString()
     }
 
@@ -125,6 +129,7 @@ object WebAuthn {
         authenticatorData: ByteArray,
         signature: ByteArray,
         userHandle: ByteArray,
+        extensionResults: JSONObject = JSONObject(),
     ): String {
         val id = b64(credentialId)
         return JSONObject()
@@ -140,7 +145,78 @@ object WebAuthn {
                     .put("signature", b64(signature))
                     .put("userHandle", b64(userHandle)),
             )
-            .put("clientExtensionResults", JSONObject())
+            .put("clientExtensionResults", extensionResults)
             .toString()
     }
+
+    // ---- extensions ---------------------------------------------------------------
+
+    /** What a website asks of the PRF and largeBlob extensions. */
+    class Extensions(
+        val prf: Boolean = false,
+        val prfFirst: ByteArray? = null,
+        val prfSecond: ByteArray? = null,
+        val blobRead: Boolean = false,
+        val blobWrite: ByteArray? = null,
+        val blobSupport: Boolean = false,
+    )
+
+    private fun bytes(o: JSONObject, key: String): ByteArray? = o.optString(key).takeIf { it.isNotEmpty() }?.let(::unb64)
+
+    /**
+     * The extensions in a sign-in request. With `evalByCredential`, the
+     * entry for [credentialId] is used, as the specification says.
+     */
+    fun parseGetExtensions(json: String, credentialId: ByteArray?): Extensions {
+        val ext = JSONObject(json).optJSONObject("extensions") ?: return Extensions()
+        val prf = ext.optJSONObject("prf")
+        var eval: JSONObject? = prf?.optJSONObject("eval")
+        val by = prf?.optJSONObject("evalByCredential")
+        if (by != null && credentialId != null) by.optJSONObject(b64(credentialId))?.let { eval = it }
+        val blob = ext.optJSONObject("largeBlob")
+        return Extensions(
+            prf = prf != null,
+            prfFirst = eval?.let { bytes(it, "first") },
+            prfSecond = eval?.let { bytes(it, "second") },
+            blobRead = blob?.optBoolean("read") == true,
+            blobWrite = blob?.let { bytes(it, "write") },
+        )
+    }
+
+    /** The extensions in a registration request. */
+    fun parseCreateExtensions(json: String): Extensions {
+        val ext = JSONObject(json).optJSONObject("extensions") ?: return Extensions()
+        val prf = ext.optJSONObject("prf")
+        val eval = prf?.optJSONObject("eval")
+        return Extensions(
+            prf = prf != null,
+            prfFirst = eval?.let { bytes(it, "first") },
+            prfSecond = eval?.let { bytes(it, "second") },
+            blobSupport = ext.optJSONObject("largeBlob") != null,
+        )
+    }
+
+    /** The `clientExtensionResults` of a registration. */
+    fun createResults(e: Extensions, prf: Pair<ByteArray, ByteArray?>?): JSONObject {
+        val r = JSONObject().put("credProps", JSONObject().put("rk", true))
+        if (e.prf) {
+            val p = JSONObject().put("enabled", true)
+            if (prf != null) p.put("results", prfResults(prf))
+            r.put("prf", p)
+        }
+        if (e.blobSupport) r.put("largeBlob", JSONObject().put("supported", true))
+        return r
+    }
+
+    /** The `clientExtensionResults` of a sign-in. [blob] is the stored large blob when it was asked for. */
+    fun getResults(e: Extensions, prf: Pair<ByteArray, ByteArray?>?, blob: ByteArray?, written: Boolean): JSONObject {
+        val r = JSONObject()
+        if (e.prf && prf != null) r.put("prf", JSONObject().put("results", prfResults(prf)))
+        if (e.blobRead) r.put("largeBlob", JSONObject().apply { if (blob != null) put("blob", b64(blob)) })
+        else if (e.blobWrite != null) r.put("largeBlob", JSONObject().put("written", written))
+        return r
+    }
+
+    private fun prfResults(v: Pair<ByteArray, ByteArray?>): JSONObject =
+        JSONObject().put("first", b64(v.first)).apply { v.second?.let { put("second", b64(it)) } }
 }

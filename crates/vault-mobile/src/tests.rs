@@ -853,3 +853,188 @@ fn passkeys_for_the_system_provider() {
             .is_err()
     );
 }
+
+// ---- passkey extensions, CXF and related origins ---------------------------
+
+mod passkey_extras {
+    use super::*;
+    use crate::passkeys::{PasskeyMade, related_origin_allowed};
+
+    fn make(s: &VaultSession, rp: &str) -> PasskeyMade {
+        s.passkey_create(
+            rp.into(),
+            b"user-1".to_vec(),
+            "alex".into(),
+            "Alex".into(),
+            vec![],
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn prf_is_stable_per_salt_and_tied_to_the_website() {
+        let s = &new_vault().session;
+        let made = make(s, "example.com");
+        let a = s
+            .passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"one".to_vec(),
+                Some(b"two".to_vec()),
+            )
+            .unwrap();
+        let b = s
+            .passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"one".to_vec(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(a.first, b.first);
+        assert_ne!(a.first, a.second.clone().unwrap());
+        assert_eq!(a.first.len(), 32);
+        assert!(b.second.is_none());
+        assert!(
+            s.passkey_prf(made.item_id, "other.example".into(), b"one".to_vec(), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_large_blob_is_kept_replaced_and_cleared() {
+        let s = &new_vault().session;
+        let made = make(s, "example.com");
+        let rp = || "example.com".to_string();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            None
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), b"hello".to_vec())
+            .unwrap();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            Some(b"hello".to_vec())
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), b"bye".to_vec())
+            .unwrap();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            Some(b"bye".to_vec())
+        );
+        assert!(
+            s.passkey_set_large_blob(made.item_id.clone(), rp(), vec![0; 4097])
+                .is_err()
+        );
+        assert!(
+            s.passkey_large_blob(made.item_id.clone(), "other.example".into())
+                .is_err()
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), vec![])
+            .unwrap();
+        assert_eq!(s.passkey_large_blob(made.item_id, rp()).unwrap(), None);
+    }
+
+    #[test]
+    fn cxf_moves_a_passkey_between_vaults() {
+        let a = &new_vault().session;
+        let made = make(a, "example.com");
+        a.passkey_set_large_blob(made.item_id.clone(), "example.com".into(), b"note".to_vec())
+            .unwrap();
+        let file = a.passkeys_export_cxf().unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(doc["version"]["major"], 1);
+        assert_eq!(
+            doc["accounts"][0]["items"][0]["credentials"][0]["type"],
+            "passkey"
+        );
+
+        let b = &new_vault().session;
+        let r = b.passkeys_import_cxf(file.clone()).unwrap();
+        assert_eq!((r.imported, r.duplicates, r.skipped), (1, 0, 0));
+        let got = b.passkeys_for("example.com".into(), vec![]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].credential_id, made.credential_id);
+        // The same private key answers the same PRF and signs.
+        let id = got[0].item_id.clone();
+        let (pa, pb) = (
+            a.passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"s".to_vec(),
+                None,
+            )
+            .unwrap(),
+            b.passkey_prf(id.clone(), "example.com".into(), b"s".to_vec(), None)
+                .unwrap(),
+        );
+        assert_eq!(pa.first, pb.first);
+        assert_eq!(
+            b.passkey_large_blob(id.clone(), "example.com".into())
+                .unwrap(),
+            Some(b"note".to_vec())
+        );
+        b.passkey_sign(id, "example.com".into(), vec![1; 32], true)
+            .unwrap();
+        // Importing twice adds nothing.
+        let again = b.passkeys_import_cxf(file).unwrap();
+        assert_eq!((again.imported, again.duplicates), (0, 1));
+    }
+
+    #[test]
+    fn cxf_refuses_other_versions_and_counts_what_it_cannot_keep() {
+        let s = &new_vault().session;
+        assert!(s.passkeys_import_cxf("not json".into()).is_err());
+        assert!(
+            s.passkeys_import_cxf(r#"{"version":{"major":2,"minor":0},"accounts":[]}"#.into())
+                .is_err()
+        );
+        let file = r#"{"version":{"major":1,"minor":0},"accounts":[{"items":[{"credentials":[
+            {"type":"basic-auth","username":"x"},
+            {"type":"passkey","credentialId":"AQID","rpId":"example.com","userHandle":"AQ","key":"AAAA"}]}]}]}"#;
+        let r = s.passkeys_import_cxf(file.into()).unwrap();
+        assert_eq!((r.imported, r.skipped), (0, 2));
+        assert!(s.items().is_empty());
+    }
+
+    #[test]
+    fn related_origins_need_the_website_to_list_them() {
+        let doc = r#"{"origins":["https://example.co.uk","https://example.de","https://shop.example.fr"]}"#;
+        let ok = |o: &str| related_origin_allowed(o.into(), "example.com".into(), doc.into());
+        assert!(ok("https://example.co.uk"));
+        assert!(ok("https://shop.example.fr"));
+        assert!(!ok("https://example.fr"));
+        assert!(!ok("https://other.example.org"));
+        assert!(!ok("http://example.de"));
+        // Not itself, and nothing without a list.
+        assert!(!related_origin_allowed(
+            "https://example.com".into(),
+            "example.com".into(),
+            doc.into()
+        ));
+        assert!(!related_origin_allowed(
+            "https://example.de".into(),
+            "example.com".into(),
+            "{}".into()
+        ));
+        assert!(!related_origin_allowed(
+            "https://example.de".into(),
+            "example.com".into(),
+            "nope".into()
+        ));
+    }
+
+    #[test]
+    fn related_origins_count_five_labels_at_most() {
+        let list = ["one", "two", "three", "four", "five", "six"]
+            .iter()
+            .map(|l| format!("\"https://{l}.com\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let doc = format!("{{\"origins\":[{list}]}}");
+        let ok = |o: &str| related_origin_allowed(o.into(), "example.org".into(), doc.clone());
+        assert!(ok("https://five.com"));
+        assert!(!ok("https://six.com"));
+    }
+}

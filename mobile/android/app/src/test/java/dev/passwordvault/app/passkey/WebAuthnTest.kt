@@ -45,7 +45,7 @@ class WebAuthnTest {
         assertFalse(WebAuthn.mayUse("http://example.com", "example.com"))
         assertFalse(WebAuthn.mayUse("https://example.com", "com"))
         // An app: the website checks which apps it accepts.
-        assertTrue(WebAuthn.mayUse("android:apk-key-hash:abc", "example.com"))
+        assertFalse(WebAuthn.mayUse("android:apk-key-hash:abc", "example.com"))
     }
 
     @Test
@@ -59,5 +59,44 @@ class WebAuthnTest {
         assertEquals("dQ", json.getJSONObject("response").getString("userHandle"))
         val reg = JSONObject(WebAuthn.registrationJson(byteArrayOf(1), client, byteArrayOf(2), byteArrayOf(3), byteArrayOf(4)))
         assertEquals(-7, reg.getJSONObject("response").getInt("publicKeyAlgorithm"))
+    }
+
+    @Test
+    fun readsPrfAndLargeBlobRequests() {
+        val get = """{"challenge":"AAEC","rpId":"example.com","extensions":{
+            "prf":{"eval":{"first":"AQID"},"evalByCredential":{"BAUG":{"first":"Bwg","second":"CQo"}}},
+            "largeBlob":{"read":true}}}"""
+        val plain = WebAuthn.parseGetExtensions(get, byteArrayOf(1, 2, 3))
+        assertTrue(plain.prf)
+        assertArrayEquals(byteArrayOf(1, 2, 3), plain.prfFirst)
+        assertEquals(null, plain.prfSecond)
+        assertTrue(plain.blobRead)
+        // The entry for this credential wins over the general one.
+        val by = WebAuthn.parseGetExtensions(get, byteArrayOf(4, 5, 6))
+        assertArrayEquals(byteArrayOf(7, 8), by.prfFirst)
+        assertArrayEquals(byteArrayOf(9, 10), by.prfSecond)
+        assertFalse(WebAuthn.parseGetExtensions("""{"challenge":"AA"}""", null).prf)
+
+        val made = WebAuthn.parseCreateExtensions("""{"extensions":{"prf":{},"largeBlob":{"support":"preferred"}}}""")
+        assertTrue(made.prf)
+        assertTrue(made.blobSupport)
+    }
+
+    @Test
+    fun answersExtensionsAsTheSpecificationPrescribes() {
+        val ext = WebAuthn.Extensions(prf = true, prfFirst = byteArrayOf(1), blobRead = true)
+        val r = WebAuthn.getResults(ext, byteArrayOf(1, 1) to byteArrayOf(2, 2), byteArrayOf(9), false)
+        assertEquals("AQE", r.getJSONObject("prf").getJSONObject("results").getString("first"))
+        assertEquals("AgI", r.getJSONObject("prf").getJSONObject("results").getString("second"))
+        assertEquals("CQ", r.getJSONObject("largeBlob").getString("blob"))
+        val w = WebAuthn.getResults(WebAuthn.Extensions(blobWrite = byteArrayOf(1)), null, null, true)
+        assertTrue(w.getJSONObject("largeBlob").getBoolean("written"))
+        assertFalse(w.has("prf"))
+        val c = WebAuthn.createResults(WebAuthn.Extensions(prf = true, blobSupport = true), null)
+        assertTrue(c.getJSONObject("prf").getBoolean("enabled"))
+        assertTrue(c.getJSONObject("largeBlob").getBoolean("supported"))
+        assertTrue(c.getJSONObject("credProps").getBoolean("rk"))
+        // No extension asked, none answered but credProps.
+        assertFalse(WebAuthn.createResults(WebAuthn.Extensions(), null).has("prf"))
     }
 }
