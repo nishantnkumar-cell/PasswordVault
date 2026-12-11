@@ -2,14 +2,14 @@
 # Run the Android UI tour on the emulator installed on this computer, the same
 # test the android-ui CI job runs (mobile/scripts/android-ui-test.sh).
 #
-#   tools/ci-android.sh [AVD_NAME]      default AVD: vault_phone
+#   tools/ci-android.sh [AVD_NAME]      default AVD: vault_ci35 (Android 35, the version CI uses; the newest preview images break the Espresso test library)
 #
 # Needs the Android SDK (default ~/Android/Sdk, or set ANDROID_HOME), the
 # emulator, one AVD and /dev/kvm. It boots the emulator without a window,
 # builds the debug and test APKs, runs the tour, and shuts the emulator down.
 # Screenshots land in mobile/android/build/screenshots.
 set -euo pipefail
-avd=${1:-vault_phone}
+avd=${1:-vault_ci35}
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 export ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk
 export PATH="$sdk/emulator:$sdk/platform-tools:$PATH"
@@ -33,8 +33,9 @@ echo "== building the app and test APKs"
 
 echo "== starting the emulator ($avd)"
 log=$(mktemp)
-emulator -avd "$avd" -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none >"$log" 2>&1 &
+emulator -avd "$avd" -port 5584 -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none >"$log" 2>&1 &
 emu=$!
+export ANDROID_SERIAL=emulator-5584   # ignore any other device or emulator that is running
 trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emu" 2>/dev/null || true; rm -f "$log"' EXIT
 
 adb wait-for-device
