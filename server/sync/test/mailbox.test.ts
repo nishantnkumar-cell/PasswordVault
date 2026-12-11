@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_TICKETS = 5;
 const MAX_WRITES_PER_MINUTE = 60;
-const REVISION = 2;
+const REVISION = 3;
 
 const ORIGIN = "https://sync.example.com";
 const BASE = `${ORIGIN}/v1/m/`;
@@ -113,6 +113,21 @@ describe("reading and writing", () => {
     expect(new Uint8Array(await r.arrayBuffer())).toEqual(file);
     const same = await call(id, { token, headers: { "if-none-match": '"1"' } });
     expect(same.status).toBe(304);
+  });
+
+  it("marks only answers to an accepted token as authenticated", async () => {
+    const A = "x-vault-authenticated";
+    const { id, token } = await create();
+    expect((await call(id, { token })).headers.get(A)).toBe("1");
+    expect((await call(id, { method: "PATCH", token })).headers.get(A)).toBe("1");
+    expect((await call(id, { token: randomToken() })).headers.get(A)).toBeNull();
+    expect((await call(randomId(), { token: randomToken() })).headers.get(A)).toBeNull();
+    const fake = { authorization: "Bearer x" };
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/ca.pem`, { headers: fake }))).headers.get(A)).toBeNull();
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/nope`, { headers: fake }))).headers.get(A)).toBeNull();
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/`, { headers: fake }))).headers.get(A)).toBeNull();
+    const noKey = await call(randomId(), { method: "POST", token: randomToken() });
+    expect(noKey.headers.get(A)).toBeNull();
   });
 
   it("answers a wrong token and an unknown mailbox the same way", async () => {
