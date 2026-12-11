@@ -28,6 +28,7 @@ pub mod registry;
 pub mod release;
 mod rng;
 mod secret;
+pub mod signal;
 pub mod totp;
 mod vault;
 pub mod xbox;

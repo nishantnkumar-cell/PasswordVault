@@ -56,6 +56,9 @@ pub enum Error {
     MembershipNotSigned,
     /// That person is already a member of the shared collection.
     AlreadyMember,
+    /// A signed message (signal, registry record) did not verify: one or
+    /// both signature halves are wrong, or the key is not the right kind.
+    BadSignature,
 }
 
 impl fmt::Display for Error {
@@ -93,6 +96,7 @@ impl fmt::Display for Error {
                 "this shared collection's member list is not signed by its owner; it was not opened"
             }
             Error::AlreadyMember => "that person is already a member",
+            Error::BadSignature => "signature does not verify",
         };
         f.write_str(s)
     }
