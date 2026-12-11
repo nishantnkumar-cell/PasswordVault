@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# The reproducible Linux release build (docs/design/reproducible-builds.md).
+# CI's two builds and contrib/release/verify-reproducible.sh all run this one
+# script, so they build the same way:
+#
+#   contrib/release/build-linux.sh VERSION
+#
+# builds the programs, packages them (contrib/linux/package.sh) and writes
+# target/packages/BUILDINFO.txt: what someone needs to build the same bytes.
+# SOURCE_DATE_EPOCH defaults to the commit's time; set it when building from a
+# `git archive` tree with no .git.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+ver=${1:?usage: build-linux.sh VERSION}
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+    SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+fi
+commit=${VAULT_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
+export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C.UTF-8 VAULT_VERSION=$ver
+umask 022
+
+# Nothing about where the build ran may reach the programs: the checkout,
+# cargo's crate sources and the toolchain are mapped to fixed names, and the
+# linker's build id is a hash of the contents.
+src=$(pwd -P)
+cargo_home=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+rustup_home=$(cd "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null && pwd -P || echo /nonexistent-rustup)
+export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$src=/build -C link-arg=-Wl,--build-id=sha1"
+export CFLAGS="-ffile-prefix-map=$src=/build -ffile-prefix-map=$cargo_home=/cargo"
+export CXXFLAGS=$CFLAGS
+export CARGO_INCREMENTAL=0
+
+cargo build --release --locked
+contrib/linux/package.sh "$ver"
+
+out=target/packages
+{
+    echo "version: $ver"
+    echo "commit: $commit"
+    echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"
+    echo "rustc: $(rustc -V)"
+    echo "cargo: $(cargo -V)"
+    echo "host: $(rustc -vV | sed -n 's/^host: //p')"
+    echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null || uname -s)${ImageVersion:+ (runner image $ImageVersion)}"
+    echo "Cargo.lock sha256: $(sha256sum Cargo.lock | cut -d' ' -f1)"
+    echo "build script sha256: $(sha256sum contrib/release/build-linux.sh | cut -d' ' -f1)"
+    echo "files:"
+    (cd "$out" && sha256sum -- *.deb *.tar.gz | sed 's/^/  /')
+} >"$out/BUILDINFO.txt"
+cat "$out/BUILDINFO.txt"

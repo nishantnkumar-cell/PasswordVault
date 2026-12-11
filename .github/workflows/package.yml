@@ -91,8 +91,7 @@ jobs:
         run: |
           export VAULT_COMMIT=${VAULT_COMMIT_SHA::7}
           echo "VAULT_VERSION=$(contrib/release/version.sh --build)" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked
-      - run: contrib/linux/package.sh "$VAULT_VERSION"
+      - run: contrib/release/build-linux.sh "$VAULT_VERSION"
       - name: Check the packages
         run: |
           test "$(target/release/vaultd --version)" = "vaultd $VAULT_VERSION"
@@ -112,6 +111,58 @@ jobs:
             target/packages/*.deb
             target/packages/*.tar.gz
             target/packages/*.crate
+            target/packages/BUILDINFO.txt
+
+  # Builds the Linux packages a second time, from another folder with its own
+  # crate cache, and fails unless both builds give the same bytes
+  # (docs/design/reproducible-builds.md).
+  linux-rebuild:
+    needs: linux-packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: second/build-here
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev pkg-config dpkg-dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: first
+      - name: Build again
+        working-directory: second/build-here
+        env:
+          CARGO_HOME: ${{ github.workspace }}/second/cargo
+        run: |
+          export VAULT_COMMIT=${VAULT_COMMIT_SHA::7}
+          mkdir -p "$CARGO_HOME"
+          contrib/release/build-linux.sh "$(contrib/release/version.sh --build)"
+      - name: Compare
+        run: |
+          status=0
+          for f in first/*.deb first/*.tar.gz; do
+            g=second/build-here/target/packages/$(basename "$f")
+            if cmp -s "$f" "$g"; then
+              echo "REPRODUCED $(basename "$f")"
+            else
+              echo "::error title=Not reproducible::$(basename "$f") differs between two builds"
+              status=1
+            fi
+          done
+          diff <(sed -n '/^files:/,$p' first/BUILDINFO.txt) <(sed -n '/^files:/,$p' second/build-here/target/packages/BUILDINFO.txt) || status=1
+          if [ $status -ne 0 ]; then
+            mkdir a b
+            tar -xzf first/*.tar.gz -C a
+            tar -xzf second/build-here/target/packages/*.tar.gz -C b
+            diff -r a b | head -50 || true
+            (cd a && find . -type f -exec sha256sum {} + | sort -k2) >a.sum
+            (cd b && find . -type f -exec sha256sum {} + | sort -k2) >b.sum
+            diff a.sum b.sum || true
+          fi
+          exit $status
 
   # The Arch Linux package, built and installed in an Arch container.
   arch-package:

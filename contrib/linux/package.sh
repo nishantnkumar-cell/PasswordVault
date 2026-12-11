@@ -66,6 +66,9 @@ for f in postinst prerm postrm; do
 done
 # The file name keeps the hyphen (secret-vault_0.2.0-beta.1_amd64.deb) to match
 # the other downloads; inside, Version uses "~" so apt sorts it before 0.2.0.
+# dpkg-deb takes member times from SOURCE_DATE_EPOCH and sorts the files.
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}
+find "$root" -type d -exec chmod 755 {} +
 dpkg-deb --root-owner-group --build "$root" "$out/secret-vault_${ver}_amd64.deb" >/dev/null
 
 name=secret-vault-$ver-linux-x86_64
@@ -87,7 +90,13 @@ install -m644 contrib/systemd/vaultd@.service contrib/systemd/vault-sync@.servic
 install -m755 contrib/linux/vault-setup-user "$tar_root/share/"
 install -m644 LICENSE.md "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt" "$tar_root/"
 echo "$ver" >"$tar_root/VERSION"
-tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+# Same bytes from the same build (docs/design/reproducible-builds.md): sorted
+# names, fixed times and owners, no time stamp in the gzip header.
+epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}
+find "$tar_root" -type d -exec chmod 755 {} +
+find "$tar_root/share/hicolor" -type f -exec chmod 644 {} +
+tar --sort=name --mtime="@$epoch" --clamp-mtime --owner=0 --group=0 --numeric-owner --format=gnu \
+    -C "$work" -cf - "$name" | gzip -n -9 >"$out/$name.tar.gz"
 
 # The source of the LGPL libraries, published next to the downloads.
 python3 contrib/release/notices.py --lgpl-sources "$out" x86_64-unknown-linux-gnu

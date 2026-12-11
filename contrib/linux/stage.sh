@@ -41,6 +41,9 @@ install -m644 contrib/udev/70-vault-fido.rules "$root/usr/lib/udev/rules.d/"
 install -m644 contrib/polkit/dev.passwordvault.quick-unlock.policy "$root/usr/share/secret-vault/"
 install -m644 contrib/desktop/dev.passwordvault.app.desktop "$root/usr/share/applications/"
 cp -r contrib/icons/hicolor "$root/usr/share/icons/"
+# Modes are set, not taken from the checkout.
+find "$root/usr/share/icons/hicolor" -type d -exec chmod 755 {} +
+find "$root/usr/share/icons/hicolor" -type f -exec chmod 644 {} +
 install -m644 LICENSE.md "$root/usr/share/doc/secret-vault/copyright"
 python3 contrib/release/notices.py "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt" x86_64-unknown-linux-gnu
 chmod 644 "$root/usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt"
