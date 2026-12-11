@@ -12,8 +12,8 @@ http-body-util = "0.1.5"
 hyper = { version = "1.4", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
-sha2 = "=0.11.1"
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+sha2 = "=0.11.3"
 time = "0.3.55"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "process", "signal", "sync"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
@@ -21,5 +21,5 @@ vault-pqtls = { path = "../vault-pqtls" }
 
 [dev-dependencies]
 # Only to check TLS 1.2 is refused.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3.27.0"
