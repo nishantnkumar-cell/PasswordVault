@@ -2191,6 +2191,8 @@ fn activity_log_records_what_happened_without_secrets() {
         seen,
         [
             ("unlock", true),
+            // The first unlock after init makes this device's keys.
+            ("device-keys-made", true),
             ("unlock", false),
             ("lock", true),
             ("init", true)
