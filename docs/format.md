@@ -490,6 +490,28 @@ pairing, unknown kinds, a zero counter, a body over 4,096 bytes and trailing
 bytes. A receiver accepts a counter only if `last < counter <= last + 1024`
 per series (issuer, key, key epoch, kind).
 
+### 8.5 Activity log segments
+
+A system record (schema byte 4) holding `postcard(SystemRecord::LogSegment {
+version 1, device_id, device_fp, segment_no, first_seq, entries (1..=256),
+head, sig })`, stored under item id
+`SHA-256("vault/log-segment-id/v1" || vault_id || u64 LE device_id || u64 LE
+segment_no)[0..16]`. Each entry is `postcard(LogEntry { seq, time, event,
+ok, item, vault, client (<= 64 bytes), extra (<= 128 bytes), prev })`, at
+most 512 bytes, with `prev` the previous entry's
+`SHA-256("vault/log-entry/v1" || vault_id || u64 LE device_id ||
+postcard(entry))`, and for the first entry
+`SHA-256("vault/log-genesis/v1" || vault_id || u64 LE device_id ||
+device_fp)`. `sig` is the device key's signature (context
+`secret-vault/log/v1`) over `postcard(vault_id, version, device_id,
+device_fp, segment_no, first_seq, entry count, head)`; the head commits to
+the entries. A reader refuses trailing bytes and non-canonical encodings.
+Notes made while locked are `postcard((PendingNote { time, event, ok, extra
+(<= 24 bytes) }, sig))`, signed with the standby key (context
+`secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
+they cannot carry an item or collection id. Built in
+`vault-core::actlog`; `vaultd` does not write them yet.
+
 ## 9. Test vectors
 
 `vault-core` pins a golden file built from a deterministic random source (`golden_file_is_stable`): any change to its length or SHA-256 is a format change. The same file as written with a v1 body is kept in `src/testdata/body-v1.svault` and must keep opening (`body_v1_files_still_open`). Still to add as standalone hex vectors:
