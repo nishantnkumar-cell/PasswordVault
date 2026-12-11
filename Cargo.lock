@@ -7682,10 +7682,13 @@ dependencies = [
 name = "vault-mobile"
 version = "0.2.0"
 dependencies = [
+ "data-encoding",
  "getrandom 0.4.3",
  "p256 0.14.0",
  "pgp",
+ "postcard",
  "rand 0.8.8",
+ "serde",
  "sha2 0.11.1",
  "ssh-key",
  "thiserror 2.0.21",

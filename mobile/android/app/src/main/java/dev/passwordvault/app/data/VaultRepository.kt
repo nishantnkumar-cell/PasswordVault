@@ -8,6 +8,9 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +30,8 @@ import uniffi.vault_mobile.MobileException
 import uniffi.vault_mobile.PasskeyIdentity
 import uniffi.vault_mobile.PasskeyMade
 import uniffi.vault_mobile.PasskeySigned
+import uniffi.vault_mobile.SharedInfo
+import uniffi.vault_mobile.SharingCard
 import uniffi.vault_mobile.SlotInfo
 import uniffi.vault_mobile.TotpCode
 import uniffi.vault_mobile.VaultSession
@@ -51,6 +56,8 @@ data class SyncStatus(
 )
 
 /** The state of cloud sync, for Settings. `server` is null when it is off. */
+data class SharedStatus(val busy: Boolean = false, val error: String? = null)
+
 data class CloudStatus(
     val server: String? = null,
     val busy: Boolean = false,
@@ -95,6 +102,24 @@ class VaultRepository(private val context: Context) {
 
     private val _cloud = MutableStateFlow(CloudStatus())
     val cloud: StateFlow<CloudStatus> = _cloud.asStateFlow()
+
+    private val sharedDir = File(context.filesDir, "shared")
+
+    /** One shared collection syncs at a time. Taken before [lock], never inside it. */
+    private val sharedLock = Mutex()
+
+    private val _shared = MutableStateFlow<List<SharedInfo>>(emptyList())
+
+    /** The shared collections this person belongs to (docs/sharing.md). */
+    val shared: StateFlow<List<SharedInfo>> = _shared.asStateFlow()
+
+    private val _sharedItems = MutableStateFlow<Map<String, List<ItemSummary>>>(emptyMap())
+
+    /** The items of each shared collection that could be opened, by collection ID. */
+    val sharedItems: StateFlow<Map<String, List<ItemSummary>>> = _sharedItems.asStateFlow()
+
+    private val _sharedStatus = MutableStateFlow(SharedStatus())
+    val sharedStatus: StateFlow<SharedStatus> = _sharedStatus.asStateFlow()
 
     /** Bumped on every change so open detail screens reload. */
     private val _revision = MutableStateFlow(0L)
@@ -196,12 +221,15 @@ class VaultRepository(private val context: Context) {
             syncFolderNow()
             // The vault is usable at once; the network can take its time.
             cloudSyncInBackground()
+            sharedSyncInBackground()
+            startLive()
         }
 
     private fun afterOpen() {
         val s = session ?: return
         val gen = s.generation().toLong()
         if (gen > settings.highestGeneration) settings.highestGeneration = gen
+        loadShared(s)
         reloadItems()
         _state.value = VaultState.Unlocked
     }
@@ -213,9 +241,12 @@ class VaultRepository(private val context: Context) {
     }
 
     fun lock() {
+        stopLive()
         session?.destroy()
         session = null
         _items.value = emptyList()
+        _shared.value = emptyList()
+        _sharedItems.value = emptyMap()
         refreshState()
     }
 
@@ -225,17 +256,28 @@ class VaultRepository(private val context: Context) {
 
     private fun reloadItems() {
         _items.value = session?.items().orEmpty()
+        reloadShared()
         _revision.update { it + 1 }
     }
 
-    fun item(id: String): ItemDetail? = try {
-        session?.item(id)
+    private fun reloadShared() {
+        val s = session ?: return
+        val list = s.sharedList()
+        _shared.value = list
+        _sharedItems.value = list.filter { it.error == null }.associate { it.id to runCatching { s.sharedItems(it.id) }.getOrDefault(emptyList()) }
+    }
+
+    /** [collection] is a shared collection's ID, or null for the person's own vault. */
+    fun item(id: String, collection: String? = null): ItemDetail? = try {
+        if (collection == null) session?.item(id) else session?.sharedItem(collection, id)
     } catch (e: MobileException.NotFound) {
         null
     }
 
-    fun totp(id: String): TotpCode? =
-        session?.totp(id, (System.currentTimeMillis() / 1000).toULong())
+    fun totp(id: String, collection: String? = null): TotpCode? {
+        val now = (System.currentTimeMillis() / 1000).toULong()
+        return if (collection == null) session?.totp(id, now) else session?.sharedTotp(collection, id, now)
+    }
 
     fun loginsFor(domain: String): List<ItemSummary> = session?.loginsFor(domain).orEmpty()
 
@@ -325,9 +367,14 @@ class VaultRepository(private val context: Context) {
     }
 
     /** Create (`id` null) or update an item; returns its ID. */
-    suspend fun save(id: String?, edit: ItemEdit): String = withContext(Dispatchers.IO) {
+    suspend fun save(id: String?, edit: ItemEdit, collection: String? = null): String = withContext(Dispatchers.IO) {
         lock.withLock {
             val s = session ?: throw IllegalStateException("locked")
+            if (collection != null) {
+                val newId = s.sharedSaveItem(collection, id, edit)
+                persistShared(s, collection)
+                return@withContext newId
+            }
             mergeFolder(s, null)
             val newId = s.saveItem(id, edit)
             persist(s)
@@ -375,9 +422,14 @@ class VaultRepository(private val context: Context) {
         return s.passkeySign(itemId, rpId, clientDataHash, verified)
     }
 
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+    suspend fun delete(id: String, collection: String? = null) = withContext(Dispatchers.IO) {
         lock.withLock {
             val s = session ?: return@withLock
+            if (collection != null) {
+                s.sharedDeleteItem(collection, id)
+                persistShared(s, collection)
+                return@withLock
+            }
             mergeFolder(s, null)
             s.deleteItem(id)
             persist(s)
@@ -432,6 +484,7 @@ class VaultRepository(private val context: Context) {
     suspend fun syncNow(password: String? = null) {
         syncFolderNow(password)
         syncCloudNow(password)
+        syncSharedNow()
     }
 
     private suspend fun syncFolderNow(password: String? = null) = withContext(Dispatchers.IO) {
@@ -629,12 +682,167 @@ class VaultRepository(private val context: Context) {
         }
     }
 
+
+    // ---- shared collections ---------------------------------------------------
+
+    private fun sharedFile(id: String) = File(sharedDir, "$id.svault")
+
+    /** Open the stored copy of every collection in the vault's list. */
+    private fun loadShared(s: VaultSession) {
+        for (c in s.sharedList()) {
+            val f = sharedFile(c.id)
+            if (f.exists()) runCatching { s.sharedLoad(c.id, f.readBytes()) }
+        }
+    }
+
+    /** Write a collection's file, then sync it in the background. Takes [lock]'s place: call inside it. */
+    private fun persistShared(s: VaultSession, id: String) {
+        writeShared(id, s.sharedBytes(id))
+        reloadItems()
+        sharedSyncInBackground()
+    }
+
+    private fun writeShared(id: String, bytes: ByteArray) {
+        sharedDir.mkdirs()
+        val f = sharedFile(id)
+        val tmp = File(sharedDir, "$id.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(f)) {
+            f.delete()
+            check(tmp.renameTo(f)) { "could not save the shared collection" }
+        }
+    }
+
+    private fun sharedSyncInBackground() {
+        if (session?.sharedList()?.isNotEmpty() == true) scope.launch { runCatching { syncSharedNow() } }
+    }
+
+    /** Merge every shared collection with the server's copy and upload what it lacks. */
+    suspend fun syncSharedNow() = withContext(Dispatchers.IO) {
+        sharedLock.withLock {
+            val s = session ?: return@withLock
+            val ids = s.sharedList().map { it.id }
+            if (ids.isEmpty()) return@withLock
+            _sharedStatus.update { it.copy(busy = true) }
+            var error: String? = null
+            for (id in ids) {
+                try {
+                    val r = s.sharedSync(id)
+                    lock.withLock {
+                        if (session !== s) return@withLock
+                        if (r.changed) writeShared(id, s.sharedBytes(id))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (session === s) error = e.message
+                }
+            }
+            if (session === s) {
+                reloadItems()
+                _sharedStatus.value = SharedStatus(busy = false, error = error)
+            }
+        }
+    }
+
+    /** This person's card for a collection's owner; makes the identity first if needed. */
+    suspend fun sharingCard(name: String?): SharingCard = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            val had = s.sharingName() != null
+            val card = s.sharingCard(name)
+            if (!had) persist(s)
+            card
+        }
+    }
+
+    fun sharingName(): String? = session?.sharingName()
+
+    /** Join a shared collection with the owner's invite link. */
+    suspend fun joinShared(link: String): SharedInfo = withContext(Dispatchers.IO) {
+        sharedLock.withLock {
+            lock.withLock {
+                val s = session ?: throw IllegalStateException("locked")
+                val info = s.sharedJoin(link, deviceName())
+                writeShared(info.id, s.sharedBytes(info.id))
+                persist(s)
+                info
+            }
+        }
+    }
+
+    /** Leave a collection you are a member of (an owner deletes it on a computer). */
+    suspend fun leaveShared(id: String) = withContext(Dispatchers.IO) {
+        sharedLock.withLock {
+            lock.withLock {
+                val s = session ?: throw IllegalStateException("locked")
+                s.sharedLeave(id)
+                sharedFile(id).delete()
+                persist(s)
+            }
+        }
+    }
+
+    /** Move one of the person's own items into a collection, or one of its items out of it. */
+    suspend fun moveShared(itemId: String, collection: String, into: Boolean) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            if (into) s.sharedMoveIn(collection, itemId) else s.sharedMoveOut(collection, itemId)
+            writeShared(collection, s.sharedBytes(collection))
+            persist(s)
+            sharedSyncInBackground()
+        }
+    }
+
+    // ---- live updates ---------------------------------------------------------
+
+    private var live: Job? = null
+
+    /**
+     * Keep the open vault current without a manual refresh: while it is
+     * unlocked and the app is showing, ask the server every
+     * [Settings.liveSyncSeconds] seconds whether anything changed. The server
+     * answers "unchanged" without sending the file, so a quiet vault costs
+     * a few hundred bytes per check. The sync server has no push channel
+     * (a phone would need Google's or Apple's push service for that), so
+     * this is polling.
+     */
+    @Synchronized
+    fun startLive() {
+        if (live?.isActive == true || session == null) return
+        live = scope.launch {
+            while (isActive && session != null) {
+                val every = settings.liveSyncSeconds
+                if (every <= 0) { delay(IDLE_CHECK_MS); continue }
+                delay(every * 1000L)
+                if (session == null || !foreground) continue
+                runCatching { syncCloudNow() }
+                runCatching { syncSharedNow() }
+            }
+        }
+    }
+
+    @Synchronized
+    fun stopLive() {
+        live?.cancel()
+        live = null
+    }
+
+    @Volatile private var foreground = true
+
+    /** The app came to or left the foreground (called from the process lifecycle). */
+    fun setForeground(on: Boolean) {
+        foreground = on
+        if (on) startLive()
+    }
+
     // ---- reset ------------------------------------------------------------------
 
     /** Remove the vault from this phone (the synced copy is left alone). */
     fun removeFromDevice() {
         leaveCloud()
         lock()
+        sharedDir.deleteRecursively()
         quickUnlock.disable()
         file.delete()
         settings.syncUri = null
@@ -643,5 +851,6 @@ class VaultRepository(private val context: Context) {
 
     companion object {
         const val FULL_UNLOCK_EVERY_MS = 14L * 24 * 60 * 60 * 1000
+        private const val IDLE_CHECK_MS = 5_000L
     }
 }

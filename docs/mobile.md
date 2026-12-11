@@ -31,6 +31,10 @@ on a phone opens on a computer and the other way round.
 | `generate_password`, `generate_styled`, `password_strength` | The generator: random characters, three random words or Apple style (vault-core `generator::Style`), and its strength in bits |
 | `preview_totp`, `code_label`, `VaultSession::add_code` | One-time codes: check a setup key, read the issuer and account from an `otpauth://` link, and add a code to a login or a new login from the Codes screen |
 | `host_of` | Helper for the editor |
+| `VaultSession::change_password`, `new_recovery_code`, `remove_slot`, `revoke_others` | Unlock methods (iOS **Settings > Unlock Methods**). `revoke_others` rotates the vault key ([format.md section 6.4](format.md)), keeps the password slots the password opens and adds a new recovery slot. New slots are test-unlocked before they are kept |
+| `VaultSession::sharing_card`, `shared_list`, `shared_load`, `shared_join`, `shared_sync`, `shared_items`, `shared_item`, `shared_save_item`, `shared_delete_item`, `shared_move_in`, `shared_move_out`, `shared_leave` | Shared collections ([sharing.md](sharing.md)): a member's device. `src/shared.rs` |
+| `VaultSession::import_export` | Bitwarden JSON or a browser / Apple Passwords CSV, through `vault-import` (format chosen by the first character) |
+
 | `VaultSession::change_password`, `new_recovery_code`, `remove_slot`, `revoke_others` | Unlock methods (iOS **Settings > Unlock Methods**, Android **Settings > Unlock methods**). `revoke_others` rotates the vault key ([format.md section 6.4](format.md)), keeps the password slots the password opens and adds a new recovery slot. New slots are test-unlocked before they are kept |
 | `VaultSession::import_export` | (iOS **Settings > Import**, Android **Settings > Import from another app**) Bitwarden JSON or a browser / Apple Passwords CSV, through `vault-import` (format chosen by the first character) |
 | `VaultSession::key_public`, `generate_ssh_key` | Public half and fingerprint of an SSH (`ssh-key`) or OpenPGP (`pgp`) key item; a new Ed25519 or ECDSA P-256 SSH key. Private keys never cross into Swift or Kotlin |
@@ -116,8 +120,12 @@ extension (`Shared/CloudAccess.swift`), and the last server version and a
 "has changes" flag in the App Group's preferences. It syncs when unlocked,
 on returning to the foreground, on pull to refresh and Sync Now, and
 uploads after each save. The AutoFill extension only marks changes; the app
-uploads them. There is no live push: a change made elsewhere arrives the
-next time the app syncs. `NSLocalNetworkUsageDescription` lets it reach a
+uploads them. There is no push channel on the server (a phone would need
+Apple's or Google's push service, and with it a developer account or a
+third party), so **live updates** are a check every 30 s (Settings: 15 s, 30 s,
+1 minute, 5 minutes or off) while the app is open, unlocked and in the
+foreground: a conditional request the server answers "unchanged" without the
+file, then the usual merge. The same check covers each shared collection. `NSLocalNetworkUsageDescription` lets it reach a
 server on the home network.
 
 **Android** keeps the same text encrypted (AES-GCM) under an Android

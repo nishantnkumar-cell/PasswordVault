@@ -159,7 +159,7 @@ the server, so everyone else loses it.
 | Sharing page and `vault share` | Yes | Yes | Yes |
 | Starting `vault-sync` | `systemctl --user enable --now vault-sync` (or the system unit next to `vaultd@`) | A shortcut in the Startup folder | `vault-sync &` in Terminal |
 | Where collections are kept | Next to the vault file, in `shared/` | The same | The same |
-| iPhone, iPad, Android | Cannot join a shared collection yet | | |
+| iPhone, iPad, Android | Join with an invite link, read, edit, move items, leave ([chapter 14](14-phone-apps.md#shared-collections)); cannot make a collection or change its people | | |
 
 ## Troubleshooting
 

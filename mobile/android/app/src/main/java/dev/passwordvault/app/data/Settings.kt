@@ -34,6 +34,14 @@ class Settings(context: Context) : CloudBookkeeping.Store {
         get() = prefs.getBoolean(KEY_DYNAMIC, false)
         set(v) = prefs.edit().putBoolean(KEY_DYNAMIC, v).apply()
 
+    /**
+     * While the app is open and unlocked, check the sync server for changes
+     * this often. 0 = only when you sync by hand, unlock or save.
+     */
+    var liveSyncSeconds: Int
+        get() = prefs.getInt(KEY_LIVE, 30)
+        set(v) = prefs.edit().putInt(KEY_LIVE, v).apply()
+
     /** The synced copy in a cloud folder, picked through the system file picker. */
     var syncUri: Uri?
         get() = prefs.getString(KEY_SYNC, null)?.let(Uri::parse)
@@ -94,6 +102,7 @@ class Settings(context: Context) : CloudBookkeeping.Store {
 
     private companion object {
         const val KEY_DEVICE = "device_id"
+        const val KEY_LIVE = "live_sync_seconds"
         const val KEY_AUTOLOCK = "autolock_seconds"
         const val KEY_CLIPBOARD = "clipboard_seconds"
         const val KEY_DYNAMIC = "dynamic_color"

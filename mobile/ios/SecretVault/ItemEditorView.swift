@@ -36,6 +36,8 @@ struct ItemEditorView: View {
     let id: String?
     let kind: Kind
     let existing: ItemDetail?
+    /// A shared collection's ID; nil for the person's own vault.
+    let collection: String?
     let onDone: (String?) -> Void
     /// Fills a new login from a code-setup link.
     let setup: CodeSetup?
@@ -60,10 +62,11 @@ struct ItemEditorView: View {
     @State private var error: String?
     @State private var loaded = false
 
-    init(id: String?, kind: Kind, existing: ItemDetail?, setup: CodeSetup? = nil, onDone: @escaping (String?) -> Void) {
+    init(id: String?, kind: Kind, existing: ItemDetail?, collection: String? = nil, setup: CodeSetup? = nil, onDone: @escaping (String?) -> Void) {
         self.id = id
         self.kind = existing?.kind ?? kind
         self.existing = existing
+        self.collection = collection
         self.setup = setup
         self.onDone = onDone
     }
@@ -298,7 +301,7 @@ struct ItemEditorView: View {
             notes: notes
         )
         do {
-            onDone(try vault.save(id: id, edit: edit))
+            onDone(try vault.save(id: id, edit: edit, collection: collection))
         } catch {
             self.error = describe(error)
         }
