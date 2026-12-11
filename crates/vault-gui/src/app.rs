@@ -677,6 +677,10 @@ struct KeyForm {
     confirm: bool,
 }
 
+/// Shown while the classic OpenPGP choice is picked.
+const CLASSIC_PGP_WARNING: &str = "Not quantum-safe: messages encrypted to this key could be \
+     read by a future quantum computer.";
+
 impl KeyForm {
     fn new(pgp: bool) -> KeyForm {
         KeyForm {
@@ -685,7 +689,7 @@ impl KeyForm {
             ecdsa: false,
             name: String::new(),
             email: String::new(),
-            post_quantum: false,
+            post_quantum: true,
             confirm: true,
         }
     }
@@ -2780,6 +2784,16 @@ impl App {
                     item.kind.label()
                 };
                 ui.label(RichText::new(kind).size(13.0).color(theme::MUTED));
+                if let Some(why) = vault_ipc::not_quantum_safe(item.kind, key.as_deref()) {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {why}", vault_ipc::NOT_QUANTUM_SAFE))
+                                .small()
+                                .color(theme::MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
             });
         };
         if w < 520.0 {
@@ -3704,17 +3718,18 @@ impl App {
         let choices: [(bool, &str, &str); 2] = if f.pgp {
             [
                 (
-                    false,
-                    "Classic (recommended)",
-                    "Ed25519 and Curve25519 (OpenPGP v4). Works with GnuPG, Thunderbird \
-                     and every current OpenPGP program.",
+                    true,
+                    "Post-quantum (recommended)",
+                    "ML-DSA-65 + Ed25519 and ML-KEM-768 + X25519 (OpenPGP v6, RFC 9980). \
+                     Protects secrets against future quantum computers, but GnuPG 2.4 and \
+                     many mail programs can't use it yet.",
                 ),
                 (
-                    true,
-                    "Post-quantum",
-                    "ML-DSA-65 + Ed25519 and ML-KEM-768 + X25519 (OpenPGP v6). Protects \
-                     secrets against future quantum computers, but GnuPG 2.4 and most \
-                     mail programs can't use it yet.",
+                    false,
+                    "Classic (not quantum-safe)",
+                    "Ed25519 and Curve25519 (OpenPGP v4). Works with GnuPG, Thunderbird \
+                     and every current OpenPGP program. Choose it only for people whose \
+                     software can't use post-quantum keys.",
                 ),
             ]
         } else {
@@ -3742,6 +3757,13 @@ impl App {
             ui.indent(name, |ui| {
                 ui.label(RichText::new(about).small().color(theme::MUTED));
             });
+        }
+        if f.pgp && !f.post_quantum {
+            ui.label(
+                RichText::new(CLASSIC_PGP_WARNING)
+                    .small()
+                    .color(theme::WARN),
+            );
         }
         ui.add_space(10.0);
         ui.checkbox(&mut f.confirm, "Ask before each use");
@@ -3991,11 +4013,7 @@ impl App {
                         });
                         ui.label(RichText::new(about).small().color(theme::MUTED));
                         if let Some(w) = &s.warning {
-                            ui.label(
-                                RichText::new(format!("Not post-quantum: {w}"))
-                                    .small()
-                                    .color(theme::WARN),
-                            );
+                            ui.label(RichText::new(w.as_str()).small().color(theme::WARN));
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4829,12 +4847,20 @@ mod tests {
         f.name = "Alex Example".into();
         assert_eq!(f.user_id().unwrap(), "Alex Example");
         f.email = "alex@example.com".into();
-        f.post_quantum = true;
         f.confirm = false;
+        // Post-quantum unless the person picks classic.
         assert!(matches!(
             f.to_request(),
             Ok(Request::GeneratePgpKey { title, user_id, post_quantum: true, confirm: false })
                 if title == "Alex Example" && user_id == "Alex Example <alex@example.com>"
+        ));
+        f.post_quantum = false;
+        assert!(matches!(
+            f.to_request(),
+            Ok(Request::GeneratePgpKey {
+                post_quantum: false,
+                ..
+            })
         ));
         for bad in [
             "alex",

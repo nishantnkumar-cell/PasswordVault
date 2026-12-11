@@ -167,6 +167,16 @@ pub enum Factor {
     },
 }
 
+/// Starts a [`Factor::PasswordTpm`] blob made on Windows by early versions:
+/// the secret wrapped with a TPM RSA key whose public half is in the file, so
+/// a quantum computer could unwrap it. Such slots are kept and parsed (so
+/// sync does not lose them) but no longer unlock.
+pub const OLD_WIN_TPM_MAGIC: &[u8] = b"VWTPM1";
+
+/// How every slot list (desktop, CLI, phones) names an old Windows TPM slot.
+pub const OLD_WIN_TPM_SLOT: &str =
+    "Old Windows Hello slot, no longer used: remove it and set up Windows Hello again";
+
 /// TPM PCR policy for a [`Factor::PasswordTpm`] slot.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PcrPolicy {
@@ -177,6 +187,11 @@ pub struct PcrPolicy {
 }
 
 impl Factor {
+    /// An old Windows TPM slot ([`OLD_WIN_TPM_MAGIC`]), which no longer unlocks.
+    pub fn is_old_windows_tpm(&self) -> bool {
+        matches!(self, Factor::PasswordTpm { blob, .. } if blob.starts_with(OLD_WIN_TPM_MAGIC))
+    }
+
     /// Daily-use factors always include the password.
     pub fn is_daily_use(&self) -> bool {
         matches!(

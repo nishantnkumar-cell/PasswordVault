@@ -305,11 +305,11 @@ slot from each system.
   no longer open the vault. Unlock with your password and another method,
   remove the phone method and add the phone again.
 
-**A Windows TPM slot says "Not post-quantum"**
-The slot was added before Windows TPM slots were sealed inside the TPM. It
-still works, but a copy of the vault file is then only protected by your
-password against a future quantum computer. Add the TPM again and remove or
-revoke the old slot, as in
+**A Windows TPM slot says "Old Windows Hello slot, no longer used"**
+The slot was added by a very early version, before Windows TPM slots were
+sealed inside the TPM. It no longer unlocks the vault, because a future
+quantum computer could break it. Unlock with your master password or
+recovery code, add the TPM again and remove or revoke the old slot, as in
 [Post-quantum protection](02-unlocking.md#post-quantum-protection).
 
 **"no usable TPM 2.0" on Windows**
