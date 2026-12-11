@@ -40,7 +40,7 @@ import { DurableObject } from "cloudflare:workers";
 
 /** Bumped whenever this file changes, so `vault cloud status` can tell that
  * the deployed server is older than the program's copy. */
-const REVISION = 2;
+const REVISION = 3;
 
 /** Largest vault file accepted. Vaults with thousands of items are < 1 MiB. */
 const MAX_FILE = 4 * 1024 * 1024;
@@ -61,6 +61,18 @@ const SEEN_EVERY_MS = 60 * 60 * 1000;
 const ID_RE = /^[0-9a-f]{32}$/;
 const DEVICE_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43,128}$/;
+
+/** Set on every answer to a request whose device token (or admin key and new
+ * mailbox, or join ticket) was accepted. The self-hosted TLS front
+ * (crates/vault-sync-front) trusts only such connections when it is full, and
+ * strips the header before the answer leaves the server. */
+const AUTHENTICATED = "x-vault-authenticated";
+
+/** @param {Response} res */
+function authenticated(res) {
+  res.headers.set(AUTHENTICATED, "1");
+  return res;
+}
 
 /**
  * @typedef {object} Env
@@ -312,7 +324,7 @@ export class Mailbox extends DurableObject {
         this.setMeta("created", String(Date.now()));
       });
       this.addDevice(id, deviceName(req.headers.get("x-device-name")), await sha256hex(token));
-      return json({ device: id }, 201);
+      return authenticated(json({ device: id }, 201));
     }
     if (!exists) return text(401, "unknown mailbox or wrong token");
 
@@ -332,14 +344,20 @@ export class Mailbox extends DurableObject {
       }
       const id = randomHex(8);
       this.addDevice(id, deviceName(req.headers.get("x-device-name")), tokenHash);
-      return json({ device: id }, 201);
+      return authenticated(json({ device: id }, 201));
     }
 
     // Same answer for "no such mailbox" and "wrong token", so the id alone
     // tells a stranger nothing.
     const me = await this.device(token);
     if (me === null) return text(401, "unknown mailbox or wrong token");
+    return authenticated(await this.serve(req, me, sub, arg));
+  }
 
+  /** A request from device `me`, whose token was checked.
+   * @param {Request} req @param {string} me @param {string} sub @param {string | undefined} arg
+   * @returns {Promise<Response>} */
+  async serve(req, me, sub, arg) {
     const version = this.version();
     switch (`${req.method} ${sub}`) {
       case "GET ":
