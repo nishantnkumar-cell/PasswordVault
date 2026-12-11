@@ -8,10 +8,10 @@ publish.workspace = true
 
 [dependencies]
 # aws-lc-rs only: it has the X25519MLKEM768 hybrid, ring does not.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 
 [dev-dependencies]
 # Only to check TLS 1.2 is refused.
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 # Only for the live check of the phone-passkey tunnel servers.
 webpki-roots = "1.0.12"
