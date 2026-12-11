@@ -27,11 +27,18 @@ to work yet.
   version the file can no longer be opened by versions before
   0.2.0-beta.2. Upgrade every device before syncing.
 
-### Panic lock signals (groundwork)
+### Panic lock
 
-- Nothing changes for you yet. The signed message format that panic lock
-  will use to lock your other devices is in the core library
-  ([format.md section 8.3](format.md#83-signals)).
+- **`vault panic`** locks this computer at once and forgets the quick
+  unlock key, so the next unlock needs the full password and key. It also
+  signs a lock for every other device that syncs the vault **through a
+  folder**: each one locks within seconds of seeing it, even when this
+  device is locked already (it signs with its standby key). `vault panic
+  --local` locks only this computer. See
+  [Panic lock](user-guide/10-sync.md#panic-lock).
+- Not yet: cloud sync and phones do not carry the lock, and the desktop app
+  has no panic button or hotkey. A device that is off or offline locks
+  only once it sees the signal.
 
 ### Device keys (groundwork)
 

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vault_core::KdfCost;
 use vault_core::item::{ItemData, UrlEntry};
@@ -2997,6 +2997,134 @@ fn devices_publish_signed_registry_records() {
     std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
     sync_now(&mut b);
     assert_eq!(devices(&mut b).len(), 1);
+}
+
+/// panic-lock.md 5.1, 5.2: a panic on one device locks the others through
+/// the sync folder, even when the sender is locked; replays and forged
+/// signals are refused.
+#[test]
+fn panic_on_one_device_locks_the_other() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let long = Duration::from_secs(600);
+    let mut a = C::new(&start(dir_a.path(), server::current_user(), long));
+    let Response::Initialized { token, .. } = a.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    a.token = Some(token);
+    set_sync(&mut a, Some(&synced));
+    a.ok(Request::Lock);
+    a.ok(Request::Unlock { method: pw() });
+    let mine = devices(&mut a);
+    assert_eq!(mine.len(), 1);
+    assert!(mine[0].this_device);
+    assert_eq!(mine[0].key_epoch, 0);
+    assert_eq!(mine[0].last_seen % 86_400, 0);
+    assert_eq!(mine[0].safety_code.len(), 29);
+
+    // Renames: refused when empty, too long or with control characters.
+    for bad in ["", "   ", "a\nb", &"x".repeat(65)] {
+        a.err(Request::DeviceRename { name: bad.into() });
+    }
+    a.ok(Request::DeviceRename {
+        name: "Work laptop".into(),
+    });
+    assert_eq!(devices(&mut a)[0].name, "Work laptop");
+    a.err(Request::DeviceRename {
+        name: "evil\u{202e}potpal".into(),
+    });
+    // The name stays across a lock, and the same day's unlock does not
+    // write the record again.
+    let before = std::fs::read(&synced).unwrap();
+    a.ok(Request::Lock);
+    a.ok(Request::Unlock { method: pw() });
+    assert_eq!(devices(&mut a)[0].name, "Work laptop");
+    assert_eq!(devices(&mut a)[0].key_epoch, 0);
+    assert_eq!(std::fs::read(&synced).unwrap(), before);
+
+    // A second device joins through the folder and publishes its own.
+    let mut b = C::new(&start(dir_b.path(), server::current_user(), long));
+    assert!(set_sync(&mut b, Some(&synced)).initialized);
+    let Response::Paired { token } = b.ok(Request::Pair {
+        client_name: "cli".into(),
+        scope: ClientScope::Full,
+        method: Some(pw()),
+    }) else {
+        unreachable!()
+    };
+    b.token = Some(token);
+    b.ok(Request::Lock);
+    b.ok(Request::Unlock { method: pw() });
+    sync_now(&mut a);
+    let seen_by_a = devices(&mut a);
+    assert_eq!(seen_by_a.len(), 2, "{seen_by_a:?}");
+    assert_eq!(seen_by_a.iter().filter(|d| d.this_device).count(), 1);
+    assert!(
+        seen_by_a
+            .iter()
+            .any(|d| d.name == "Work laptop" && d.this_device)
+    );
+    let seen_by_b = devices(&mut b);
+    assert_eq!(seen_by_b.len(), 2);
+    assert!(
+        seen_by_b
+            .iter()
+            .any(|d| d.name == "Work laptop" && !d.this_device)
+    );
+
+    // B is locked and panics: it can still sign with its standby key.
+    b.ok(Request::Lock);
+    let Response::Panicked { sent_to: Some(dir) } = b.ok(Request::Panic { all: true }) else {
+        panic!()
+    };
+    assert!(status(&mut a).unlocked);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while status(&mut a).unlocked {
+        assert!(Instant::now() < deadline, "A did not lock");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    a.ok(Request::Unlock { method: pw() });
+
+    // The same file again, a copy under a new name, and a forged one do
+    // nothing.
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(Path::new(&dir).join("copy.sig"), &bytes).unwrap();
+    let mut forged = bytes.clone();
+    let at = forged.len() - 10;
+    forged[at] ^= 1;
+    std::fs::write(Path::new(&dir).join("forged.sig"), &forged).unwrap();
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(status(&mut a).unlocked);
+    let Response::Activity(log) = a.ok(Request::Activity { limit: 50 }) else {
+        panic!()
+    };
+    let events: Vec<&str> = log.iter().map(|e| e.event.as_str()).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| **e == "panic-lock-received")
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert!(events.contains(&"panic-signal-refused"), "{events:?}");
+
+    // A local panic needs no sync and sends nothing.
+    let Response::Panicked { sent_to } = a.ok(Request::Panic { all: false }) else {
+        panic!()
+    };
+    assert!(sent_to.is_none());
+    assert!(!status(&mut a).unlocked);
 }
 
 /// A vault file opened with its password-only slot.

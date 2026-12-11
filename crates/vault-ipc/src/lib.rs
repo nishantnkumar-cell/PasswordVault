@@ -530,6 +530,11 @@ pub enum Request {
     /// Rename this device in the registry (at most 64 bytes, no control
     /// characters). Only a device can write its own record.
     DeviceRename { name: String },
+    /// Panic lock (docs/design/panic-lock.md): lock this device at once,
+    /// forget the quick unlock key so the next unlock needs the full
+    /// factors, and with `all` send a signed lock to every other device
+    /// (works while locked). Full clients only.
+    Panic { all: bool },
 }
 
 /// What a website asked about checking who the user is.
@@ -1068,6 +1073,9 @@ pub enum Response {
     Reused(Option<String>),
     /// What [`Request::Devices`] found.
     Devices(Vec<DeviceInfo>),
+    /// What [`Request::Panic`] did: this device is locked; `sent_to` names
+    /// where the signal for the other devices was written, if anywhere.
+    Panicked { sent_to: Option<String> },
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).

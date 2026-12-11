@@ -14,6 +14,7 @@ pub use vault_hw as hw;
 pub mod logind;
 #[cfg(target_os = "macos")]
 pub mod macsession;
+pub mod panic;
 pub mod passkeys;
 pub mod pgp;
 pub mod phishing;

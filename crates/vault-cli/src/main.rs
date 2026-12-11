@@ -120,6 +120,8 @@ BACKUPS
   backup FILE [--snapshot NAME] [--force]
                                save the encrypted vault file (or a snapshot) to FILE
   snapshots                    list the copies vaultd keeps before merges, imports and revokes
+  panic [--local]              lock now and forget quick unlock; without --local also lock
+                               every other device that syncs this vault (folder sync)
   devices                      this vault's devices: name, system, last seen, safety code
   devices rename NAME          rename this device
   activity [--last N]          what unlocked, read, exported or signed lately (no secrets)
@@ -1433,6 +1435,17 @@ fn main() {
             }
         }
         "devices" => devices(rest),
+        "panic" => {
+            let all = !rest.iter().any(|a| a == "--local");
+            match Client::connect().call(Request::Panic { all }) {
+                Response::Panicked { sent_to: Some(dir) } => println!(
+                    "Locked. The lock for your other devices is in {dir}; each locks when it sees it (seconds to minutes, only while it is on and syncing). Their next unlock needs the full password and key."
+                ),
+                _ => println!(
+                    "Locked. The next unlock needs the full password and key, not quick unlock."
+                ),
+            }
+        }
         "activity" => {
             let limit = flag_value(rest, "--last")
                 .and_then(|n| n.parse().ok())
