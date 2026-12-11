@@ -111,7 +111,7 @@ pub fn random_mailbox() -> Result<String> {
 /// A server address this program talks to: `https://`, or plain `http://` to
 /// this computer only (`wrangler dev`, tests).
 pub fn is_server_address(s: &str) -> bool {
-    if s.contains(char::is_whitespace) || s.contains(['#', '\\']) {
+    if s.contains(|c: char| c.is_whitespace() || c.is_control()) || s.contains(['#', '\\']) {
         return false;
     }
     let (rest, plain) = match (s.strip_prefix("https://"), s.strip_prefix("http://")) {
@@ -311,6 +311,9 @@ impl JoinLink {
         if fingerprint.is_some_and(|f| !is_fingerprint(f)) {
             return Err(bad());
         }
+        // `to_link` writes the server without a closing slash, so read it
+        // the same way: one address, one link.
+        let base = base.trim_end_matches('/');
         if !is_server_address(base) {
             return Err(bad());
         }
@@ -979,6 +982,24 @@ pub fn worker_url(worker: &str, subdomain: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Found by the `sync_wire` fuzz target: a link whose server ended in a
+    /// slash was read with the slash, and written back without it.
+    #[test]
+    fn join_links_read_back_the_same_way_they_are_written() {
+        let mailbox = "00112233445566778899aabbccddeeff";
+        let ticket = "t".repeat(43);
+        for server in ["https://sync.example.com", "https://sync.example.com/"] {
+            let link = super::JoinLink::parse(&format!("{server}/join#v1.{mailbox}.{ticket}"))
+                .expect("a valid link");
+            assert_eq!(link.server, "https://sync.example.com");
+            let again = super::JoinLink::parse(&link.to_link()).expect("round trip");
+            assert!(again == link);
+        }
+        // Control characters never belong in an address.
+        let bad = format!("https://sync\u{0}.example.com/join#v1.{mailbox}.{ticket}");
+        assert!(super::JoinLink::parse(&bad).is_err());
+    }
+
     /// Cloudflare reports a missing `workers.dev` subdomain as an error: the
     /// user must still be told what to do about it.
     #[test]
