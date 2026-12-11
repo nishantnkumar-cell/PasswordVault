@@ -18,11 +18,13 @@ to work yet.
 
 - `vaultd` now makes this device's keys at the first unlock after the
   upgrade: a device key, sealed under the vault key and, where there is one,
-  the TPM (Linux, Windows) or Secure Enclave (Mac), and a standby key in
-  `vaultd`'s private state folder (`device-key`, `standby-key`). After a
-  revoke the device key is sealed again under the new vault key. A key file
-  that no longer opens, or that claims less protection than this device
-  chose, is replaced with new keys. Nothing else uses them yet.
+  the TPM (Linux, Windows; not yet the Mac's Secure Enclave), and a
+  standby key in `vaultd`'s private state folder (`device-key`,
+  `standby-key`). After a revoke, or a sync that takes a newer vault key,
+  the device key is sealed again under the new vault key. A key file that
+  no longer opens, or claims less protection than this device chose, is
+  replaced; when the TPM just fails to answer, nothing is replaced and the
+  next unlock tries again. Nothing else uses these keys yet.
 
 - Nothing changes for you yet. The core library can now make the per-device
   keys that device management, panic lock and the activity log will use:

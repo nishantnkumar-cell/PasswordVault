@@ -287,7 +287,11 @@ impl Store {
 
     /// Write a raw state file atomically, readable only by this user.
     pub fn write_state(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        write_atomic(&self.state_dir.join(name), bytes)
+        let path = self.state_dir.join(name);
+        // A leftover temporary file (or something planted in its place) is
+        // removed, so the new one is created with this user's mode only.
+        let _ = fs::remove_file(path.with_extension("tmp"));
+        write_atomic(&path, bytes)
     }
 
     /// The synced copy's path, if sync is on.

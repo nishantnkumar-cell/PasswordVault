@@ -714,8 +714,10 @@ impl Daemon {
         self.vault = Some(v);
         // The prompt may have stayed open for a long time.
         self.last_activity = Instant::now();
+        self.enrol_device();
         self.sync_now(None, true);
         self.sync_shared(true);
+        self.reseal_device_key();
         Ok(Response::Ok)
     }
 
@@ -1795,18 +1797,23 @@ impl Daemon {
         self.parked = None;
         self.quick_until = (self.quick_hours > 0)
             .then(|| SystemTime::now() + Duration::from_secs(u64::from(self.quick_hours) * 3600));
+        // The device key opens under the vault key it was sealed with, so it
+        // is opened before a merge can take a newer key; the save after
+        // such a merge seals it again.
+        self.enrol_device();
         self.sync_now(Some(method), true);
         self.sync_shared(true);
-        self.enrol_device();
+        self.reseal_device_key();
     }
 
-    /// The hardware that protects this device's key files: the TPM (Linux,
-    /// Windows) or Secure Enclave (macOS) when there is one, else nothing.
+    /// The hardware that protects this device's key files: the TPM on Linux
+    /// and Windows when there is one, else nothing. The Mac's Secure Enclave
+    /// is not used for these files yet: its helper may ask for Touch ID,
+    /// which must not happen at every unlock.
     fn device_hw_kind(&self) -> HwKind {
         match &self.hw.tpm {
-            None => HwKind::None,
-            Some(_) if cfg!(target_os = "macos") => HwKind::SecureEnclave,
-            Some(_) => HwKind::Tpm,
+            Some(_) if !cfg!(target_os = "macos") => HwKind::Tpm,
+            _ => HwKind::None,
         }
     }
 
@@ -1824,6 +1831,11 @@ impl Daemon {
             {
                 return (kind, blob, Some(ProtectedKey::new(*s)));
             }
+            eprintln!(
+                "vaultd: the TPM could not seal this device's key; it is kept with file permissions only, and the TPM is tried again at the next unlock"
+            );
+            self.store
+                .log_activity("device-key-no-tpm", "vaultd", false);
         }
         (HwKind::None, Vec::new(), None)
     }
@@ -1837,26 +1849,42 @@ impl Daemon {
         Some(ProtectedKey::new(*k.expose()))
     }
 
-    /// Open this device's key, or make the device and standby keys on the
-    /// first unlock after upgrade (device-management.md 4.1). A key file
-    /// that no longer opens (the vault key changed while this device was
-    /// away, or the hardware secret is gone) is replaced by new keys. Never
-    /// fails the unlock.
-    fn enrol_device(&mut self) {
-        let Some(v) = self.vault.as_ref() else { return };
-        let epoch = v.key_epoch();
-        let expected = HwKind::from_u8(
+    fn expected_kind(&self, name: &str) -> HwKind {
+        HwKind::from_u8(
             self.store
-                .read_state("device-hw")
+                .read_state(name)
                 .and_then(|b| b.first().copied())
                 .unwrap_or(0),
         )
-        .unwrap_or(HwKind::None);
+        .unwrap_or(HwKind::None)
+    }
+
+    /// Open this device's key, or make the device and standby keys on the
+    /// first unlock after upgrade (device-management.md 4.1). Keys are
+    /// replaced only when their file definitely does not belong here (another
+    /// vault or device, a downgraded or broken file, or a vault key that
+    /// changed while this device was away); when the TPM merely fails to
+    /// answer, nothing is replaced and the next unlock tries again. Never
+    /// fails the unlock.
+    fn enrol_device(&mut self) {
+        if self.vault.is_none() || self.device_key.is_some() {
+            return;
+        }
+        let expected = self.expected_kind("device-hw");
+        let mut renew = true;
         if let Some(file) = self.store.read_state("device-key") {
             let blob = vault_core::device::device_seed_info(&file)
                 .map(|i| i.hw_blob)
                 .unwrap_or_default();
             let mut hw = self.unseal_hw(expected, &blob);
+            if expected != HwKind::None && hw.is_none() && !blob.is_empty() {
+                // The TPM did not answer: leave the files for next time.
+                eprintln!(
+                    "vaultd: the TPM did not unseal this device's key; trying again at the next unlock"
+                );
+                return;
+            }
+            let Some(v) = self.vault.as_ref() else { return };
             let opened = match &mut hw {
                 Some(p) => p.with(|k| v.open_device_key(&file, self.device, expected, Some(k))),
                 None => v.open_device_key(&file, self.device, expected, None),
@@ -1864,32 +1892,92 @@ impl Daemon {
             if let Ok(key) = opened {
                 self.device_key = Some(DeviceKeyState {
                     key,
-                    epoch,
+                    epoch: v.key_epoch(),
                     kind: expected,
                     blob,
                     hw_secret: hw,
                 });
+                renew = false;
+            } else {
+                self.store
+                    .log_activity("device-key-renewed", "vaultd", false);
+            }
+        }
+        if renew {
+            if let Err(err) = self.make_device_keys() {
+                eprintln!("vaultd: could not make this device's keys: {err}");
+            }
+            return;
+        }
+        // The standby key is checked on its own: a crash while writing, or a
+        // broken file, gets a new standby key without touching the device key.
+        if self.open_standby().is_none() {
+            let s_kind = self.expected_kind("standby-hw");
+            let s_blob = self
+                .store
+                .read_state("standby-key")
+                .and_then(|f| vault_core::device::standby_seed_info(&f).ok())
+                .map(|i| i.hw_blob)
+                .unwrap_or_default();
+            if s_kind != HwKind::None
+                && !s_blob.is_empty()
+                && self.unseal_hw(s_kind, &s_blob).is_none()
+            {
                 return;
             }
             self.store
-                .log_activity("device-key-renewed", "vaultd", false);
+                .log_activity("standby-key-renewed", "vaultd", false);
+            if let Err(err) = self.make_standby_key() {
+                eprintln!("vaultd: could not make this device's standby key: {err}");
+            }
         }
-        if let Err(err) = self.make_device_keys() {
-            eprintln!("vaultd: could not make this device's keys: {err}");
+        // A device that fell back to no TPM once tries to use it again.
+        if expected == HwKind::None && self.device_hw_kind() != HwKind::None {
+            self.upgrade_device_key_hw();
         }
     }
 
-    fn make_device_keys(&mut self) -> R<()> {
-        let v = self.vault.as_ref().ok_or("vault is locked")?;
-        let key = DeviceKey::generate(&mut OsRandom).map_err(e)?;
-        let (kind, blob, mut hw) = self.new_hw_secret();
-        let file = match &mut hw {
-            Some(p) => p.with(|k| {
-                v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, Some(k))
-            }),
-            None => v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, None),
+    /// The standby key, if its file opens with the protection recorded for it.
+    fn open_standby(&self) -> Option<StandbyKey> {
+        let f = self.store.read_state("standby-key")?;
+        let kind = self.expected_kind("standby-hw");
+        let blob = vault_core::device::standby_seed_info(&f).ok()?.hw_blob;
+        let mut hw = self.unseal_hw(kind, &blob);
+        match &mut hw {
+            Some(p) => {
+                p.with(|k| vault_core::device::open_standby_key(&f, self.device, kind, Some(k)))
+            }
+            None => vault_core::device::open_standby_key(&f, self.device, kind, None),
         }
-        .map_err(e)?;
+        .ok()
+    }
+
+    /// Seal the device key under the TPM after an earlier fallback.
+    fn upgrade_device_key_hw(&mut self) {
+        let (kind, blob, mut hw) = self.new_hw_secret();
+        if kind == HwKind::None {
+            return;
+        }
+        let (Some(v), Some(d)) = (self.vault.as_ref(), self.device_key.as_mut()) else {
+            return;
+        };
+        let Some(p) = hw.as_mut() else { return };
+        let Ok(file) =
+            p.with(|k| v.seal_device_key(&mut OsRandom, &d.key, self.device, kind, &blob, Some(k)))
+        else {
+            return;
+        };
+        if self.store.write_state("device-hw", &[kind as u8]).is_ok()
+            && self.store.write_state("device-key", &file).is_ok()
+        {
+            d.kind = kind;
+            d.blob = blob;
+            d.hw_secret = hw;
+            d.epoch = v.key_epoch();
+        }
+    }
+
+    fn make_standby_key(&mut self) -> R<()> {
         let standby = StandbyKey::generate(&mut OsRandom).map_err(e)?;
         let (s_kind, s_blob, mut s_hw) = self.new_hw_secret();
         let s_file = match &mut s_hw {
@@ -1913,14 +2001,29 @@ impl Daemon {
             ),
         }
         .map_err(e)?;
+        let w = |r: std::io::Result<()>| r.map_err(|err| err.to_string());
+        w(self.store.write_state("standby-hw", &[s_kind as u8]))?;
+        w(self.store.write_state("standby-key", &s_file))
+    }
+
+    fn make_device_keys(&mut self) -> R<()> {
+        let v = self.vault.as_ref().ok_or("vault is locked")?;
+        let key = DeviceKey::generate(&mut OsRandom).map_err(e)?;
+        let (kind, blob, mut hw) = self.new_hw_secret();
+        let file = match &mut hw {
+            Some(p) => p.with(|k| {
+                v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, Some(k))
+            }),
+            None => v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, None),
+        }
+        .map_err(e)?;
         // The expected protection is written first: a key file is only ever
         // opened with the kind this device chose, not what the file claims.
         let w = |r: std::io::Result<()>| r.map_err(|err| err.to_string());
-        w(self.store.write_state("standby-hw", &[s_kind as u8]))?;
-        w(self.store.write_state("standby-key", &s_file))?;
         w(self.store.write_state("device-hw", &[kind as u8]))?;
         w(self.store.write_state("device-key", &file))?;
         let epoch = v.key_epoch();
+        self.make_standby_key()?;
         self.device_key = Some(DeviceKeyState {
             key,
             epoch,

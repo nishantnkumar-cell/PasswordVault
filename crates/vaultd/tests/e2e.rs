@@ -2864,6 +2864,20 @@ fn device_keys_are_made_once_and_follow_the_vault_key() {
     assert_eq!(read("device-key"), resealed);
     assert_eq!(read("standby-key"), standby);
 
+    // A missing or broken standby key is replaced on its own; the device
+    // key stays.
+    std::fs::remove_file(state.join("standby-key")).unwrap();
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    assert_eq!(read("device-key"), resealed);
+    let new_standby = read("standby-key");
+    assert_ne!(new_standby, standby);
+    std::fs::write(state.join("standby-key"), b"broken").unwrap();
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    assert_eq!(read("device-key"), resealed);
+    assert!(standby_seed_info(&read("standby-key")).is_ok());
+
     // A file downgraded to "no hardware" is not accepted: new keys are made.
     let mut fake = resealed.clone();
     fake.truncate(8 + 16 + 8);
