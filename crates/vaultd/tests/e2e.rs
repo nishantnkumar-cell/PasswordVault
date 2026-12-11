@@ -351,6 +351,8 @@ fn full_lifecycle() {
     a.token = Some(at);
     assert!(a.err(Request::ListItems).contains("autofill"));
     assert!(a.err(Request::GetItem { id }).contains("autofill"));
+    // Health is for full clients only: it names every login.
+    assert!(a.err(Request::Health).contains("autofill"));
     assert!(
         a.err(Request::GetForFill {
             id,
@@ -2144,6 +2146,44 @@ fn trash_restore_purge_and_password_history() {
     };
     assert_eq!(h.len(), 1);
     assert_eq!(h[0].1.as_str(), first);
+
+    // Health: reused and weak passwords come back as ids and titles only,
+    // never the passwords themselves; trashed logins are not checked.
+    for t in ["Reuse A", "Reuse B"] {
+        let mut l = login(t, "https://reuse.example.com");
+        l.password = "same old secret 0xB0".into();
+        c.ok(Request::PutItem { id: None, item: l });
+    }
+    let mut weak = login("Weak", "https://weak.example.com");
+    weak.password = "password1".into();
+    weak.totp = None;
+    let Response::ItemSaved { id: weak_id } = c.ok(Request::PutItem {
+        id: None,
+        item: weak,
+    }) else {
+        panic!()
+    };
+    let Response::Health(r) = c.ok(Request::Health) else {
+        panic!()
+    };
+    let titles =
+        |v: &[vault_ipc::HealthItem]| v.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+    assert!(r.reused.iter().any(|g| titles(g) == ["Reuse A", "Reuse B"]));
+    assert!(r.weak.iter().any(|i| i.id == weak_id && i.title == "Weak"));
+    let shown = format!("{r:?}");
+    // The weak login has a website and no one-time code; the others have one.
+    assert!(r.no_code.iter().any(|i| i.id == weak_id));
+    assert!(r.no_code.iter().all(|i| i.title != "Reuse A"));
+    for secret in ["same old secret 0xB0", "password1"] {
+        assert!(!shown.contains(secret), "health report leaked a secret");
+    }
+    let before = r.checked;
+    c.ok(Request::DeleteItem { id: weak_id });
+    let Response::Health(r) = c.ok(Request::Health) else {
+        panic!()
+    };
+    assert_eq!(r.checked, before - 1);
+    assert!(r.weak.iter().all(|i| i.id != weak_id));
 
     // Empty the trash.
     c.ok(Request::DeleteItem { id });

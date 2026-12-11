@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vault_core::generator;
+use vault_core::health;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
 use vault_core::origin::{Origin, may_fill};
 use vault_core::{
@@ -16,9 +17,10 @@ use vault_core::{
 use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
-    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request,
-    Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
+    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HealthItem, HealthReport,
+    HelperStatus, ImportFormat, ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot,
+    PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo, SyncInfo,
+    UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -2531,6 +2533,61 @@ impl Daemon {
         Ok(elsewhere.filter(|_| !here))
     }
 
+    /// `Request::Health`: the analysis runs here, on decrypted items, so
+    /// only ids and titles go back to the client (docs/design/vault-health.md).
+    fn health(&mut self) -> R<HealthReport> {
+        let mut logins: Vec<(ItemId, ItemData)> = Vec::new();
+        for (id, _) in self.all_ids()? {
+            let Ok(it) = self.item(&id) else { continue };
+            if it.kind == ItemKind::Login {
+                logins.push((id, it));
+            }
+        }
+        let changed: Vec<u64> = logins
+            .iter()
+            .map(|(_, it)| {
+                it.password_history()
+                    .first()
+                    .map_or(it.modified, |(t, _)| *t)
+            })
+            .collect();
+        let input: Vec<health::Login<'_>> = logins
+            .iter()
+            .zip(&changed)
+            .map(|((_, it), c)| health::Login {
+                title: &it.title,
+                password: &it.password,
+                changed: *c,
+                has_totp: it.totp.is_some(),
+                has_url: !it.urls.is_empty(),
+            })
+            .collect();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // zxcvbn's cost grows with length; past 100 characters a password is
+        // not weak in any way it can tell, and the request loop stays quick.
+        let r = health::analyze(&input, now, &mut |p, title| {
+            let p = p.char_indices().nth(100).map_or(p, |(i, _)| &p[..i]);
+            zxcvbn::zxcvbn(p, &[title]).score() < zxcvbn::Score::Three
+        });
+        drop(input);
+        let name = |i: &usize| HealthItem {
+            id: logins[*i].0,
+            title: logins[*i].1.title.clone(),
+        };
+        let list = |v: &[usize]| v.iter().map(name).collect::<Vec<_>>();
+        let report = HealthReport {
+            checked: u32::try_from(logins.len()).unwrap_or(u32::MAX),
+            reused: r.reused.iter().map(|g| list(g)).collect(),
+            weak: list(&r.weak),
+            old: list(&r.old),
+            no_code: list(&r.no_code),
+        };
+        // The decrypted items (ItemData is ZeroizeOnDrop) are wiped here.
+        Ok(report)
+    }
+
     fn summaries(&mut self, keep: impl Fn(&ItemData) -> bool) -> R<Vec<ItemSummary>> {
         let ids = self.all_ids()?;
         let mut out = Vec::new();
@@ -2879,6 +2936,7 @@ impl Daemon {
                 }
                 Ok(Response::Ok)
             }
+            Request::Health => Ok(Response::Health(self.health()?)),
             Request::PasswordHistory { id } => {
                 let item = self.item(&id)?;
                 Ok(Response::History(
