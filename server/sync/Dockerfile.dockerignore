@@ -1,0 +1,12 @@
+# The image is built from the repository root (compose.yaml); it needs only
+# the Rust workspace, the server code and workerd's npm lock.
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo/
+!crates/
+!vendor/
+!server/sync/src/index.js
+!server/sync/docker/package.json
+!server/sync/docker/package-lock.json
+**/target
