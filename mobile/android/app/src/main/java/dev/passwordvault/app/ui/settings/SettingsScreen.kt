@@ -69,6 +69,9 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
     var askPassword by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var showLicences by remember { mutableStateOf(false) }
+    var unlockDialog by remember { mutableStateOf<UnlockDialog?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
 
     fun persist(uri: Uri?) {
         uri ?: return
@@ -92,6 +95,7 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
             Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(start = 8.dp, top = 16.dp))
             message?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp)) }
+            note?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(8.dp)) }
 
             SectionLabel("Unlocking")
             Group(3) { i, shape ->
@@ -198,22 +202,46 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
             }
 
             SectionLabel("Unlock methods")
-            val slots = remember { vault.slots() }
+            val revision by vault.revision.collectAsStateWithLifecycle()
+            val slots = remember(revision) { vault.slots() }
             Group(slots.size) { i, shape ->
                 val s = slots[i]
                 val kind = s.factor.replaceFirstChar { it.uppercase() }
                 // A slot without its own name is labelled with its kind; don't say it twice.
-                val named = s.label.isNotBlank() && !s.label.equals(s.factor, ignoreCase = true)
+                val named = slotName(s) != kind
                 val where = s.warning
                     ?: if (s.usableHere) "Works on this device" else "Works on the computer that added it"
-                InfoRow(if (named) s.label else kind, if (named) "$kind · $where" else where, shape)
+                val removable = canRemoveSlot(s, slots)
+                val line = (if (named) "$kind · $where" else where) + if (removable) " · Tap to remove" else ""
+                if (removable) ActionRow(slotName(s), line, shape) { unlockDialog = UnlockDialog.Remove(s) }
+                else InfoRow(slotName(s), line, shape)
             }
             Text(
-                "Add or remove unlock methods in the desktop app; they sync to this device.",
+                "Security keys, the TPM and phone passkeys are added in the desktop app; they unlock only on the computer that added them. Changes reach your other devices at their next sync.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(8.dp),
             )
+            Group(3) { i, shape ->
+                when (i) {
+                    0 -> ActionRow("Change master password", null, shape) { unlockDialog = UnlockDialog.ChangePassword }
+                    1 -> ActionRow("Make a new recovery code", "The old code stops working.", shape) { unlockDialog = UnlockDialog.NewCode }
+                    else -> ActionRow(
+                        "Remove all other unlock methods",
+                        "For a lost device or key: new vault key, only your master password stays.",
+                        shape,
+                    ) { unlockDialog = UnlockDialog.RevokeOthers }
+                }
+            }
+
+            SectionLabel("Import")
+            Group(1) { _, shape ->
+                ActionRow(
+                    "Import from another app",
+                    "A Bitwarden JSON, or a CSV from Chrome, Edge, Firefox or Apple Passwords.",
+                    shape,
+                ) { importing = true }
+            }
 
             SectionLabel("Appearance")
             Group(1) { _, shape ->
@@ -261,6 +289,12 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
             dismissButton = { TextButton(onClick = { askPassword = false }) { Text("Cancel") } },
         )
     }
+    UnlockDialogs(
+        vault, unlockDialog,
+        onClose = { done -> unlockDialog = null; if (done != null) { note = done } },
+        show = { unlockDialog = it },
+    )
+    if (importing) ImportDialog(vault) { importing = false }
     if (joiningCloud) CloudJoinDialog(vault) { joiningCloud = false }
     if (showLicences) LicencesDialog { showLicences = false }
     if (askCloudPassword) {

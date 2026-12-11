@@ -7,6 +7,7 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
@@ -68,6 +69,8 @@ class TourTest {
             tap("Apple style"); shot("generator-apple")
             tab("Settings"); shot("settings")
             cloudJoin()
+            unlockMethods()
+            importDialog()
             tap("Lock now")
             waitFor("Unlock")
             unlock("locked")
@@ -172,6 +175,33 @@ class TourTest {
         shot("cloud-join-refused")
         tap("Cancel")
         rule.waitUntil(15_000) { !exists("Join link") }
+    }
+
+    private fun unlockMethods() {
+        tap("Change master password")
+        waitFor("Current master password")
+        val fields = rule.onAllNodes(hasSetTextAction())
+        fields[0].performTextInput(phrase)
+        fields[1].performTextInput(phrase.reversed())
+        fields[2].performTextInput(phrase + phrase)
+        shot("change-password-mismatch")
+        // Nothing is changed: the two new passwords differ, so Change stays off.
+        rule.onNode(hasText("Change") and hasClickAction()).assertIsNotEnabled()
+        tap("Cancel")
+        rule.waitUntil(15_000) { !exists("Current master password") }
+        tap("Make a new recovery code")
+        waitFor("Make a new recovery code?")
+        shot("new-recovery-code-ask")
+        tap("Cancel")
+        rule.waitUntil(15_000) { !exists("Make a new recovery code?") }
+    }
+
+    private fun importDialog() {
+        tap("Import from another app")
+        waitFor("Choose export file")
+        shot("import")
+        tap("Close")
+        rule.waitUntil(15_000) { !exists("Choose export file") }
     }
 
     private fun shows(part: String) =
