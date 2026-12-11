@@ -260,7 +260,10 @@ impl Panic {
             Scope::All => (1, &[]),
             Scope::AllButIssuer => (2, &[]),
             Scope::Listed(ids) => {
-                if ids.is_empty() || ids.len() > MAX_LISTED {
+                let mut d = ids.clone();
+                d.sort_unstable();
+                d.dedup();
+                if ids.is_empty() || ids.len() > MAX_LISTED || d.len() != ids.len() {
                     return Err(Error::Malformed);
                 }
                 (3, ids)
@@ -293,6 +296,12 @@ impl Panic {
             .iter()
             .map(|c| u64::from_le_bytes(*c))
             .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != ids.len() {
+            return Err(Error::Malformed);
+        }
         let scope = match (b[0], count) {
             (1, 0) => Scope::All,
             (2, 0) => Scope::AllButIssuer,
@@ -547,7 +556,53 @@ mod tests {
         assert!(RevocationNotice::decode(&[0; 81]).is_err());
     }
 
+    #[test]
+    fn more_hostile_frames() {
+        let k = standby();
+        let good = panic_signal(1).sign_standby(&k).unwrap();
+        // Zero counter in a frame, however it was made.
+        let mut t = good.clone();
+        t[32..40].fill(0);
+        assert_eq!(parse(&t).err(), Some(Error::Malformed));
+        // body_len 4097 with a matching total length.
+        let mut t = good[..HEAD].to_vec();
+        t[54..56].copy_from_slice(&4097u16.to_le_bytes());
+        t.resize(HEAD + 4097 + SIGNATURE_LEN, 0);
+        assert_eq!(parse(&t).err(), Some(Error::Malformed));
+        // Key bytes other than 1 and 2.
+        for key in [0u8, 3, 4, 0x7f, 0xff] {
+            let mut t = good.clone();
+            t[49] = key;
+            assert_eq!(parse(&t).err(), Some(Error::Malformed), "key {key}");
+        }
+        // Duplicate listed devices.
+        let dup = Panic {
+            scope: Scope::Listed(vec![4, 4]),
+            full_unlock_next: true,
+            clear_clipboard: false,
+            stop_client_caches: false,
+        };
+        assert!(dup.encode().is_err());
+        let mut b = vec![3u8, 1, 0, 0, 2, 0, 0, 0];
+        b.extend_from_slice(&4u64.to_le_bytes());
+        b.extend_from_slice(&4u64.to_le_bytes());
+        assert!(Panic::decode(&b).is_err());
+    }
+
     proptest::proptest! {
+        #[test]
+        fn parse_with_magic_never_panics(
+            b in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..(HEAD + 64 + SIGNATURE_LEN))
+        ) {
+            let mut f = MAGIC.to_vec();
+            f.extend_from_slice(&b);
+            if let Ok(u) = parse(&f) {
+                proptest::prop_assert_eq!(u.key, u.signal.kind.key());
+                proptest::prop_assert!(u.signal.counter > 0);
+                proptest::prop_assert!(u.signal.body.len() <= MAX_BODY);
+            }
+        }
+
         #[test]
         fn parse_never_panics(b in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4000)) {
             let _ = parse(&b);

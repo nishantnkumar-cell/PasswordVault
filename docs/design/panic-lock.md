@@ -85,7 +85,7 @@ accepted signal, while the real issuer, who also advances it, keeps working
 (its next counter is above whatever it last sent, and if it falls behind it
 rotates its standby key, which starts a new series).
 
-Panic body (kind 1, 16 bytes):
+Panic body (kind 1, 8 + 8·count bytes; device ids must be distinct):
 
 ```
 0   1   scope: 1 = all devices, 2 = all except the issuer, 3 = listed devices
