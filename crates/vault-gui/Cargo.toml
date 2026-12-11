@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 arboard = { version = "3.7", default-features = false }
 # "clipboard": without it, pasting only works with text copied inside the app.
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 qrcode = { version = "0.15", default-features = false }
 # Browse buttons: the system's own file dialog (on Linux through
 # xdg-desktop-portal, so no GTK).
