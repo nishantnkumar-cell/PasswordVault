@@ -20,6 +20,16 @@ jobs:
         with:
           command: check licenses bans sources
 
+  pins:
+    # The Rust version, Docker base images and cargo tools CI uses are pinned;
+    # this fails when a workflow or Dockerfile drifts from the pin.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: contrib/ci/check-pins.sh
+
   audit:
     # Known security advisories in the libraries (Cargo.lock). Exceptions,
     # each with its reason, are in .cargo/audit.toml.
@@ -30,7 +40,7 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0
       - run: cargo audit
 
   linux:
@@ -41,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - run: sudo apt-get update && sudo apt-get install -y libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev pkg-config swtpm swtpm-tools dbus libsecret-tools python3-secretstorage gnome-keyring
       - run: cargo fmt --all --check
@@ -81,7 +91,7 @@ jobs:
       # cloud.rs): join with a link, merge both ways, a refused stale save.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
       - name: Phone cloud sync against the server in wrangler dev
         working-directory: server/sync
         env:
@@ -152,7 +162,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -173,7 +183,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

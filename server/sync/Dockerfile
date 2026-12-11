@@ -4,14 +4,14 @@
 #
 #   docker compose up -d --build        (with compose.yaml next to this file)
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS runtime
 WORKDIR /build
 COPY docker/package.json docker/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
     && cp "$(find node_modules/@cloudflare -path '*/bin/workerd' -type f | head -n1)" /build/workerd \
     && /build/workerd --version
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
