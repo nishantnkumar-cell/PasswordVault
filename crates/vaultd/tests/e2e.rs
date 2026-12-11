@@ -2802,3 +2802,77 @@ fn the_browser_is_warned_about_lookalikes_and_reused_passwords() {
     };
     assert_eq!(here.len(), 1);
 }
+
+/// device-management.md 4.1: the first unlock makes the device and standby
+/// keys, sealed with the (software) TPM; later unlocks open the same key; a
+/// revoke re-seals it under the new vault key; a key file that was swapped
+/// or broken is replaced, never trusted.
+#[test]
+fn device_keys_are_made_once_and_follow_the_vault_key() {
+    use vault_core::device::{HwKind, device_seed_info, standby_seed_info};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    let state = dir.path().join("state");
+    let read = |n: &str| std::fs::read(state.join(n)).unwrap();
+    // Init leaves the vault open; enrolment happens at the first unlock.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let first = read("device-key");
+    let info = device_seed_info(&first).unwrap();
+    assert_eq!(info.hw_kind, HwKind::Tpm);
+    assert!(!info.hw_blob.is_empty());
+    assert_eq!(read("device-hw"), [HwKind::Tpm as u8]);
+    let standby = read("standby-key");
+    assert_eq!(standby_seed_info(&standby).unwrap().hw_kind, HwKind::Tpm);
+    #[cfg(unix)]
+    for n in ["device-key", "standby-key"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(state.join(n))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{n} is readable by others");
+    }
+
+    // A later unlock opens the same key: nothing is rewritten.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    assert_eq!(read("device-key"), first);
+    assert_eq!(read("standby-key"), standby);
+
+    // A revoke rotates the vault key: the file is sealed again, and still
+    // opens afterwards (not renewed at the next unlock).
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        unreachable!()
+    };
+    let pw_slot = slots.iter().find(|s| s.kind == "password").unwrap().id;
+    c.ok(Request::Revoke {
+        keep: vec![(pw_slot, pw())],
+    });
+    let resealed = read("device-key");
+    assert_ne!(resealed, first);
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    assert_eq!(read("device-key"), resealed);
+    assert_eq!(read("standby-key"), standby);
+
+    // A file downgraded to "no hardware" is not accepted: new keys are made.
+    let mut fake = resealed.clone();
+    fake.truncate(8 + 16 + 8);
+    fake.extend_from_slice(&[0, 0, 0]);
+    fake.extend_from_slice(&[0u8; 24 + 32 + 48]);
+    std::fs::write(state.join("device-key"), &fake).unwrap();
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let renewed = read("device-key");
+    assert_ne!(renewed, fake);
+    assert_eq!(device_seed_info(&renewed).unwrap().hw_kind, HwKind::Tpm);
+}

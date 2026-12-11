@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use vault_core::device::{DeviceKey, HwKind, StandbyKey};
 use vault_core::generator;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
 use vault_core::origin::{Origin, may_fill};
@@ -81,6 +82,19 @@ pub struct Daemon {
     check_limit: phishing::Limiter,
     /// Page checks by origin, with when: cleared on every write and lock.
     page_cache: HashMap<String, (Instant, Option<PageWarning>)>,
+    /// This device's key (device-management.md 3.1), only while unlocked.
+    device_key: Option<DeviceKeyState>,
+}
+
+/// The unlocked device key, with what is needed to seal it again under a
+/// new vault key (after a revoke, or a merge that took a newer key).
+struct DeviceKeyState {
+    key: DeviceKey,
+    /// The vault key epoch the file on disk is sealed under.
+    epoch: u64,
+    kind: HwKind,
+    blob: Vec<u8>,
+    hw_secret: Option<ProtectedKey>,
 }
 
 /// A locked vault's key kept for quick unlock (format.md section 4.6). The
@@ -337,6 +351,7 @@ impl Daemon {
             reuse_limit: phishing::Limiter::new(REUSE_PER_SITE, REUSE_OVERALL, LIMIT_WINDOW),
             check_limit: phishing::Limiter::new(CHECKS_PER_SITE, CHECKS_OVERALL, LIMIT_WINDOW),
             page_cache: HashMap::new(),
+            device_key: None,
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -619,6 +634,7 @@ impl Daemon {
     /// Drop the vault and its keys. With quick unlock on and its window
     /// open, keep the vault key wrapped under a fresh random key first.
     pub fn lock(&mut self) {
+        self.device_key = None;
         self.shared.open.clear();
         self.page_cache.clear();
         let Some(v) = self.vault.take() else {
@@ -1781,6 +1797,161 @@ impl Daemon {
             .then(|| SystemTime::now() + Duration::from_secs(u64::from(self.quick_hours) * 3600));
         self.sync_now(Some(method), true);
         self.sync_shared(true);
+        self.enrol_device();
+    }
+
+    /// The hardware that protects this device's key files: the TPM (Linux,
+    /// Windows) or Secure Enclave (macOS) when there is one, else nothing.
+    fn device_hw_kind(&self) -> HwKind {
+        match &self.hw.tpm {
+            None => HwKind::None,
+            Some(_) if cfg!(target_os = "macos") => HwKind::SecureEnclave,
+            Some(_) => HwKind::Tpm,
+        }
+    }
+
+    /// A fresh 32-byte hardware secret sealed by this device's TPM or
+    /// enclave: (kind, blob, secret). Falls back to no hardware if sealing
+    /// fails, so a broken TPM never stops the vault from opening.
+    fn new_hw_secret(&self) -> (HwKind, Vec<u8>, Option<ProtectedKey>) {
+        let kind = self.device_hw_kind();
+        if let (Some(tpm), true) = (&self.hw.tpm, kind != HwKind::None) {
+            let mut s = Zeroizing::new([0u8; 32]);
+            if OsRandom.fill(&mut s[..]).is_ok()
+                && let Ok(blob) = tpm.seal(&s, None, false)
+                && !blob.is_empty()
+                && blob.len() <= vault_core::device::MAX_HW_BLOB
+            {
+                return (kind, blob, Some(ProtectedKey::new(*s)));
+            }
+        }
+        (HwKind::None, Vec::new(), None)
+    }
+
+    /// Unseal a key file's hardware secret with this device's TPM or enclave.
+    fn unseal_hw(&self, kind: HwKind, blob: &[u8]) -> Option<ProtectedKey> {
+        if kind == HwKind::None {
+            return None;
+        }
+        let k = self.hw.tpm.as_ref()?.unseal(blob, None, false).ok()?;
+        Some(ProtectedKey::new(*k.expose()))
+    }
+
+    /// Open this device's key, or make the device and standby keys on the
+    /// first unlock after upgrade (device-management.md 4.1). A key file
+    /// that no longer opens (the vault key changed while this device was
+    /// away, or the hardware secret is gone) is replaced by new keys. Never
+    /// fails the unlock.
+    fn enrol_device(&mut self) {
+        let Some(v) = self.vault.as_ref() else { return };
+        let epoch = v.key_epoch();
+        let expected = HwKind::from_u8(
+            self.store
+                .read_state("device-hw")
+                .and_then(|b| b.first().copied())
+                .unwrap_or(0),
+        )
+        .unwrap_or(HwKind::None);
+        if let Some(file) = self.store.read_state("device-key") {
+            let blob = vault_core::device::device_seed_info(&file)
+                .map(|i| i.hw_blob)
+                .unwrap_or_default();
+            let mut hw = self.unseal_hw(expected, &blob);
+            let opened = match &mut hw {
+                Some(p) => p.with(|k| v.open_device_key(&file, self.device, expected, Some(k))),
+                None => v.open_device_key(&file, self.device, expected, None),
+            };
+            if let Ok(key) = opened {
+                self.device_key = Some(DeviceKeyState {
+                    key,
+                    epoch,
+                    kind: expected,
+                    blob,
+                    hw_secret: hw,
+                });
+                return;
+            }
+            self.store
+                .log_activity("device-key-renewed", "vaultd", false);
+        }
+        if let Err(err) = self.make_device_keys() {
+            eprintln!("vaultd: could not make this device's keys: {err}");
+        }
+    }
+
+    fn make_device_keys(&mut self) -> R<()> {
+        let v = self.vault.as_ref().ok_or("vault is locked")?;
+        let key = DeviceKey::generate(&mut OsRandom).map_err(e)?;
+        let (kind, blob, mut hw) = self.new_hw_secret();
+        let file = match &mut hw {
+            Some(p) => p.with(|k| {
+                v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, Some(k))
+            }),
+            None => v.seal_device_key(&mut OsRandom, &key, self.device, kind, &blob, None),
+        }
+        .map_err(e)?;
+        let standby = StandbyKey::generate(&mut OsRandom).map_err(e)?;
+        let (s_kind, s_blob, mut s_hw) = self.new_hw_secret();
+        let s_file = match &mut s_hw {
+            Some(p) => p.with(|k| {
+                vault_core::device::seal_standby_key(
+                    &mut OsRandom,
+                    &standby,
+                    self.device,
+                    s_kind,
+                    &s_blob,
+                    Some(k),
+                )
+            }),
+            None => vault_core::device::seal_standby_key(
+                &mut OsRandom,
+                &standby,
+                self.device,
+                s_kind,
+                &s_blob,
+                None,
+            ),
+        }
+        .map_err(e)?;
+        // The expected protection is written first: a key file is only ever
+        // opened with the kind this device chose, not what the file claims.
+        let w = |r: std::io::Result<()>| r.map_err(|err| err.to_string());
+        w(self.store.write_state("standby-hw", &[s_kind as u8]))?;
+        w(self.store.write_state("standby-key", &s_file))?;
+        w(self.store.write_state("device-hw", &[kind as u8]))?;
+        w(self.store.write_state("device-key", &file))?;
+        let epoch = v.key_epoch();
+        self.device_key = Some(DeviceKeyState {
+            key,
+            epoch,
+            kind,
+            blob,
+            hw_secret: hw,
+        });
+        self.store.log_activity("device-keys-made", "vaultd", true);
+        Ok(())
+    }
+
+    /// Seal the device key again if the vault key changed since it was
+    /// sealed (device-management.md 3.2), so it still opens at the next
+    /// unlock.
+    fn reseal_device_key(&mut self) {
+        let (Some(v), Some(d)) = (self.vault.as_ref(), self.device_key.as_mut()) else {
+            return;
+        };
+        if d.epoch == v.key_epoch() {
+            return;
+        }
+        let sealed = match &mut d.hw_secret {
+            Some(p) => p.with(|k| {
+                v.seal_device_key(&mut OsRandom, &d.key, self.device, d.kind, &d.blob, Some(k))
+            }),
+            None => v.seal_device_key(&mut OsRandom, &d.key, self.device, d.kind, &d.blob, None),
+        };
+        match sealed.map(|f| self.store.write_state("device-key", &f)) {
+            Ok(Ok(())) => d.epoch = v.key_epoch(),
+            _ => eprintln!("vaultd: could not seal this device's key under the new vault key"),
+        }
     }
 
     fn set_sync(&mut self, path: Option<String>) -> R<Response> {
@@ -2320,6 +2491,8 @@ impl Daemon {
         let v = self.vault.as_mut().ok_or("vault is locked")?;
         let bytes = v.to_bytes(&mut OsRandom).map_err(e)?;
         self.store.write(&bytes).map_err(|e| e.to_string())?;
+        self.reseal_device_key();
+        let v = self.vault.as_mut().ok_or("vault is locked")?;
         self.store
             .record_generation(&v.vault_id(), v.generation())
             .map_err(|e| e.to_string())?;
