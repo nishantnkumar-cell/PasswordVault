@@ -198,7 +198,7 @@ iPad you can still remove them there
 
 ## Change unlock methods on the phone
 
-*iPhone and iPad. On Android, use the desktop app for now.*
+*iPhone, iPad and Android.* On Android the same things are under **Settings > Unlock methods**: tap a method to remove it, or use **Change master password**, **Make a new recovery code** and **Remove all other unlock methods**. The steps below use the iPhone names.
 
 Open **Settings > Unlock Methods**. The top of the screen lists every way
 the vault can be unlocked: your master password, your recovery code, and
@@ -266,7 +266,7 @@ before this (a backup, for example) still opens with the old methods.
 
 ## Import from another app
 
-*iPhone and iPad. On Android, import on your computer and sync.*
+*iPhone, iPad and Android.* On Android, open **Settings > Import from another app**, tap **Choose export file** and pick the file; **Delete the export file** removes it afterwards where the file's app allows it.
 
 You can bring your passwords over from another password manager:
 
@@ -573,6 +573,11 @@ synced.
 | Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Google Drive, OneDrive, Dropbox through the file picker (cloud sync not yet) | Cloud sync, or any synced folder |
 | Change master password, new recovery code, remove unlock methods | Yes | Not yet (use a computer) | Yes |
 | Import from another password manager | Yes, from Files | Not yet (use a computer) | Yes |
+
+| Save a new login when you sign up in another app | Not yet | Not yet | Browser extension |
+| Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Cloud sync with a link, or Google Drive, OneDrive, Dropbox through the file picker | Cloud sync, or any synced folder |
+| Change master password, new recovery code, remove unlock methods | Yes | Yes | Yes |
+| Import from another password manager | Yes, from Files | Yes, from a file picker | Yes |
 | SSH and OpenPGP keys | Public key shown, copied and shared; SSH keys made; not used | Shown, not used | Yes |
 | Keyboard shortcuts | iPad and iPhone with a keyboard | No | Yes |
 | Screenshots of the app | Allowed; hidden in the app switcher | Blocked | Allowed |
