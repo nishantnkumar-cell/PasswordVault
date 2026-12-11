@@ -14,6 +14,18 @@ to work yet.
 
 ## Unreleased
 
+### Reproducible Linux downloads
+
+- The Linux `.deb` and `.tar.gz` are now built so the same source gives the
+  same bytes: fixed paths, time stamps, file order, owners and modes. Every
+  build makes them twice and fails if they differ, and each release has a
+  `BUILDINFO.txt` (listed in the signed `SHA256SUMS.txt`).
+  `contrib/release/verify-reproducible.sh TAG` rebuilds a release and
+  compares; see [Rebuilding the Linux downloads
+  yourself](user-guide/11-versions-and-upgrades.md#rebuilding-the-linux-downloads-yourself-optional).
+  Not yet: a pinned build container and Rust version (the two builds use the
+  same runner image and Rust release), and the other systems.
+
 ### Cloud sync is post-quantum only
 
 - Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
