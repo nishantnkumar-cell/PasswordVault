@@ -204,7 +204,8 @@ fun SettingsScreen(vault: VaultRepository, onDynamicColor: (Boolean) -> Unit) {
                 val kind = s.factor.replaceFirstChar { it.uppercase() }
                 // A slot without its own name is labelled with its kind; don't say it twice.
                 val named = s.label.isNotBlank() && !s.label.equals(s.factor, ignoreCase = true)
-                val where = if (s.usableHere) "Works on this device" else "Works on the computer that added it"
+                val where = s.warning
+                    ?: if (s.usableHere) "Works on this device" else "Works on the computer that added it"
                 InfoRow(if (named) s.label else kind, if (named) "$kind · $where" else where, shape)
             }
             Text(

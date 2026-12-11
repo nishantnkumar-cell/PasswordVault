@@ -16,9 +16,20 @@ vault-core = { path = "../vault-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 sha2 = "=0.11.1"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# TLS: aws-lc-rs only (it has the X25519MLKEM768 hybrid; ring does not), and
+# no TLS 1.2 (src/tls.rs). ureq has no TLS feature of its own: its rustls
+# feature always compiles rustls's TLS 1.2 code in, so src/tls.rs gives ureq
+# our rustls client through its transport API instead.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", default-features = false }
+webpki-roots = "1.0.12"
 vault-ipc = { path = "../vault-ipc" }
+vault-pqtls = { path = "../vault-pqtls" }
 zeroize = "1.9.1"
+
+[dev-dependencies]
+# Only so the tests can stand up a TLS 1.2 server to check it is refused.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

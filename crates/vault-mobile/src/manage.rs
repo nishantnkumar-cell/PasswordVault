@@ -136,6 +136,15 @@ fn ssh_public(openssh: &str, confirm: bool) -> R<KeyPublic> {
     })
 }
 
+/// Whether the key's primary algorithm is post-quantum (ML-DSA, SLH-DSA);
+/// `None` if the key is unreadable.
+pub(crate) fn pgp_is_post_quantum(tsk: &[u8]) -> Option<bool> {
+    use pgp::composed::{Deserializable, SignedSecretKey};
+    use pgp::types::KeyDetails;
+    let (k, _) = SignedSecretKey::from_reader_single(tsk).ok()?;
+    Some(k.primary_key.algorithm().is_pqc())
+}
+
 fn pgp_public(tsk: &[u8], confirm: bool) -> R<KeyPublic> {
     use pgp::composed::{ArmorOptions, Deserializable, SignedSecretKey};
     use pgp::types::KeyDetails;

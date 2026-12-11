@@ -28,6 +28,9 @@ const KEY = [["circle", { cx: 8, cy: 9, r: 4 }], ["path", { d: "M11 12l8 8M16 17
 const CARD = [["rect", { x: 3, y: 6, width: 18, height: 12, rx: 2 }], ["path", { d: "M3 10h18" }]];
 const PERSON = [["circle", { cx: 12, cy: 8, r: 4 }], ["path", { d: "M4 20c1-4 4-6 8-6s7 2 8 6" }]];
 
+// The same words as the desktop app and the phones (vault-ipc not_quantum_safe).
+const NOT_QUANTUM_SAFE = "Not quantum-safe: websites' passkey standard (WebAuthn) has no post-quantum algorithm yet.";
+
 function who(item) {
   return el("div", { className: "who" }, el("b", { textContent: item.title }), el("span", { textContent: item.subtitle }));
 }
@@ -190,6 +193,7 @@ async function showSite() {
         "section",
         { className: "item" },
         el("div", { className: "top" }, badge(p), who({ ...p, title: "Passkey" }), el("span", { className: "muted", textContent: "Use the site's sign-in button" })),
+        el("span", { className: "muted small-print", textContent: NOT_QUANTUM_SAFE }),
       ),
     );
   }

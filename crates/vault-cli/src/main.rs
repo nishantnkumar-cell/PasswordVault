@@ -90,9 +90,10 @@ SSH KEYS                       keys stay in vaultd; ssh and git use them through
   ssh agent                    print the line that points SSH_AUTH_SOCK at vaultd
 
 OPENPGP KEYS                   keys stay in vaultd; FILE defaults to stdin, -o to stdout
-  pgp new TITLE USERID [--pq] [--no-confirm]
-                               generate a key for USERID, like 'Name <mail>'
-                               (--pq: post-quantum v6 key, RFC 9980)
+  pgp new TITLE USERID [--classic] [--no-confirm]
+                               generate a key for USERID, like 'Name <mail>': a
+                               post-quantum v6 key (RFC 9980); --classic makes a v4
+                               Ed25519 key for software that can't use PQ keys yet
   pgp import TITLE FILE [--no-confirm]    store a secret key (asks its passphrase)
   pgp ls | pub ID | confirm ID on|off | export ID [METHOD]
   pgp update-prefs ID          give a key made before 0.2.0-beta.1 hash and cipher
@@ -1079,12 +1080,14 @@ fn main() {
                 .find(|a| !a.starts_with("--"))
                 .is_some_and(|k| k == "key" || k == "keys");
             let only = if keys_only { None } else { kind_arg(rest) };
+            let mut notes = QuantumNotes::default();
             for i in items(&mut Client::connect()) {
                 let is_key = i.key.is_some();
                 if only.is_some_and(|k| k != i.kind || is_key) || (keys_only && !is_key) {
                     continue;
                 }
                 let totp = if i.has_totp { "  [totp]" } else { "" };
+                let pq = notes.label(&i);
                 let shared = i
                     .collection
                     .as_ref()
@@ -1096,7 +1099,7 @@ fn main() {
                     i.kind.name()
                 };
                 println!(
-                    "{}  {:<8} {:<28} {:<24} {}{totp}{shared}",
+                    "{}  {:<8} {:<28} {:<24} {}{totp}{shared}{pq}",
                     short(&i.id),
                     kind,
                     i.title,
@@ -1104,6 +1107,7 @@ fn main() {
                     i.urls.join(" ")
                 );
             }
+            notes.print();
         }
         "show" => {
             let mut c = Client::connect();
@@ -1509,6 +1513,13 @@ fn main() {
             let mut keep = Vec::new();
             for s in list.split(',') {
                 let (id, info) = resolve(all.iter().map(|i| (i.id, i.clone())), s.trim());
+                if info.warning.as_deref() == Some(vault_core::OLD_WIN_TPM_SLOT) {
+                    die(format!(
+                        "slot {}: {}",
+                        short(&id),
+                        vault_hw::OLD_WIN_TPM_NOT_KEPT
+                    ));
+                }
                 eprintln!("Prove slot {} ({}, {}):", short(&id), info.kind, info.label);
                 let m = match info.kind.as_str() {
                     "recovery" => vec!["--recovery".to_string()],
@@ -1522,12 +1533,21 @@ fn main() {
                 };
                 keep.push((id, method(&m)));
             }
-            let Response::Revoked { removed } = c.call(Request::Revoke { keep }) else {
+            let Response::Revoked {
+                removed,
+                old_windows_removed,
+            } = c.call(Request::Revoke { keep })
+            else {
                 die("unexpected response")
             };
             println!("Vault key rotated. Removed {} slot(s):", removed.len());
             for id in removed {
-                println!("  {}", short(&id));
+                let old = if old_windows_removed.contains(&id) {
+                    "  (old Windows Hello slot, no longer used)"
+                } else {
+                    ""
+                };
+                println!("  {}{old}", short(&id));
             }
             println!("Copies of the old file can still be opened with the old factors.");
         }
@@ -1813,11 +1833,14 @@ fn ssh(args: &[String]) {
             eprintln!("Stored. You can delete {file} once ssh works through the vault.");
         }
         "ls" => {
+            let mut notes = QuantumNotes::default();
             for i in items(&mut Client::connect()) {
                 if let Some(k) = &i.key {
-                    println!("{}  {:<28} {k}", short(&i.id), i.title);
+                    let pq = notes.label(&i);
+                    println!("{}  {:<28} {k}{pq}", short(&i.id), i.title);
                 }
             }
+            notes.print();
         }
         "pub" => {
             let mut c = Client::connect();
@@ -1887,10 +1910,47 @@ struct PgpArgs {
     sign: Option<String>,
     out: Option<String>,
     binary: bool,
-    pq: bool,
+    /// `--classic`: a v4 Ed25519/Curve25519 key instead of a post-quantum one.
+    classic: bool,
     confirm: bool,
     pos: Vec<String>,
 }
+
+/// The "not quantum-safe" label on listed keys and passkeys, and the line
+/// that explains each kind, printed once under the list.
+#[derive(Default)]
+struct QuantumNotes(Vec<&'static str>);
+
+impl QuantumNotes {
+    /// The label to append to `i`'s line, if any.
+    fn label(&mut self, i: &ItemSummary) -> String {
+        let Some(why) = i.not_quantum_safe() else {
+            return String::new();
+        };
+        if !self.0.contains(&why) {
+            self.0.push(why);
+        }
+        format!("  [{}]", vault_ipc::NOT_QUANTUM_SAFE.to_lowercase())
+    }
+
+    /// One line per kind of key listed, to print under the list.
+    fn lines(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|why| format!("{}: {why}", vault_ipc::NOT_QUANTUM_SAFE))
+            .collect()
+    }
+
+    fn print(&self) {
+        for line in self.lines() {
+            println!("{line}");
+        }
+    }
+}
+
+/// Printed when `vault pgp new --classic` makes a key.
+const CLASSIC_PGP_WARNING: &str = "warning: a classic key is not quantum-safe: messages \
+     encrypted to this key could be read by a future quantum computer";
 
 fn pgp_args(args: &[String]) -> PgpArgs {
     let mut a = PgpArgs {
@@ -1899,7 +1959,7 @@ fn pgp_args(args: &[String]) -> PgpArgs {
         sign: None,
         out: None,
         binary: false,
-        pq: false,
+        classic: false,
         confirm: true,
         pos: vec![],
     };
@@ -1916,7 +1976,9 @@ fn pgp_args(args: &[String]) -> PgpArgs {
             "--sign" => a.sign = Some(val()),
             "-o" => a.out = Some(val()),
             "--binary" => a.binary = true,
-            "--pq" => a.pq = true,
+            "--classic" => a.classic = true,
+            // Post-quantum is the default; still accepted.
+            "--pq" => {}
             "--no-confirm" => a.confirm = false,
             // Unlock methods for `export`.
             "--password" | "--fido2" | "--phone" | "--tpm" | "--recovery" => {}
@@ -1962,10 +2024,13 @@ fn pgp(args: &[String]) {
     let mut c = Client::connect();
     match sub {
         "new" => {
+            if a.classic {
+                eprintln!("{CLASSIC_PGP_WARNING}");
+            }
             let Response::ItemSaved { id } = c.call(Request::GeneratePgpKey {
                 title: pos(0, "TITLE"),
                 user_id: pos(1, "user ID"),
-                post_quantum: a.pq,
+                post_quantum: !a.classic,
                 confirm: a.confirm,
             }) else {
                 die("unexpected response")
@@ -1994,11 +2059,14 @@ fn pgp(args: &[String]) {
             print_public(&mut c, id);
         }
         "ls" => {
+            let mut notes = QuantumNotes::default();
             for i in items(&mut c) {
                 if let Some(k) = i.key.as_deref().filter(|k| k.starts_with("OpenPGP")) {
-                    println!("{}  {:<20} {k}", short(&i.id), i.title);
+                    let pq = notes.label(&i);
+                    println!("{}  {:<20} {k}{pq}", short(&i.id), i.title);
                 }
             }
+            notes.print();
         }
         "pub" => {
             let id = key_id(&mut c, &pos(0, "ID"));
@@ -2144,5 +2212,53 @@ mod utc_tests {
         assert_eq!(super::utc(0), "1970-01-01 00:00:00");
         assert_eq!(super::utc(951_782_400), "2000-02-29 00:00:00");
         assert_eq!(super::utc(1_794_355_200 + 3_661), "2026-11-11 01:01:01");
+    }
+}
+
+#[cfg(test)]
+mod quantum_notes_tests {
+    use super::QuantumNotes;
+    use vault_ipc::{ItemKind, ItemSummary};
+
+    fn item(kind: ItemKind, key: Option<&str>) -> ItemSummary {
+        ItemSummary {
+            id: [0; 16],
+            kind,
+            title: "t".into(),
+            subtitle: String::new(),
+            urls: vec![],
+            has_totp: false,
+            key: key.map(Into::into),
+            key_confirm: false,
+            collection: None,
+        }
+    }
+
+    #[test]
+    fn one_label_per_item_and_one_line_per_kind() {
+        let mut n = QuantumNotes::default();
+        let ssh = item(ItemKind::Login, Some("ssh-ed25519 SHA256:abc"));
+        assert_eq!(n.label(&ssh), "  [not quantum-safe]");
+        assert_eq!(n.label(&ssh), "  [not quantum-safe]");
+        let pq = item(
+            ItemKind::Login,
+            Some("OpenPGP V6 MlDsa65Ed25519 0123 Alex <a@example.com>"),
+        );
+        assert_eq!(n.label(&pq), "");
+        let classic = item(
+            ItemKind::Login,
+            Some("OpenPGP V4 EdDSALegacy 0123 Alex <a@example.com>"),
+        );
+        assert_eq!(n.label(&classic), "  [not quantum-safe]");
+        assert_eq!(
+            n.label(&item(ItemKind::Passkey, None)),
+            "  [not quantum-safe]"
+        );
+        assert_eq!(n.label(&item(ItemKind::Login, None)), "");
+        let lines = n.lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("Not quantum-safe: ")));
+        assert!(lines[0].contains("SSH") && lines[1].contains("classic"));
+        assert!(lines[2].contains("WebAuthn"));
     }
 }
