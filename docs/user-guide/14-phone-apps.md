@@ -198,7 +198,7 @@ iPad you can still remove them there
 
 ## Change unlock methods on the phone
 
-*iPhone and iPad. On Android, use the desktop app for now.*
+*iPhone, iPad and Android.* On Android the same things are under **Settings > Unlock methods**: tap a method to remove it, or use **Change master password**, **Make a new recovery code** and **Remove all other unlock methods**. The steps below use the iPhone names.
 
 Open **Settings > Unlock Methods**. The top of the screen lists every way
 the vault can be unlocked: your master password, your recovery code, and
@@ -266,7 +266,7 @@ before this (a backup, for example) still opens with the old methods.
 
 ## Import from another app
 
-*iPhone and iPad. On Android, import on your computer and sync.*
+*iPhone, iPad and Android.* On Android, open **Settings > Import from another app**, tap **Choose export file** and pick the file; **Delete the export file** removes it afterwards where the file's app allows it.
 
 You can bring your passwords over from another password manager:
 
@@ -559,6 +559,27 @@ synced.
 - If an unlock method was removed on another device, the app asks for your
   master password to take the new key.
 
+## Shared collections
+
+*iPhone, iPad and Android.* A shared collection is a small vault you share
+with family ([chapter 17](17-family-sharing.md) on a computer). On the phone:
+
+1. **Settings > Shared collections > Your sharing card** (iPhone: **Settings >
+   Shared Collections**). Type your name once, then send the card to the person
+   who made the collection and read them the safety code.
+2. They add you and send an invite link (it works once, for 10 minutes).
+3. **Join a Shared Collection**, paste the link.
+
+The collection's items then show beside yours (Android: chips above the list;
+iPhone: **Settings > Shared Collections**). You can add, edit and delete items in
+it, and move one of your own items in or out. Leave removes this phone's
+access. You can't make a collection, add or remove people or delete a
+collection on the phone.
+
+**Updates arrive by themselves.** While the app is open and unlocked it asks
+your sync server every 30 seconds whether anything changed and merges it. Change
+the interval, or turn it off, in the same place.
+
 ## Differences between phones, tablets and computers
 
 | | iPhone and iPad | Android | Computers (Linux, Windows, macOS) |
@@ -566,13 +587,18 @@ synced.
 | Unlock with face or fingerprint | Face ID, Touch ID | Fingerprint, face (strong biometrics only) | Windows Hello on Windows, Touch ID on a Mac |
 | Unlock with security key, TPM, phone passkey | No | No | Yes |
 | AutoFill in browsers | Yes, Face ID or Touch ID to unlock inside AutoFill | Yes, full unlock inside AutoFill | Browser extension |
-| One-time codes in AutoFill | Yes | Not yet | No |
+| One-time codes in AutoFill | Yes | Yes | No |
 | Passkeys | Yes, iOS and iPadOS 17 or later | Yes, Android 14 or later | Browser plugin (Chrome, Edge, Firefox); system-wide later |
 | Set up a code from the camera or a link | Yes ("Set Up Codes In") | No, scan in the app | No camera: paste the key or read a QR screenshot (**Add code**, `vault code add`) |
-| Save a new login when you sign up in another app | Not yet | Not yet | Browser extension |
+| Save a new login when you sign up in another app | Not yet | Yes: after you submit a form, or share a page to Secret Vault | Browser extension |
 | Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Google Drive, OneDrive, Dropbox through the file picker (cloud sync not yet) | Cloud sync, or any synced folder |
 | Change master password, new recovery code, remove unlock methods | Yes | Not yet (use a computer) | Yes |
 | Import from another password manager | Yes, from Files | Not yet (use a computer) | Yes |
+
+| Save a new login when you sign up in another app | Not yet | Not yet | Browser extension |
+| Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Cloud sync with a link, or Google Drive, OneDrive, Dropbox through the file picker | Cloud sync, or any synced folder |
+| Change master password, new recovery code, remove unlock methods | Yes | Yes | Yes |
+| Import from another password manager | Yes, from Files | Yes, from a file picker | Yes |
 | SSH and OpenPGP keys | Public key shown, copied and shared; SSH keys made; not used | Shown, not used | Yes |
 | Keyboard shortcuts | iPad and iPhone with a keyboard | No | Yes |
 | Screenshots of the app | Allowed; hidden in the app switcher | Blocked | Allowed |
