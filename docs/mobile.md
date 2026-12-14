@@ -138,8 +138,10 @@ alone and uses the network only once sync has been joined.
 | Page identity | `webDomain` from the browser's view structure | Service identifiers iOS passes in |
 | Suggestions | Up to five origin-matched logins while the vault is unlocked, plus "Search Secret Vault"; while locked, one "Unlock Secret Vault" entry | QuickType bar from `ASCredentialIdentityStore` (usernames and domains only), and the list in the AutoFill sheet |
 | Unlock inside AutoFill | Full unlock screen, biometrics or password | Face ID or Touch ID only (see below) |
-| One-time codes | Not yet | Yes (`ProvidesOneTimeCodes`) |
-| Saving new logins from other apps | Not yet | Not yet |
+| One-time codes | Yes: a code field (autofill hint, or an id or name such as `otp`, `totp`, `2fa`, `verification`) in the same frame as the login, or alone, gets the current code of a login bound to the page | Yes (`ProvidesOneTimeCodes`) |
+| Saving new logins from other apps | Yes: `SaveInfo` on a login form; after submit, "Save this login?" (`SaveLoginActivity`). Also the share sheet: share a page to Secret Vault | Not yet. iOS tells an AutoFill provider nothing when a form is submitted, so saving would need a Share extension; none is built, and it could not be tested without a Mac and a signed build |
+
+On Android a login is saved only after the user presses Save, bound to the page's reported domain (a native app gets no address, a note naming the app, and so is never offered on a website). An existing login for the same site and account is offered an update instead of a copy; the same password already saved asks nothing. Shared text from a browser fills only an `https` host; the password is a generated one the user can change.
 
 Matching uses `logins_for`, which applies the browser extension's origin
 rules ([browser.md](browser.md)). Native apps, and pages for which the

@@ -566,9 +566,14 @@ synced.
 | Unlock with face or fingerprint | Face ID, Touch ID | Fingerprint, face (strong biometrics only) | Windows Hello on Windows, Touch ID on a Mac |
 | Unlock with security key, TPM, phone passkey | No | No | Yes |
 | AutoFill in browsers | Yes, Face ID or Touch ID to unlock inside AutoFill | Yes, full unlock inside AutoFill | Browser extension |
-| One-time codes in AutoFill | Yes | Not yet | No |
+| One-time codes in AutoFill | Yes | Yes | No |
 | Passkeys | Yes, iOS and iPadOS 17 or later | Yes, Android 14 or later | Browser plugin (Chrome, Edge, Firefox); system-wide later |
 | Set up a code from the camera or a link | Yes ("Set Up Codes In") | No, scan in the app | No camera: paste the key or read a QR screenshot (**Add code**, `vault code add`) |
+| Save a new login when you sign up in another app | Not yet | Yes: after you submit a form, or share a page to Secret Vault | Browser extension |
+| Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Google Drive, OneDrive, Dropbox through the file picker (cloud sync not yet) | Cloud sync, or any synced folder |
+| Change master password, new recovery code, remove unlock methods | Yes | Not yet (use a computer) | Yes |
+| Import from another password manager | Yes, from Files | Not yet (use a computer) | Yes |
+
 | Save a new login when you sign up in another app | Not yet | Not yet | Browser extension |
 | Sync | Cloud sync with a link, or iCloud Drive, OneDrive, Dropbox through Files | Cloud sync with a link, or Google Drive, OneDrive, Dropbox through the file picker | Cloud sync, or any synced folder |
 | Change master password, new recovery code, remove unlock methods | Yes | Yes | Yes |
