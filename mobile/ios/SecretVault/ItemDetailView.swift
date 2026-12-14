@@ -5,6 +5,8 @@ struct ItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     let id: String
+    /// A shared collection's ID; nil for the person's own vault.
+    var collection: String?
     @State private var editing = false
     @State private var showPassword = false
     @State private var confirmDelete = false
@@ -12,7 +14,7 @@ struct ItemDetailView: View {
 
     var body: some View {
         let _ = vault.revision
-        if let item = vault.item(id) {
+        if let item = vault.item(id, collection: collection) {
             content(item)
         } else {
             ContentUnavailableView("Item Deleted", systemImage: "trash")
@@ -38,7 +40,7 @@ struct ItemDetailView: View {
             }
 
             if item.hasTotp {
-                Section { TotpRow(id: id, copy: copy) }
+                Section { TotpRow(id: id, collection: collection, copy: copy) }
             }
 
             switch item.kind {
@@ -81,12 +83,12 @@ struct ItemDetailView: View {
             }
         }
         .sheet(isPresented: $editing) {
-            NavigationStack { ItemEditorView(id: id, kind: item.kind, existing: item) { _ in editing = false } }
+            NavigationStack { ItemEditorView(id: id, kind: item.kind, existing: item, collection: collection) { _ in editing = false } }
         }
         .confirmationDialog("Delete \(item.title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { try? vault.delete(id: id); dismiss() }
+            Button("Delete", role: .destructive) { try? vault.delete(id: id, collection: collection); dismiss() }
         } message: {
-            Text("It is deleted on every device that syncs this vault.")
+            Text(collection == nil ? "It is deleted on every device that syncs this vault." : "It is deleted for everyone in this shared collection.")
         }
         .overlay(alignment: .bottom) {
             if let copied {
@@ -104,7 +106,7 @@ struct ItemDetailView: View {
             edit: { editing = true },
             copyPassword: item.password.isEmpty ? nil : { copy("Password", item.password, true) },
             copyUsername: item.username.isEmpty ? nil : { copy("Username", item.username, false) },
-            copyCode: item.hasTotp ? { if let c = vault.totp(id) { copy("One-time code", c.code, true) } } : nil
+            copyCode: item.hasTotp ? { if let c = vault.totp(id, collection: collection) { copy("One-time code", c.code, true) } } : nil
         ))
     }
 
@@ -232,11 +234,12 @@ struct AnyPrimitiveButtonStyle: PrimitiveButtonStyle {
 struct TotpRow: View {
     @Environment(VaultModel.self) private var vault
     let id: String
+    var collection: String?
     let copy: (String, String, Bool) -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if let code = vault.totp(id) {
+            if let code = vault.totp(id, collection: collection) {
                 HStack(spacing: 14) {
                     TotpRing(remaining: Int(code.remaining), period: Int(code.period), size: 40)
                     VStack(alignment: .leading, spacing: 0) {

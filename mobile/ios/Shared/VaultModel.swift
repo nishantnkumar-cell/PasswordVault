@@ -32,6 +32,10 @@ final class VaultModel {
     private(set) var state: State = .noVault
     private(set) var items: [ItemSummary] = []
     private(set) var sync = SyncStatus()
+    /// The shared collections this person belongs to (docs/sharing.md).
+    private(set) var shared: [SharedInfo] = []
+    private(set) var sharedItems: [String: [ItemSummary]] = [:]
+    private(set) var sharedError: String?
     /// Bumped on every change so open detail views reload.
     private(set) var revision = 0
     /// An `otpauth://` link iOS handed us (a setup QR code or link), waiting
@@ -39,6 +43,9 @@ final class VaultModel {
     var pendingCodeSetup: CodeSetup?
 
     @ObservationIgnored private var session: VaultSession?
+    @ObservationIgnored private var liveTask: Task<Void, Never>?
+    @ObservationIgnored fileprivate var sharedBusy = false
+    @ObservationIgnored fileprivate(set) var foreground = true
     /// The AutoFill extension turns this off: it fills from the local copy
     /// and leaves the (possibly slow) iCloud merge to the app.
     @ObservationIgnored var syncOnOpen = true
@@ -178,8 +185,10 @@ final class VaultModel {
     }
 
     private func afterOpen() {
+        if let s = session { loadShared(s) }
         reloadItems()
         state = .unlocked
+        startLive()
     }
 
     func enableQuickUnlock() throws {
@@ -188,8 +197,11 @@ final class VaultModel {
     }
 
     func lock() {
+        stopLive()
         session = nil
         items = []
+        shared = []
+        sharedItems = [:]
         refreshState()
     }
 
@@ -197,15 +209,22 @@ final class VaultModel {
 
     private func reloadItems() {
         items = session?.items() ?? []
+        reloadShared()
         revision += 1
         if Prefs.keyboardSuggestions { publishIdentities() }
     }
 
-    func item(_ id: String) -> ItemDetail? { try? session?.item(id: id) }
+    /// `collection` is a shared collection's ID, or nil for the person's own vault.
+    func item(_ id: String, collection: String? = nil) -> ItemDetail? {
+        if let c = collection { return try? session?.sharedItem(id: c, item: id) }
+        return try? session?.item(id: id)
+    }
 
-    func totp(_ id: String) -> TotpCode? {
+    func totp(_ id: String, collection: String? = nil) -> TotpCode? {
         guard let s = session else { return nil }
-        return try? s.totp(id: id, now: UInt64(Date().timeIntervalSince1970))
+        let now = UInt64(Date().timeIntervalSince1970)
+        if let c = collection { return (try? s.sharedTotp(id: c, item: id, now: now)) ?? nil }
+        return try? s.totp(id: id, now: now)
     }
 
     func logins(for domain: String) -> [ItemSummary] { session?.loginsFor(page: domain) ?? [] }
@@ -216,8 +235,13 @@ final class VaultModel {
     func fileBytes() -> Data? { try? session?.toBytes() }
 
     @discardableResult
-    func save(id: String?, edit: ItemEdit) throws -> String {
+    func save(id: String?, edit: ItemEdit, collection: String? = nil) throws -> String {
         guard let s = session else { throw MobileError.Invalid(message: "The vault is locked.") }
+        if let c = collection {
+            let newId = try s.sharedSaveItem(id: c, item: id, edit: edit)
+            try persistShared(s, c)
+            return newId
+        }
         mergeFolder(s, password: nil)
         let newId = try s.saveItem(id: id, edit: edit)
         try persist(s)
@@ -256,8 +280,13 @@ final class VaultModel {
         return try s.passkeySign(itemIdHex: itemId, rpId: rpId, clientDataHash: clientDataHash, userVerified: true)
     }
 
-    func delete(id: String) throws {
+    func delete(id: String, collection: String? = nil) throws {
         guard let s = session else { return }
+        if let c = collection {
+            try s.sharedDeleteItem(id: c, item: id)
+            try persistShared(s, c)
+            return
+        }
         mergeFolder(s, password: nil)
         try s.deleteItem(id: id)
         try persist(s)
@@ -412,6 +441,7 @@ final class VaultModel {
         guard let s = session else { return }
         mergeFolder(s, password: password)
         await syncCloud(s, password: password)
+        await syncShared(s)
     }
 
     /// Merge with the cloud sync server's copy, and upload when it lacks
@@ -536,6 +566,7 @@ final class VaultModel {
     /// Remove the vault from this device (the synced copy is left alone).
     func removeFromDevice() {
         lock()
+        try? FileManager.default.removeItem(at: Self.sharedDir)
         QuickUnlock.disable()
         try? FileManager.default.removeItem(at: AppGroup.vaultFile)
         Prefs.syncBookmark = nil
@@ -545,5 +576,128 @@ final class VaultModel {
         CloudAccess.clear()
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
         refreshState()
+    }
+}
+
+// MARK: - Shared collections and live updates
+
+extension VaultModel {
+    static var sharedDir: URL { AppGroup.container.appendingPathComponent("shared", isDirectory: true) }
+
+    private static func sharedFile(_ id: String) -> URL { sharedDir.appendingPathComponent("\(id).svault") }
+
+    fileprivate func loadShared(_ s: VaultSession) {
+        for c in s.sharedList() {
+            if let data = try? Data(contentsOf: Self.sharedFile(c.id)) { _ = try? s.sharedLoad(id: c.id, bytes: data) }
+        }
+    }
+
+    fileprivate func reloadShared() {
+        guard let s = session else { return }
+        let list = s.sharedList()
+        shared = list
+        var map: [String: [ItemSummary]] = [:]
+        for c in list where c.error == nil { map[c.id] = (try? s.sharedItems(id: c.id)) ?? [] }
+        sharedItems = map
+    }
+
+    private func writeShared(_ s: VaultSession, _ id: String) throws {
+        try FileManager.default.createDirectory(at: Self.sharedDir, withIntermediateDirectories: true)
+        try s.sharedBytes(id: id).write(to: Self.sharedFile(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// Write a collection's file after a change, then send it in the background.
+    fileprivate func persistShared(_ s: VaultSession, _ id: String) throws {
+        try writeShared(s, id)
+        reloadItems()
+        if syncOnOpen { Task { await syncShared(s) } }
+    }
+
+    /// Merge every collection with the server's copy and upload what it lacks.
+    func syncShared(_ s: VaultSession) async {
+        guard !sharedBusy, !s.sharedList().isEmpty else { return }
+        sharedBusy = true
+        defer { sharedBusy = false }
+        var problem: String?
+        for c in s.sharedList() {
+            do {
+                let r = try await Task.detached { try s.sharedSync(id: c.id) }.value
+                if r.changed { try writeShared(s, c.id) }
+            } catch {
+                problem = describe(error)
+            }
+        }
+        if session === s {
+            reloadItems()
+            sharedError = problem
+        }
+    }
+
+    /// This person's card for a collection's owner; makes the identity first if needed.
+    func sharingCard(name: String?) throws -> SharingCard {
+        let s = try unlocked()
+        let had = s.sharingName() != nil
+        let card = try s.sharingCard(name: name)
+        if !had { try persist(s) }
+        return card
+    }
+
+    var sharingName: String? { session?.sharingName() }
+
+    /// Join a shared collection with the owner's invite link.
+    func joinShared(link: String) async throws {
+        let s = try unlocked()
+        let name = deviceName()
+        let info = try await Task.detached { try s.sharedJoin(link: link, deviceName: name) }.value
+        try writeShared(s, info.id)
+        try persist(s)
+    }
+
+    /// Leave a collection you are a member of (an owner deletes it on a computer).
+    func leaveShared(_ id: String) async throws {
+        let s = try unlocked()
+        try await Task.detached { try s.sharedLeave(id: id) }.value
+        try? FileManager.default.removeItem(at: Self.sharedFile(id))
+        try persist(s)
+    }
+
+    /// Move one of the person's own items into a collection, or one of its items out of it.
+    func moveShared(item: String, collection: String, into: Bool) throws {
+        let s = try unlocked()
+        if into { try s.sharedMoveIn(id: collection, item: item) } else { try s.sharedMoveOut(id: collection, item: item) }
+        try writeShared(s, collection)
+        try persist(s)
+        if syncOnOpen { Task { await syncShared(s) } }
+    }
+
+    /// Keep the open vault current without a manual refresh: while it is
+    /// unlocked and the app is showing, ask the server every
+    /// `Prefs.liveSyncSeconds` whether anything changed. The server answers
+    /// "unchanged" without sending the file. It has no push channel (that
+    /// would need Apple's push service and a developer account), so this is
+    /// a quick check, not a live connection.
+    func startLive() {
+        guard syncOnOpen, liveTask == nil else { return }
+        liveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let every = Prefs.liveSyncSeconds
+                try? await Task.sleep(for: .seconds(every > 0 ? every : 5))
+                guard !Task.isCancelled, let self, every > 0, let s = self.session else { continue }
+                if self.foreground {
+                    await self.syncCloud(s, password: nil)
+                    await self.syncShared(s)
+                }
+            }
+        }
+    }
+
+    func stopLive() {
+        liveTask?.cancel()
+        liveTask = nil
+    }
+
+    func setForeground(_ on: Bool) {
+        foreground = on
+        if on, session != nil { startLive() }
     }
 }

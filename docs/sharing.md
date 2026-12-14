@@ -152,5 +152,16 @@ its problem on the Sharing page and in `vault share list`.
 
 The same on Linux, Windows and macOS: the files, commands and app page.
 Only how `vault-sync` is started differs, as for cloud sync
-([chapter 15](user-guide/15-cloud-sync.md)). Phone apps cannot join a
-shared collection yet.
+([chapter 15](user-guide/15-cloud-sync.md)).
+
+**Phones** are a member's device. The apps send a sharing card
+(`VaultSession::sharing_card`, which makes the identity if the person has none),
+join with an invite link (`shared_join`), read and edit the items, move items
+between the own vault and a collection, sync (`shared_sync`) and leave. They
+use the same `sharing-identity` and `shared-collections` settings as `vaultd`
+(their bytes are pinned by a test on each side), so a collection joined on a
+computer appears on the phone and the other way round. The phone keeps each
+collection's file in app storage (`shared/<id>.svault`) and checks the owner
+signature on every copy as `vaultd` does. The phones do not make
+collections, add or remove people, rename, or delete a collection: those need
+the owner's computer, and an owner cannot leave from a phone.

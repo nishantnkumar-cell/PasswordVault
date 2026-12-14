@@ -407,6 +407,9 @@ mod linux {
             assert!(vault_pqtls::is_post_quantum_only(p), "{p:?}");
         }
 
+        // rustls deprecated ring::default_provider (classical-only); the test
+        // deliberately mimics what pxp's tunnel still does.
+        #[allow(deprecated)]
         #[test]
         fn the_tunnel_gets_post_quantum_tls_and_ours_is_unchanged() {
             runtime().unwrap();
