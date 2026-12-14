@@ -25,6 +25,20 @@ to work yet.
   JSON or a Chrome, Edge, Firefox or Apple Passwords CSV.
 - Not yet: the Android UI tests for these run in CI only.
 
+### Android app on the Releases page
+
+- **The Android app is now attached to releases**, starting with this one
+  (`0.2.0-beta.6`): `secret-vault-<version>-android.apk`, signed with the
+  project's own release key. Earlier betas (`0.2.0-beta.2` to
+  `0.2.0-beta.5`) were meant to include it but shipped without it, because
+  the key was not set up yet. To install it, follow
+  [Install the Android app](user-guide/14-phone-apps.md#install-the-android-app).
+- Linux, Windows and macOS: nothing changes; the APK is only for Android
+  phones and tablets (Android 9 or later). There is still no Google Play
+  listing, and the iPhone and iPad app comes through TestFlight, not this page.
+- If you installed an Android build from a CI run before, uninstall it first:
+  it is signed with a different key, so the release APK cannot update it.
+
 ### Cloud sync is post-quantum only
 
 - Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
