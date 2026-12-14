@@ -30,13 +30,10 @@ import uniffi.vault_mobile.MobileException
 import uniffi.vault_mobile.PasskeyIdentity
 import uniffi.vault_mobile.PasskeyMade
 import uniffi.vault_mobile.PasskeySigned
-<<<<<<< HEAD
 import uniffi.vault_mobile.PrfOutput
 import uniffi.vault_mobile.CxfImport
-=======
 import uniffi.vault_mobile.SharedInfo
 import uniffi.vault_mobile.SharingCard
->>>>>>> origin/phone-shared-collections
 import uniffi.vault_mobile.SlotInfo
 import uniffi.vault_mobile.TotpCode
 import uniffi.vault_mobile.VaultSession
@@ -427,7 +424,6 @@ class VaultRepository(private val context: Context) {
         return s.passkeySign(itemId, rpId, clientDataHash, verified)
     }
 
-<<<<<<< HEAD
     fun passkeyPrf(itemId: String, rpId: String, first: ByteArray, second: ByteArray?): PrfOutput {
         val s = session ?: throw IllegalStateException("locked")
         return s.passkeyPrf(itemId, rpId, first, second)
@@ -460,10 +456,7 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-=======
     suspend fun delete(id: String, collection: String? = null) = withContext(Dispatchers.IO) {
->>>>>>> origin/phone-shared-collections
         lock.withLock {
             val s = session ?: return@withLock
             if (collection != null) {

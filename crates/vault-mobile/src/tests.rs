@@ -1039,7 +1039,6 @@ mod passkey_extras {
     }
 }
 
-
 // ---- shared collections ---------------------------------------------------
 
 mod shared_collections {

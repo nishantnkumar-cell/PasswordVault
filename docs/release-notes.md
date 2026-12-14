@@ -14,7 +14,6 @@ to work yet.
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
@@ -55,7 +54,7 @@ to work yet.
   no screen for the file transfer yet, and support through third-party providers
   depends on the browser. See [Passkeys](passkeys.md). Passkeys are still not
   quantum-safe.
-=======
+
 ### Phones: shared collections and updates without refreshing
 
 - **Shared collections on iPhone, iPad and Android**: join a family collection
@@ -68,7 +67,6 @@ to work yet.
   changed, for your vault and for shared collections. The server has no push
   channel, so this is a quick check rather than a live connection.
 - Not yet: iOS is untested on a device (no Apple developer account here).
->>>>>>> origin/phone-shared-collections
 
 ### Android: unlock methods and import
 

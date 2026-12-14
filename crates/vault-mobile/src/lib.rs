@@ -26,11 +26,8 @@ mod passkeys;
 mod shared;
 pub use cloud::{CloudJoin, CloudSync, cloud_join, cloud_leave, cloud_server};
 pub use manage::{ImportResult, KeyPublic, SshKeyKind};
-<<<<<<< HEAD
 pub use passkeys::{CxfImport, PrfOutput};
-=======
 pub use shared::{MemberView, SharedInfo, SharedSync, SharingCard};
->>>>>>> origin/phone-shared-collections
 
 #[cfg(test)]
 mod tests;
