@@ -599,6 +599,8 @@ impl VaultSession {
     pub fn shared_move_in(&self, id: String, item: String) -> R<()> {
         let iid = item_id(&item)?;
         let data = self.lock().get_item(&iid)?;
+        // Only items move: a system record does not decode and stays put.
+        vault_core::item::ItemData::from_bytes(&data)?;
         self.with_shared(&id, |o, v| {
             let new = v.new_item_id(&mut OsRandom)?;
             v.put_item(&mut OsRandom, &new, &data)?;
@@ -613,6 +615,7 @@ impl VaultSession {
     pub fn shared_move_out(&self, id: String, item: String) -> R<()> {
         let iid = item_id(&item)?;
         let data = self.with_shared(&id, |_, v| Ok(v.get_item(&iid)?))?;
+        vault_core::item::ItemData::from_bytes(&data)?;
         {
             let mut mine = self.lock();
             let new = mine.new_item_id(&mut OsRandom)?;
