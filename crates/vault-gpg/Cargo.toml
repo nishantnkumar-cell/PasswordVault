@@ -11,7 +11,7 @@ name = "vault-gpg"
 path = "src/main.rs"
 
 [dependencies]
-pgp = { version = "0.21.0", default-features = false, features = ["pqc"] }
+pgp = { version = "0.22.0", default-features = false, features = ["pqc"] }
 vault-ipc = { path = "../vault-ipc" }
 zeroize = "1.9.1"
 
