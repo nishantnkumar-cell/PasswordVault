@@ -40,6 +40,13 @@ enum Prefs {
         set { d.set(newValue, forKey: "autoLock") }
     }
 
+    /// While unlocked and in the foreground, check the sync server for
+    /// changes this often. 0 = only when you sync, unlock or save.
+    static var liveSyncSeconds: Int {
+        get { d.object(forKey: "liveSync") as? Int ?? 30 }
+        set { d.set(newValue, forKey: "liveSync") }
+    }
+
     /// Clear copied secrets from the clipboard after this long.
     static var clipboardSeconds: Int {
         get { d.object(forKey: "clipboard") as? Int ?? 60 }

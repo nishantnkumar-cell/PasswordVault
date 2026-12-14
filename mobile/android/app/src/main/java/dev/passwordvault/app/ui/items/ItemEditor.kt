@@ -84,6 +84,7 @@ fun ItemEditor(
     newKind: Kind,
     showBack: Boolean,
     existing: ItemDetail? = null,
+    collection: String? = null,
     onDone: (String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -137,7 +138,7 @@ fun ItemEditor(
         )
         saving = true
         scope.launch {
-            runCatching { vault.save(id, edit) }
+            runCatching { vault.save(id, edit, collection) }
                 .onSuccess { onDone(it) }
                 .onFailure { error = it.message }
             saving = false

@@ -22,10 +22,14 @@ cli = ["uniffi/cli"]
 [dependencies]
 # Public halves of SSH and OpenPGP keys for the key screen, and new SSH keys.
 # Same versions and features as vaultd.
+data-encoding = "2"
 pgp = { version = "0.21.0", default-features = false, features = ["pqc"] }
 # Same release candidate as vaultd (see its Cargo.toml for why).
 getrandom = { version = "=0.4.4", features = ["sys_rng"] }
 ssh-key = { version = "=0.7.0", default-features = false, features = ["std", "ed25519", "p256", "getrandom"] }
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
 thiserror = "2.0.21"
 uniffi = "0.33.0"
 # Cloud sync: the phone talks to the sync server itself (src/cloud.rs).

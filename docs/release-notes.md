@@ -14,6 +14,60 @@ to work yet.
 
 ## Unreleased
 
+### Cloud sync helper in the Windows installer, macOS sync docs fixed
+
+- **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
+  (the sign-in task) starts it together with `vaultd`, hidden, logging to
+  `%LOCALAPPDATA%\vault\state\vault-sync.log`. Until you set up or join
+  cloud sync it only waits. Before, you had to build it and add a Startup
+  shortcut. Install the newest installer over the old one; tick the sign-in
+  task if it is not ticked. See [cloud sync](cloud-sync.md#windows).
+- **macOS:** the cloud sync documentation said the helper was not in the
+  `.pkg` and had to be built. It has been in the `.pkg` and `install.sh`
+  since `0.2.0-beta.2`, as the launch agent `dev.passwordvault.vault-sync`.
+  [cloud-sync.md](cloud-sync.md#macos) and the user guide now say how to
+  restart it, where its log is, and that the device token is a file
+  (`cloud/device.conf`, mode 0600), not a Keychain item.
+
+
+### Android: one-time codes and saving logins
+
+- **Codes in autofill**: on a page that asks for a verification code, the
+  autofill suggestion fills the current code of the login saved for that site.
+- **Save a login**: after you submit a sign-in or sign-up form, Android asks
+  "Save this login?"; an existing login for the same account is offered an
+  update instead of a copy. You can also share a page from the browser to Secret
+  Vault to start a new login with a strong password. Nothing is saved without
+  your tap. See [Phone apps](user-guide/14-phone-apps.md).
+- iPhone and iPad: not yet. iOS does not tell an AutoFill provider when a form
+  is submitted, so it would need a Share extension, which cannot be built and
+  tested here (no Mac or Apple developer account).
+
+### Passkeys on the phone: more of the standard
+
+- **Android apps must be listed by the website**: a passkey is made or used
+  for an app only when the website's `assetlinks.json` names that app and its
+  signing certificates. Browsers are trusted to name a page only if they are on
+  the bundled list of privileged apps.
+- **PRF, largeBlob and related origins** on Android, and Credential Exchange
+  Format import and export in the shared core. Honest limits: not on iPhone,
+  no screen for the file transfer yet, and support through third-party providers
+  depends on the browser. See [Passkeys](passkeys.md). Passkeys are still not
+  quantum-safe.
+
+### Phones: shared collections and updates without refreshing
+
+- **Shared collections on iPhone, iPad and Android**: join a family collection
+  with the owner's invite link (after sending them your sharing card), read and
+  edit its items, move items in and out, leave. Making a collection and
+  adding or removing people stay on a computer. See
+  [Shared collections on the phone](user-guide/14-phone-apps.md#shared-collections).
+- **Updates arrive on their own**: while the app is open and unlocked it checks
+  the sync server every 30 seconds (your choice in Settings) and merges what
+  changed, for your vault and for shared collections. The server has no push
+  channel, so this is a quick check rather than a live connection.
+- Not yet: iOS is untested on a device (no Apple developer account here).
+
 ### Android: unlock methods and import
 
 - **Android unlock methods**: **Settings > Unlock methods** can change the
@@ -72,6 +126,7 @@ to work yet.
 - Known limit: server certificates are still classical (EC P-256 for your
   own server). They only prove who the server is while connecting, so a
   recording can't be opened with them later.
+
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
 - **New OpenPGP keys are post-quantum** (ML-DSA-65 + Ed25519, ML-KEM-768 +
