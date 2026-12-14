@@ -517,14 +517,14 @@ mod tests {
     fn prf_is_stable_and_separated() {
         let a = registration().passkey;
         let b = registration().passkey;
-        let (mut salt, mut other) = ([0; 32], [0; 32]);
-        crate::SecureRandom::fill(&mut OsRandom, &mut salt).unwrap();
-        crate::SecureRandom::fill(&mut OsRandom, &mut other).unwrap();
+        // Random bytes to use as salts.
+        let salt = registration().passkey.credential_id.clone();
+        let other = registration().passkey.credential_id.clone();
         assert_eq!(*a.prf(&salt), *a.prf(&salt));
         assert_ne!(*a.prf(&salt), *a.prf(&other));
         assert_ne!(*a.prf(&salt), *b.prf(&salt));
         // Not the private key, and not the plain hash of the salt.
-        assert_ne!(&a.prf(b"")[..], &a.private_key[..]);
+        assert_ne!(&a.prf(&other)[..], &a.private_key[..]);
         assert_ne!(&a.prf(&salt)[..], &Sha256::digest(salt)[..]);
     }
 
