@@ -12,12 +12,13 @@ The examples use a Windows account called "Alex Example".
 | Program | What it does |
 |---|---|
 | `vaultd.exe` | The daemon. It holds your unlocked vault in memory and is the only program that reads the vault file. |
-| `vaultw.exe` | Starts vaultd in the background, with no window. This is what runs when you sign in. |
+| `vaultw.exe` | Starts vaultd (and the cloud sync helper) in the background, with no window. This is what runs when you sign in. |
 | `vault-gui.exe` | The desktop app (*Secret Vault* in the Start menu). |
 | `vault.exe` | The `vault` command for PowerShell. |
 | `vault-prompt.exe` | The small window vaultd opens to ask you to approve a new app or browser. |
 | `vault-native-host.exe` | Connects the browser extension to vaultd. |
 | `vault-gpg.exe` | Lets git sign commits with the OpenPGP keys in your vault ([chapter 9](09-gpg-programs.md)). |
+| `vault-sync.exe` | The cloud sync helper ([chapter 15](15-cloud-sync.md)). `vaultw.exe` starts it with vaultd; until you set up or join cloud sync it only waits and uses no network. |
 
 Your vault itself lives in `%LOCALAPPDATA%\vault\vault.svault`, separate
 from the programs, so updating or removing the app never touches it.
@@ -119,7 +120,7 @@ vaultd locks the vault when:
 - the PC goes to sleep.
 
 If something goes wrong, vaultd writes what happened to
-`%LOCALAPPDATA%\vault\state\vaultd.log`. Open it in Notepad.
+`%LOCALAPPDATA%\vault\state\vaultd.log` (the sync helper writes `vault-sync.log` next to it). Open it in Notepad.
 
 To turn off the start at sign-in without uninstalling, open **Task
 Manager > Startup apps**, select **vaultw**, and click **Disable**.
@@ -256,6 +257,7 @@ you no longer need the vault or have a copy of it.
 | Administrator rights | None for "me only"; once during setup for "all users" | None for a per-user unit; root to install the system unit | None |
 | How vaultd starts | `vaultw.exe` at sign-in, no window | systemd user unit (`systemctl --user`) | Launch agent at sign-in |
 | vaultd log | `%LOCALAPPDATA%\vault\state\vaultd.log` | `journalctl --user -u vaultd` | `~/Library/Logs/vaultd.log` |
+| Sync helper log | `%LOCALAPPDATA%\vault\state\vault-sync.log` | `journalctl --user -u vault-sync` | `~/Library/Logs/vault-sync.log` |
 | Security key PIN | Asked by Windows in its own window | Asked by the `vault` command or the app | Asked by the `vault` command or the app |
 | Security keys need admin | No (Windows 11 or current Windows 10) | No (needs the udev rule in `contrib/udev`) | No |
 | TPM unlock | Yes, no administrator rights needed | Yes | No (Macs have no TPM) |
