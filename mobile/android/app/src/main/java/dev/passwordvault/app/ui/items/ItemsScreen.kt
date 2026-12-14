@@ -96,6 +96,8 @@ private const val NEW = "new:"
 fun ItemsScreen(vault: VaultRepository) {
     val navigator = rememberListDetailPaneScaffoldNavigator<String>()
     val scope = rememberCoroutineScope()
+    // null = the person's own vault, otherwise a shared collection's ID.
+    var collection by rememberSaveable { mutableStateOf<String?>(null) }
     val twoPane = navigator.scaffoldValue[ListDetailPaneScaffoldRole.List] == PaneAdaptedValue.Expanded &&
         navigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] == PaneAdaptedValue.Expanded
     fun open(key: String) = scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, key) }
@@ -110,6 +112,8 @@ fun ItemsScreen(vault: VaultRepository) {
             AnimatedPane {
                 ItemList(
                     vault = vault,
+                    collection = collection,
+                    onCollection = { collection = it; if (navigator.canNavigateBack()) back() },
                     selected = navigator.currentDestination?.contentKey,
                     onOpen = { open(it) },
                     onNew = { kind -> open(NEW + kind.name) },
@@ -124,11 +128,12 @@ fun ItemsScreen(vault: VaultRepository) {
                     key.startsWith(NEW) -> ItemEditor(
                         vault = vault,
                         id = null,
+                        collection = collection,
                         newKind = Kind.valueOf(key.removePrefix(NEW)),
                         showBack = !twoPane,
                         onDone = { saved -> if (saved != null) open(saved) else back() },
                     )
-                    else -> ItemDetailPane(vault, key, showBack = !twoPane, onBack = { back() }, onDeleted = { back() })
+                    else -> ItemDetailPane(vault, key, collection = collection, showBack = !twoPane, onBack = { back() }, onDeleted = { back() })
                 }
             }
         },
@@ -138,11 +143,19 @@ fun ItemsScreen(vault: VaultRepository) {
 @Composable
 private fun ItemList(
     vault: VaultRepository,
+    collection: String?,
+    onCollection: (String?) -> Unit,
     selected: String?,
     onOpen: (String) -> Unit,
     onNew: (Kind) -> Unit,
 ) {
-    val items by vault.items.collectAsStateWithLifecycle()
+    val own by vault.items.collectAsStateWithLifecycle()
+    val shared by vault.shared.collectAsStateWithLifecycle()
+    val sharedItems by vault.sharedItems.collectAsStateWithLifecycle()
+    // A collection that was left or deleted meanwhile shows the own vault.
+    val current = collection?.takeIf { id -> shared.any { it.id == id } }
+    val items = if (current == null) own else sharedItems[current].orEmpty()
+    val problem = shared.firstOrNull { it.id == current }?.error
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(Category.All) }
     var menu by remember { mutableStateOf(false) }
@@ -154,6 +167,26 @@ private fun ItemList(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 112.dp),
         ) {
             item { SearchPill(query, { query = it }, onLock = vault::lock) }
+            if (shared.isNotEmpty()) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    ) {
+                        item {
+                            FilterChip(selected = current == null, onClick = { onCollection(null) }, label = { Text("My vault") }, shape = MaterialTheme.shapes.small)
+                        }
+                        items(shared, key = { it.id }) { c ->
+                            FilterChip(selected = c.id == current, onClick = { onCollection(c.id) }, label = { Text(c.name) }, shape = MaterialTheme.shapes.small)
+                        }
+                    }
+                }
+            }
+            if (problem != null) {
+                item {
+                    Text(problem, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+                }
+            }
             item {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

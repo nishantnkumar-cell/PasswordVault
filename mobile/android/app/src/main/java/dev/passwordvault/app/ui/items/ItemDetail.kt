@@ -91,11 +91,11 @@ fun rememberCopier(vault: VaultRepository): (label: String, value: String, sensi
 
 /** The current code for an item, ticking every second. */
 @Composable
-fun rememberTotp(vault: VaultRepository, id: String, enabled: Boolean): TotpCode? {
+fun rememberTotp(vault: VaultRepository, id: String, enabled: Boolean, collection: String? = null): TotpCode? {
     var code by remember(id) { mutableStateOf<TotpCode?>(null) }
     LaunchedEffect(id, enabled) {
         while (enabled) {
-            code = runCatching { vault.totp(id) }.getOrNull()
+            code = runCatching { vault.totp(id, collection) }.getOrNull()
             delay(1000)
         }
     }
@@ -111,16 +111,17 @@ fun ItemDetailPane(
     showBack: Boolean,
     onBack: () -> Unit,
     onDeleted: () -> Unit,
+    collection: String? = null,
 ) {
     val revision by vault.revision.collectAsStateWithLifecycle()
-    val item = remember(id, revision) { vault.item(id) }
+    val item = remember(id, revision, collection) { vault.item(id, collection) }
     var editing by remember(id) { mutableStateOf(false) }
     if (item == null) {
         LaunchedEffect(id) { onDeleted() }
         return
     }
     if (editing) {
-        ItemEditor(vault, id, item.kind, showBack = true, existing = item, onDone = { editing = false })
+        ItemEditor(vault, id, item.kind, showBack = true, existing = item, collection = collection, onDone = { editing = false })
         return
     }
     val copy = rememberCopier(vault)
@@ -164,7 +165,7 @@ fun ItemDetailPane(
         }
 
         if (item.hasTotp) {
-            val code = rememberTotp(vault, id, true)
+            val code = rememberTotp(vault, id, true, collection)
             if (code != null) TotpCard(code) { copy("One-time code", code.code, true) }
             Spacer(Modifier.size(12.dp))
         }
@@ -218,11 +219,11 @@ fun ItemDetailPane(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete ${item.title}?") },
-            text = { Text("It is deleted on every device that syncs this vault.") },
+            text = { Text(if (collection == null) "It is deleted on every device that syncs this vault." else "It is deleted for everyone in this shared collection.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch { vault.delete(id); onDeleted() }
+                    scope.launch { vault.delete(id, collection); onDeleted() }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
