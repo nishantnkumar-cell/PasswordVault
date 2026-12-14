@@ -243,7 +243,7 @@ or A when the feature is built and tested.
 | Someone with a send link but not its passphrase destroys it by failing | Wrong proofs rate-limited, never delete ([secure-send.md](design/secure-send.md) 4.2) | Designed |
 | Network observers learn which passwords are checked for breaches | `vault health --online` removed: nothing about passwords is sent; the analysis runs in `vaultd` and clients get ids and titles only (built). The strength check leaves working copies of passwords in `vaultd` memory until it is reused; it judges only the first 32 characters. Offline breach filter ([vault-health.md](design/vault-health.md)) still to come | M (no network check); filter Designed |
 | Local accounts learn checked passwords from filter page reads; a mirror serves an older filter | File 0600 for `vaultd`, whole-block reads with decoys, cache dropped; older filters refused ([vault-health.md](design/vault-health.md) 5) | Designed |
-| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS.txt ([reproducible-builds.md](design/reproducible-builds.md)) | Designed |
+| Compromised build machine ships a modified binary | Reproducible Linux builds checked against the signed SHA256SUMS.txt ([reproducible-builds.md](design/reproducible-builds.md)): CI builds the `.deb` and `.tar.gz` twice and fails on any difference, `BUILDINFO.txt` and `contrib/release/verify-reproducible.sh` let anyone rebuild. Both CI builds use the same runner image on the same day, so a compromised runner is caught only by an outside rebuild; no pinned container yet | M (Linux); container, other systems Designed |
 
 ## 6. Memory and process hygiene
 

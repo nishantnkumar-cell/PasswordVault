@@ -50,6 +50,18 @@ to work yet.
   See [Password health](user-guide/03-items.md#password-health). Same on
   Linux, Windows and macOS.
 
+### Reproducible Linux downloads
+
+- The Linux `.deb` and `.tar.gz` are now built so the same source, on the
+  same Ubuntu release and Rust version, gives the same bytes: fixed paths, time stamps, file order, owners and modes. Every
+  build makes them twice and fails if they differ, and each release has a
+  `BUILDINFO.txt` (listed in the signed `SHA256SUMS.txt`).
+  `contrib/release/verify-reproducible.sh TAG` rebuilds a release and
+  compares; see [Rebuilding the Linux downloads
+  yourself](user-guide/11-versions-and-upgrades.md#rebuilding-the-linux-downloads-yourself-optional).
+  Not yet: a pinned build container and Rust version (the two builds use the
+  same runner image and Rust release), and the other systems.
+
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
