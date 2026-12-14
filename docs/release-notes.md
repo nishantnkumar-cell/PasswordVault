@@ -21,9 +21,9 @@ to work yet.
   anything about your passwords over the network. Running it with
   `--online` explains this and stops. An offline breach list is planned.
 - **`vault health` now runs inside `vaultd`**: the command gets back the
-  titles of the logins it lists, never their passwords. "Old" now uses the
-  password history, so editing a login's notes no longer makes an old
-  password look new. Only full clients (not the browser plugin) may ask.
+  titles of the logins it lists, never their passwords. For a login with
+  password history, "old" now counts from the last password change, not the
+  last edit. Restart `vaultd` after updating. Only full clients (not the browser plugin) may ask.
   See [Password health](user-guide/03-items.md#password-health). Same on
   Linux, Windows and macOS.
 

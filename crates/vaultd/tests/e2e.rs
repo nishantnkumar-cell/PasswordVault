@@ -2192,6 +2192,10 @@ fn trash_restore_purge_and_password_history() {
         panic!()
     };
     assert!(t.is_empty());
+
+    // A locked vault gives an error, not an empty report.
+    c.ok(Request::Lock);
+    assert!(c.err(Request::Health).contains("locked"));
 }
 
 #[test]

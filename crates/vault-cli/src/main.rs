@@ -301,8 +301,14 @@ fn health_report(args: &[String]) {
     if let Some(a) = args.first() {
         die(format!("unknown option {a}; usage: vault health"));
     }
-    let Response::Health(r) = Client::connect().call(Request::Health) else {
-        die("unexpected reply from vaultd")
+    let r = match Client::connect().try_call(Request::Health) {
+        Response::Health(r) => r,
+        // An older daemon cannot read the request.
+        Response::Error(m) if m.starts_with("bad request") => die(
+            "the running vaultd is older than this command; restart it (or your computer) and try again",
+        ),
+        Response::Error(m) => die(m),
+        _ => die("unexpected reply from vaultd"),
     };
     let list = |v: &[vault_ipc::HealthItem]| {
         if v.is_empty() {

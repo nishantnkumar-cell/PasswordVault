@@ -2565,11 +2565,8 @@ impl Daemon {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        // zxcvbn's cost grows with length; past 100 characters a password is
-        // not weak in any way it can tell, and the request loop stays quick.
         let r = health::analyze(&input, now, &mut |p, title| {
-            let p = p.char_indices().nth(100).map_or(p, |(i, _)| &p[..i]);
-            zxcvbn::zxcvbn(p, &[title]).score() < zxcvbn::Score::Three
+            zxcvbn::zxcvbn(judged(p), &[title]).score() < zxcvbn::Score::Three
         });
         drop(input);
         let name = |i: &usize| HealthItem {
@@ -3381,10 +3378,28 @@ fn check_new_password(p: &str) -> R<()> {
     ))
 }
 
+/// The part of a stored password whose strength the health check judges.
+/// zxcvbn's cost grows much faster than the length (half a second for 100
+/// look-alike symbols), and the daemon answers nothing else meanwhile; 32
+/// characters take milliseconds and are plenty to tell a weak one.
+fn judged(p: &str) -> &str {
+    const MOST: usize = 32;
+    p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
+}
+
 fn check_password(p: &str) -> R<()> {
     if p.chars().count() < 8 {
         Err("the password must be at least 8 characters".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod judged_tests {
+    #[test]
+    fn only_the_start_of_a_long_password_is_judged() {
+        assert_eq!(super::judged("short"), "short");
+        assert_eq!(super::judged(&"é".repeat(100)).chars().count(), 32);
     }
 }
