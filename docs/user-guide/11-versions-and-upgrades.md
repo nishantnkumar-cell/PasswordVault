@@ -196,8 +196,9 @@ source again on the same Ubuntu release with the Rust version named in its
 `BUILDINFO.txt` gives exactly the same bytes. Every release build makes them
 twice, in different folders with separate caches, and stops if the two
 differ. `BUILDINFO.txt` in each release names the commit, the Rust version
-and the time stamp used. To check a release yourself on Debian or Ubuntu,
-from a clone of the repository:
+and the time stamp used. To check a release yourself, use the same Ubuntu
+release that `BUILDINFO.txt` names (other systems have other compilers and give
+different bytes). From a clone of the repository:
 
 ```sh
 git fetch --tags

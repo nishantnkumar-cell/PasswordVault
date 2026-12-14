@@ -69,7 +69,7 @@ done
 # dpkg-deb takes member times from SOURCE_DATE_EPOCH and sorts the files.
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}
 find "$root" -type d -exec chmod 755 {} +
-dpkg-deb --root-owner-group --build "$root" "$out/secret-vault_${ver}_amd64.deb" >/dev/null
+dpkg-deb --root-owner-group -Zxz -z6 --threads-max=1 --build "$root" "$out/secret-vault_${ver}_amd64.deb" >/dev/null
 
 name=secret-vault-$ver-linux-x86_64
 tar_root=$work/$name
@@ -95,7 +95,7 @@ echo "$ver" >"$tar_root/VERSION"
 epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || echo 0)}
 find "$tar_root" -type d -exec chmod 755 {} +
 find "$tar_root/share/hicolor" -type f -exec chmod 644 {} +
-tar --sort=name --mtime="@$epoch" --clamp-mtime --owner=0 --group=0 --numeric-owner --format=gnu \
+tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner --format=gnu \
     -C "$work" -cf - "$name" | gzip -n -9 >"$out/$name.tar.gz"
 
 # The source of the LGPL libraries, published next to the downloads.

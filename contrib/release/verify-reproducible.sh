@@ -13,9 +13,10 @@
 #
 # Needs: a clone of the repository with the tag, gh (signed in or not), the
 # Rust version named in BUILDINFO.txt (rustup installs it when present), and
-# Debian or Ubuntu with the build packages of the linux-packages CI job
-# (dpkg-shlibdeps makes the .deb). The two CI builds run on ubuntu-latest;
-# another distribution's linker or libraries can give different bytes.
+# the same Ubuntu release as BUILDINFO.txt names, with the build packages of
+# the linux-packages CI job. Another distribution's compiler, linker or
+# libraries give different bytes, which says nothing about the release.
+# The build needs several GB; set TMPDIR if /tmp is held in memory.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

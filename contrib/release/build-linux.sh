@@ -31,7 +31,13 @@ case $cargo_home/ in "$src"/*)
     exit 1
     ;;
 esac
-unset CARGO_ENCODED_RUSTFLAGS CFLAGS_x86_64_unknown_linux_gnu CXXFLAGS_x86_64_unknown_linux_gnu
+# The caller's own build settings would change the bytes, or put the output
+# somewhere the packaging below does not look.
+unset CARGO_ENCODED_RUSTFLAGS CFLAGS_x86_64_unknown_linux_gnu CXXFLAGS_x86_64_unknown_linux_gnu \
+    CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
+    CARGO_BUILD_RUSTC_WRAPPER CC CXX LD LDFLAGS
+for v in "${!CARGO_PROFILE_@}"; do unset "$v"; done
+export CARGO_TARGET_DIR="$src/target"
 rustup_home=$(cd "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null && pwd -P || echo /nonexistent-rustup)
 export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup --remap-path-prefix=$src=/build -C link-arg=-Wl,--build-id=sha1"
 export CFLAGS="-ffile-prefix-map=$src=/build -ffile-prefix-map=$cargo_home=/cargo"
@@ -50,6 +56,11 @@ out=target/packages
     echo "rustc: $(rustc -V)"
     echo "cargo: $(cargo -V)"
     echo "host: $(rustc -vV | sed -n 's/^host: //p')"
+    # The C compiler, linker, packer and libraries also decide the bytes.
+    echo "gcc: $(gcc --version 2>/dev/null | head -n1)"
+    echo "ld: $(ld --version 2>/dev/null | head -n1)"
+    echo "dpkg-deb: $(dpkg-deb --version 2>/dev/null | head -n1)"
+    echo "libraries: $(dpkg-query -W -f '${Package}=${Version} ' libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev 2>/dev/null || echo unknown)"
     echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null || uname -s)${ImageVersion:+ (runner image $ImageVersion)}"
     echo "Cargo.lock sha256: $(sha256sum Cargo.lock | cut -d' ' -f1)"
     echo "build script sha256: $(sha256sum contrib/release/build-linux.sh | cut -d' ' -f1)"
