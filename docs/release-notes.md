@@ -20,6 +20,9 @@ to work yet.
   the admin key), every request now gets the same empty `404`: no name, no
   version, no web page, no error text. The page that a join link showed in a
   browser is gone; open join links with Secret Vault.
+- The certificate authority of a **new** own server is named only "private
+  CA". One made earlier keeps its old name, which anyone connecting can read;
+  to change it, set the server up afresh and join the devices again.
 - An own server hands out its certificate authority only to someone who
   already has its fingerprint.
 - **Update the apps on every device before you update the server** (`vault
