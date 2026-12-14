@@ -62,6 +62,13 @@ to work yet.
   Not yet: a pinned build container and Rust version (the two builds use the
   same runner image and Rust release), and the other systems.
 
+### Room for hidden system records
+
+- Nothing changes for you yet. The vault file can now hold hidden **system
+  records** (item schema 4) that the coming activity log will use. They are
+  never shown as items, and this version and older ones keep them through
+  edits, sync merges and revokes ([format.md section 5](format.md#5-body)).
+
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`

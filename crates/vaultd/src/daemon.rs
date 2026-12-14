@@ -2012,7 +2012,13 @@ impl Daemon {
                     let items: Vec<_> = v.item_ids().collect();
                     let mut moved = Vec::new();
                     for i in &items {
-                        moved.push((*i, v.get_item(i).map_err(e)?));
+                        let data = v.get_item(i).map_err(e)?;
+                        // A system record belongs to the collection it is
+                        // in: a member could otherwise plant one in the
+                        // owner's vault, where nothing can remove it.
+                        if !is_system_record(&data) {
+                            moved.push((*i, data));
+                        }
                     }
                     let mine = self.vault.as_mut().ok_or("locked")?;
                     for (i, data) in &moved {
@@ -2037,6 +2043,9 @@ impl Daemon {
                     return Ok(Response::ItemSaved { id });
                 }
                 let data = self.vault_at(from)?.get_item(&id).map_err(e)?;
+                // Only items move: a system record (or anything else that
+                // does not decode) stays where the vault put it.
+                ItemData::from_bytes(&data).map_err(e)?;
                 self.vault_at(to)?.put_item(rng, &id, &data).map_err(e)?;
                 self.save_at(to)?;
                 self.vault_at(from)?.remove_item(&id).map_err(e)?;
@@ -3387,6 +3396,10 @@ fn judged(p: &str) -> &str {
     p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
 }
 
+fn is_system_record(data: &[u8]) -> bool {
+    data.first() == Some(&vault_core::item::SYSTEM_RECORD_SCHEMA)
+}
+
 fn check_password(p: &str) -> R<()> {
     if p.chars().count() < 8 {
         Err("the password must be at least 8 characters".into())
@@ -3401,5 +3414,16 @@ mod judged_tests {
     fn only_the_start_of_a_long_password_is_judged() {
         assert_eq!(super::judged("short"), "short");
         assert_eq!(super::judged(&"é".repeat(100)).chars().count(), 32);
+    }
+}
+
+#[cfg(test)]
+mod system_record_tests {
+    #[test]
+    fn only_system_records_stay_behind() {
+        let schema = vault_core::item::SYSTEM_RECORD_SCHEMA;
+        assert!(super::is_system_record(&[schema, 1, 2]));
+        assert!(!super::is_system_record(&[schema - 1, 1, 2]));
+        assert!(!super::is_system_record(&[]));
     }
 }
