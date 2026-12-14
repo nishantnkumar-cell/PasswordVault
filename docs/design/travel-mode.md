@@ -9,6 +9,11 @@ person unlock the device (a border check, a mugging) sees the rest of the
 vault but not those collections, and the device cannot be made to fetch
 them.
 
+> **Box binding.** Where this document writes a binding as `a || b`, it means
+> `Bind { recipient_fp, ids }` of [format.md](../format.md) 8.1: the
+> recipient's fingerprint goes in `recipient_fp`, the other values in `ids`
+> in the order written, fixed-size numbers as little-endian bytes.
+
 ## 1. The constraint that shapes the design
 
 Today a device that can open the person's own vault also holds the person's

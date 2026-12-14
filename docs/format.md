@@ -415,10 +415,14 @@ K        = HKDF-SHA256(ikm = ss [|| extra], salt = SHA-256(ct), info = label || 
 nonce    = random(24)
 commit   = HMAC-SHA256(K_commit(K), nonce)                 section 4.4
 c        = XChaCha20-Poly1305(K_enc(K), nonce, pt, aad = label || aad)
-box      = ct || nonce || commit || u32 LE len(c) || c
+box      = 0x01 || ct || nonce || commit || u32 LE len(c) || c
 ```
 
-Opening refuses a box whose length field does not match, checks the
+The first byte is the format version. `extra` is required for the emergency
+key and refused for every other purpose. An identity only opens a box whose
+`recipient_fp` is its own.
+
+Opening refuses a box of another version, or whose length field does not match, checks the
 commitment in constant time (a mismatch means another recipient, purpose,
 binding or `extra`), then the AEAD tag. Plaintexts are at most 1 MiB + 4 KiB.
 
