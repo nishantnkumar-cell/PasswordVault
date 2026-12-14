@@ -28,3 +28,18 @@ data-encoding = "2"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 serde_json = "1"
 ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ed25519", "p256", "getrandom"] }
+
+# Cloud sync: the phone talks to the sync server itself (src/cloud.rs).
+[dev-dependencies]
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
+rand = "0.8.6"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = { version = "=0.11.1", default-features = false }
+thiserror = "2.0.21"
+uniffi = "0.33.0"
+vault-cloud = { path = "../vault-cloud" }
+vault-core = { path = "../vault-core" }
+vault-import = { path = "../vault-import" }
+vault-ipc = { path = "../vault-ipc" }
+zeroize = "1.9.1"

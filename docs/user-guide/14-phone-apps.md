@@ -559,6 +559,27 @@ synced.
 - If an unlock method was removed on another device, the app asks for your
   master password to take the new key.
 
+## Shared collections
+
+*iPhone, iPad and Android.* A shared collection is a small vault you share
+with family ([chapter 17](17-family-sharing.md) on a computer). On the phone:
+
+1. **Settings > Shared collections > Your sharing card** (iPhone: **Settings >
+   Shared Collections**). Type your name once, then send the card to the person
+   who made the collection and read them the safety code.
+2. They add you and send an invite link (it works once, for 10 minutes).
+3. **Join a Shared Collection**, paste the link.
+
+The collection's items then show beside yours (Android: chips above the list;
+iPhone: **Settings > Shared Collections**). You can add, edit and delete items in
+it, and move one of your own items in or out. Leave removes this phone's
+access. You can't make a collection, add or remove people or delete a
+collection on the phone.
+
+**Updates arrive by themselves.** While the app is open and unlocked it asks
+your sync server every 30 seconds whether anything changed and merges it. Change
+the interval, or turn it off, in the same place.
+
 ## Differences between phones, tablets and computers
 
 | | iPhone and iPad | Android | Computers (Linux, Windows, macOS) |

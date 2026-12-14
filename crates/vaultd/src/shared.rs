@@ -433,4 +433,19 @@ mod tests {
         assert!(read_card("svcard1.AAAA").is_err());
         assert!(read_card("hello").is_err());
     }
+
+    /// The phone apps (`vault-mobile`, src/shared.rs) read and write this
+    /// setting with their own copy of the struct; the bytes must not drift.
+    #[test]
+    fn identity_setting_bytes_match_the_phone_apps() {
+        let raw = postcard::to_allocvec(&IdentitySetting {
+            seed: [7; 32],
+            name: "Sam".into(),
+        })
+        .unwrap();
+        let mut want = vec![7u8; 32];
+        want.push(3);
+        want.extend_from_slice(b"Sam");
+        assert_eq!(raw, want);
+    }
 }
