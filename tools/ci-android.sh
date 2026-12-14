@@ -33,7 +33,7 @@ echo "== building the app and test APKs"
 
 echo "== starting the emulator ($avd)"
 log=$(mktemp)
-emulator -avd "$avd" -port 5584 -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none >"$log" 2>&1 &
+emulator -avd "$avd" -port 5584 -no-window -no-snapshot -wipe-data -no-boot-anim -noaudio -gpu swiftshader_indirect -camera-back none >"$log" 2>&1 &
 emu=$!
 export ANDROID_SERIAL=emulator-5584   # ignore any other device or emulator that is running
 trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emu" 2>/dev/null || true; rm -f "$log"' EXIT
