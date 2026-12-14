@@ -25,6 +25,7 @@ mod manage;
 mod passkeys;
 pub use cloud::{CloudJoin, CloudSync, cloud_join, cloud_leave, cloud_server};
 pub use manage::{ImportResult, KeyPublic, SshKeyKind};
+pub use passkeys::{CxfImport, PrfOutput};
 
 #[cfg(test)]
 mod tests;
