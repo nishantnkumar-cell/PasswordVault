@@ -297,7 +297,37 @@ devices stay. A Docker server is updated by rebuilding the image.
 | Join with a link | Yes | Yes | Yes | Yes, in the app, no helper ([mobile.md](mobile.md#cloud-sync-phones)) |
 | Desktop app Sync page | Yes | Yes | Yes | n/a |
 | Docker server | Docker Engine or Docker Desktop | Docker Desktop (WSL 2) | Docker Desktop | n/a |
-| `vault-sync` helper | In the `.deb` and `.tar.gz`; systemd user unit `vault-sync.service`, or `vault-sync@you` next to the system service | Not in the installer yet; build it and start it at sign-in (Startup folder) | Not in the `.pkg` yet; build it and run it | n/a |
+| `vault-sync` helper | In the `.deb` and `.tar.gz`; systemd user unit `vault-sync.service`, or `vault-sync@you` next to the system service | In the installer; `vaultw.exe` starts it with vaultd at sign-in (log `%LOCALAPPDATA%\vault\state\vault-sync.log`) | In the `.pkg` and the `.tar.gz` (`install.sh`); launch agent `dev.passwordvault.vault-sync` at sign-in (log `~/Library/Logs/vault-sync.log`) | n/a |
+
+### macOS
+
+The helper runs as a launch agent, `dev.passwordvault.vault-sync`
+(`contrib/macos/dev.passwordvault.vault-sync.plist`), restarted if it exits
+with an error and not started in a login that has no desktop session
+(`LimitLoadToSessionType` Aqua).
+
+- The `.pkg` puts the agent in `/Library/LaunchAgents`, so every account that
+  signs in runs its own helper, from
+  `/Applications/Secret Vault.app/Contents/MacOS/vault-sync`, logging to
+  `~/Library/Logs/vault-sync.log` (the `~/` is resolved per account).
+- `install.sh` (from the `.tar.gz`) puts it in `~/Library/LaunchAgents` for
+  one account, pointing into `~/Applications/Secret Vault.app`.
+- Restart it with `launchctl kickstart -k gui/$(id -u)/dev.passwordvault.vault-sync`;
+  stop it until the next sign-in with
+  `launchctl bootout gui/$(id -u)/dev.passwordvault.vault-sync`.
+- The device's access token is **not** in the Keychain. As on Linux it is
+  the file `cloud/device.conf` (mode 0600) next to the vault file, in
+  `~/.local/share/vault/cloud/`, written by `vaultd`; the helper reads it
+  and never holds a key. The agent disables core dumps for it.
+- Until cloud sync is set up or joined the helper only waits and does not use
+  the network, so it is safe to leave running.
+
+### Windows
+
+`vault-sync.exe` is installed next to `vaultd.exe`. `vaultw.exe`, which the
+installer's sign-in task runs, starts it together with `vaultd` (hidden, log in
+`%LOCALAPPDATA%\vault\state\vault-sync.log`); the installer stops it before an
+upgrade. The device file is `%LOCALAPPDATA%\vault\cloud\device.conf`.
 
 ## Limits
 

@@ -853,3 +853,333 @@ fn passkeys_for_the_system_provider() {
             .is_err()
     );
 }
+
+// ---- passkey extensions, CXF and related origins ---------------------------
+
+mod passkey_extras {
+    use super::*;
+    use crate::passkeys::{PasskeyMade, related_origin_allowed};
+
+    fn make(s: &VaultSession, rp: &str) -> PasskeyMade {
+        s.passkey_create(
+            rp.into(),
+            b"user-1".to_vec(),
+            "alex".into(),
+            "Alex".into(),
+            vec![],
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn prf_is_stable_per_salt_and_tied_to_the_website() {
+        let s = &new_vault().session;
+        let made = make(s, "example.com");
+        let a = s
+            .passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"one".to_vec(),
+                Some(b"two".to_vec()),
+            )
+            .unwrap();
+        let b = s
+            .passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"one".to_vec(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(a.first, b.first);
+        assert_ne!(a.first, a.second.clone().unwrap());
+        assert_eq!(a.first.len(), 32);
+        assert!(b.second.is_none());
+        assert!(
+            s.passkey_prf(made.item_id, "other.example".into(), b"one".to_vec(), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_large_blob_is_kept_replaced_and_cleared() {
+        let s = &new_vault().session;
+        let made = make(s, "example.com");
+        let rp = || "example.com".to_string();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            None
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), b"hello".to_vec())
+            .unwrap();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            Some(b"hello".to_vec())
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), b"bye".to_vec())
+            .unwrap();
+        assert_eq!(
+            s.passkey_large_blob(made.item_id.clone(), rp()).unwrap(),
+            Some(b"bye".to_vec())
+        );
+        assert!(
+            s.passkey_set_large_blob(made.item_id.clone(), rp(), vec![0; 4097])
+                .is_err()
+        );
+        assert!(
+            s.passkey_large_blob(made.item_id.clone(), "other.example".into())
+                .is_err()
+        );
+        s.passkey_set_large_blob(made.item_id.clone(), rp(), vec![])
+            .unwrap();
+        assert_eq!(s.passkey_large_blob(made.item_id, rp()).unwrap(), None);
+    }
+
+    #[test]
+    fn cxf_moves_a_passkey_between_vaults() {
+        let a = &new_vault().session;
+        let made = make(a, "example.com");
+        a.passkey_set_large_blob(made.item_id.clone(), "example.com".into(), b"note".to_vec())
+            .unwrap();
+        let file = a.passkeys_export_cxf().unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(doc["version"]["major"], 1);
+        assert_eq!(
+            doc["accounts"][0]["items"][0]["credentials"][0]["type"],
+            "passkey"
+        );
+
+        let b = &new_vault().session;
+        let r = b.passkeys_import_cxf(file.clone()).unwrap();
+        assert_eq!((r.imported, r.duplicates, r.skipped), (1, 0, 0));
+        let got = b.passkeys_for("example.com".into(), vec![]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].credential_id, made.credential_id);
+        // The same private key answers the same PRF and signs.
+        let id = got[0].item_id.clone();
+        let (pa, pb) = (
+            a.passkey_prf(
+                made.item_id.clone(),
+                "example.com".into(),
+                b"s".to_vec(),
+                None,
+            )
+            .unwrap(),
+            b.passkey_prf(id.clone(), "example.com".into(), b"s".to_vec(), None)
+                .unwrap(),
+        );
+        assert_eq!(pa.first, pb.first);
+        assert_eq!(
+            b.passkey_large_blob(id.clone(), "example.com".into())
+                .unwrap(),
+            Some(b"note".to_vec())
+        );
+        b.passkey_sign(id, "example.com".into(), vec![1; 32], true)
+            .unwrap();
+        // Importing twice adds nothing.
+        let again = b.passkeys_import_cxf(file).unwrap();
+        assert_eq!((again.imported, again.duplicates), (0, 1));
+    }
+
+    #[test]
+    fn cxf_refuses_other_versions_and_counts_what_it_cannot_keep() {
+        let s = &new_vault().session;
+        assert!(s.passkeys_import_cxf("not json".into()).is_err());
+        assert!(
+            s.passkeys_import_cxf(r#"{"version":{"major":2,"minor":0},"accounts":[]}"#.into())
+                .is_err()
+        );
+        let file = r#"{"version":{"major":1,"minor":0},"accounts":[{"items":[{"credentials":[
+            {"type":"basic-auth","username":"x"},
+            {"type":"passkey","credentialId":"AQID","rpId":"example.com","userHandle":"AQ","key":"AAAA"}]}]}]}"#;
+        let r = s.passkeys_import_cxf(file.into()).unwrap();
+        assert_eq!((r.imported, r.skipped), (0, 2));
+        assert!(s.items().is_empty());
+    }
+
+    #[test]
+    fn related_origins_need_the_website_to_list_them() {
+        let doc = r#"{"origins":["https://example.co.uk","https://example.de","https://shop.example.fr"]}"#;
+        let ok = |o: &str| related_origin_allowed(o.into(), "example.com".into(), doc.into());
+        assert!(ok("https://example.co.uk"));
+        assert!(ok("https://shop.example.fr"));
+        assert!(!ok("https://example.fr"));
+        assert!(!ok("https://other.example.org"));
+        assert!(!ok("http://example.de"));
+        // Not itself, and nothing without a list.
+        assert!(!related_origin_allowed(
+            "https://example.com".into(),
+            "example.com".into(),
+            doc.into()
+        ));
+        assert!(!related_origin_allowed(
+            "https://example.de".into(),
+            "example.com".into(),
+            "{}".into()
+        ));
+        assert!(!related_origin_allowed(
+            "https://example.de".into(),
+            "example.com".into(),
+            "nope".into()
+        ));
+    }
+
+    #[test]
+    fn related_origins_count_five_labels_at_most() {
+        let list = ["one", "two", "three", "four", "five", "six"]
+            .iter()
+            .map(|l| format!("\"https://{l}.com\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let doc = format!("{{\"origins\":[{list}]}}");
+        let ok = |o: &str| related_origin_allowed(o.into(), "example.org".into(), doc.clone());
+        assert!(ok("https://five.com"));
+        assert!(!ok("https://six.com"));
+    }
+}
+
+// ---- shared collections ---------------------------------------------------
+
+mod shared_collections {
+    use super::*;
+    use vault_core::identity::Identity as SharingIdentity;
+
+    fn dummy_device() -> vault_ipc::CloudDevice {
+        vault_ipc::CloudDevice::from_text(
+            "server=https://sync.example.test\nmailbox=abc\ndevice=0123456789abcdef\ntoken=not-a-real-token",
+        )
+        .unwrap()
+    }
+
+    /// A collection owned by someone else that `card`'s owner is a member of,
+    /// listed in the session's own vault as the apps' join would.
+    fn joined_collection(s: &VaultSession) -> (String, Vec<u8>, SharingIdentity) {
+        let card = s.sharing_card(Some("Sam Example".into())).unwrap();
+        let body = card.card.strip_prefix(CARD).unwrap();
+        let bytes = data_encoding::BASE64URL_NOPAD
+            .decode(body.as_bytes())
+            .unwrap();
+        let c: super::super::shared::CardForTests = postcard::from_bytes(&bytes).unwrap();
+        let owner = SharingIdentity::from_seed([9; 32]);
+        let mut v = Vault::new_collection(&mut OsRandom, &owner, "Alex Example", "Family").unwrap();
+        v.add_member(&mut OsRandom, &owner, "Sam Example", &c.identity)
+            .unwrap();
+        let id = v.vault_id();
+        let file = v.to_bytes(&mut OsRandom).unwrap();
+        s.list_for_tests(id, owner.public().fingerprint(), "Family", dummy_device());
+        (hex(&id), file, owner)
+    }
+
+    const CARD: &str = "svcard1.";
+
+    #[test]
+    fn a_card_names_the_person_and_is_stable() {
+        let nv = new_vault();
+        let s = &nv.session;
+        assert!(s.sharing_card(None).is_err());
+        let a = s.sharing_card(Some("  Sam Example ".into())).unwrap();
+        let b = s.sharing_card(None).unwrap();
+        assert_eq!(a.card, b.card);
+        assert_eq!(a.name, "Sam Example");
+        assert!(a.card.starts_with(CARD));
+        assert_eq!(s.sharing_name().as_deref(), Some("Sam Example"));
+    }
+
+    #[test]
+    fn a_member_reads_edits_and_reopens_a_collection() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, file, _owner) = joined_collection(s);
+        let info = s.shared_load(id.clone(), file).unwrap();
+        assert_eq!(info.name, "Family");
+        assert!(!info.owner);
+        assert_eq!(info.error, None);
+        assert_eq!(info.members.len(), 2);
+
+        let item = s
+            .shared_save_item(id.clone(), None, login("Streaming", "example.com"))
+            .unwrap();
+        assert_eq!(s.shared_items(id.clone()).unwrap().len(), 1);
+        assert_eq!(
+            s.shared_item(id.clone(), item.clone()).unwrap().title,
+            "Streaming"
+        );
+        assert!(
+            s.shared_totp(id.clone(), item.clone(), 59)
+                .unwrap()
+                .is_some()
+        );
+        // The own vault is untouched.
+        assert!(s.items().is_empty());
+
+        let stored = s.shared_bytes(id.clone()).unwrap();
+        let list = s.shared_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].items, 1);
+        // The stored copy opens again, as after the app restarts.
+        let reopened = s.shared_load(id.clone(), stored).unwrap();
+        assert_eq!(reopened.error, None);
+        assert_eq!(reopened.items, 1);
+
+        // Deleting puts it in the trash, which the list hides.
+        s.shared_delete_item(id.clone(), item).unwrap();
+        assert!(s.shared_items(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn items_move_between_the_own_vault_and_a_collection() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, file, _owner) = joined_collection(s);
+        s.shared_load(id.clone(), file).unwrap();
+        let mine = s.save_item(None, login("Rent", "example.org")).unwrap();
+        s.shared_move_in(id.clone(), mine).unwrap();
+        assert!(s.items().is_empty());
+        let moved = s.shared_items(id.clone()).unwrap();
+        assert_eq!(moved.len(), 1);
+        s.shared_move_out(id.clone(), moved[0].id.clone()).unwrap();
+        assert_eq!(s.items().len(), 1);
+        assert!(s.shared_items(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_copy_this_person_cannot_open_is_reported_not_trusted() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let (id, _file, owner) = joined_collection(s);
+        // The same collection id but opened for someone who was never added.
+        let stranger = SharingIdentity::from_seed([3; 32]);
+        let mut other =
+            Vault::new_collection(&mut OsRandom, &stranger, "Mallory", "Family").unwrap();
+        let bytes = other.to_bytes(&mut OsRandom).unwrap();
+        let info = s.shared_load(id.clone(), bytes).unwrap();
+        assert!(info.error.is_some());
+        assert!(s.shared_items(id).is_err());
+        drop(owner);
+    }
+
+    #[test]
+    fn an_owner_cannot_leave_from_a_phone() {
+        let nv = new_vault();
+        let s = &nv.session;
+        let card = s.sharing_card(Some("Sam Example".into())).unwrap();
+        let fp = unhex::<32>(&card.fingerprint).unwrap();
+        s.list_for_tests([4; 16], fp, "Mine", dummy_device());
+        assert!(s.shared_leave(hex(&[4; 16])).is_err());
+        assert_eq!(s.shared_list().len(), 1);
+    }
+
+    /// `vaultd` writes these settings too; their bytes must not drift.
+    #[test]
+    fn identity_setting_bytes_are_stable() {
+        let raw = postcard::to_allocvec(&super::super::shared::identity_setting_for_tests(
+            [7; 32], "Sam",
+        ))
+        .unwrap();
+        let mut want = vec![7u8; 32];
+        want.push(3);
+        want.extend_from_slice(b"Sam");
+        assert_eq!(raw, want);
+    }
+}

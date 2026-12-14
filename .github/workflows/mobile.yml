@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           targets: aarch64-linux-android,x86_64-linux-android
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -37,7 +37,7 @@ jobs:
             echo "$p: $(curl -s https://dl.google.com/dl/android/maven2/$p/maven-metadata.xml | grep -o '<release>[^<]*\|<version>[^<]*' | sed 's/<[a-z]*>//' | grep -v -i 'alpha\|beta\|rc\|dev' | tail -3 | tr '\n' ' ')"
           done
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: contrib/ci/install-crate.sh cargo-ndk 4.1.2 903cc87cda6ab7a2ff82a74065e1c2ae5baa869546b32eb4aacabcc6ed5a670f
       # The wrapper downloads Gradle from GitHub, which sometimes answers 5xx;
       # try that download up to three times before building.
       - name: Fetch Gradle
@@ -146,7 +146,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
