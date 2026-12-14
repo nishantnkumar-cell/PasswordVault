@@ -2883,11 +2883,21 @@ fn system_records_are_kept_and_never_listed() {
     c.err(Request::DeleteItem { id: rid });
     c.err(Request::PurgeItem { id: rid });
     c.err(Request::RestoreItem { id: rid });
+    // Nor move it into a collection that exists.
+    c.ok(Request::SharingIdentity {
+        name: Some("Alex".into()),
+    });
+    let Response::Collections(cs) = c.ok(Request::CollectionCreate {
+        name: "Family".into(),
+        device: mailbox_access("00000000000000aa"),
+    }) else {
+        unreachable!()
+    };
     c.err(Request::MoveItem {
         id: rid,
-        to: Some([1; 16]),
+        to: Some(cs[0].id),
     });
-    // (Moving it to where it already is does nothing.)
+    assert_eq!(titles(&mut c), ["Ordinary"]);
     c.ok(Request::EmptyTrash);
 
     // Writes, edits, deletes and a revoke (new vault key) keep it.

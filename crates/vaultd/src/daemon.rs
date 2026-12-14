@@ -2010,7 +2010,13 @@ impl Daemon {
                     let items: Vec<_> = v.item_ids().collect();
                     let mut moved = Vec::new();
                     for i in &items {
-                        moved.push((*i, v.get_item(i).map_err(e)?));
+                        let data = v.get_item(i).map_err(e)?;
+                        // A system record belongs to the collection it is
+                        // in: a member could otherwise plant one in the
+                        // owner's vault, where nothing can remove it.
+                        if !is_system_record(&data) {
+                            moved.push((*i, data));
+                        }
                     }
                     let mine = self.vault.as_mut().ok_or("locked")?;
                     for (i, data) in &moved {
@@ -3326,10 +3332,25 @@ fn check_new_password(p: &str) -> R<()> {
     ))
 }
 
+fn is_system_record(data: &[u8]) -> bool {
+    data.first() == Some(&vault_core::item::SYSTEM_RECORD_SCHEMA)
+}
+
 fn check_password(p: &str) -> R<()> {
     if p.chars().count() < 8 {
         Err("the password must be at least 8 characters".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod system_record_tests {
+    #[test]
+    fn only_system_records_stay_behind() {
+        let schema = vault_core::item::SYSTEM_RECORD_SCHEMA;
+        assert!(super::is_system_record(&[schema, 1, 2]));
+        assert!(!super::is_system_record(&[schema - 1, 1, 2]));
+        assert!(!super::is_system_record(&[]));
     }
 }
