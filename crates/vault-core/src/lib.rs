@@ -28,6 +28,7 @@ mod rng;
 mod secret;
 pub mod totp;
 mod vault;
+pub mod xbox;
 pub mod xwing;
 
 pub use clock::DeviceId;

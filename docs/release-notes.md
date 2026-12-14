@@ -29,6 +29,14 @@ to work yet.
   cloud update`, or a rebuilt Docker image). Older apps keep syncing, but
   they cannot set up or join a server of this version.
 
+### Groundwork for the new security features
+
+- Nothing changes for you yet. The building blocks that split recovery,
+  emergency access and travel mode will use are now in the core library:
+  a post-quantum sealed box (X-Wing) and signatures limited to a fixed list
+  of purposes, both halves (ML-DSA-65 and Ed25519) required. Their formats
+  are in [format.md section 8.1](format.md#81-x-wing-box).
+
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`

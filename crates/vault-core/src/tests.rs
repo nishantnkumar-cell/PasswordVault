@@ -6,7 +6,7 @@ use crate::format::{self, Header, ParsedVault, SealedBody};
 use crate::*;
 
 /// Deterministic generator for reproducible test vectors: SHA-256 in counter mode.
-pub(crate) struct TestRng(u64);
+pub(crate) struct TestRng(pub(crate) u64);
 
 impl SecureRandom for TestRng {
     fn fill(&mut self, buf: &mut [u8]) -> Result<(), Error> {

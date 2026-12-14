@@ -8,6 +8,11 @@ grantee gets a read-only copy of the items in the whole vault or in chosen
 shared collections.
 For the case where the owner has died, is in hospital, or cannot be reached.
 
+> **Box binding.** Where this document writes a binding as `a || b`, it means
+> `Bind { recipient_fp, ids }` of [format.md](../format.md) 8.1: the
+> recipient's fingerprint goes in `recipient_fp`, the other values in `ids`
+> in the order written, fixed-size numbers as little-endian bytes.
+
 ## 1. User-visible behaviour
 
 **Owner, setting up** (Settings → Emergency access → *Add a person*, or
