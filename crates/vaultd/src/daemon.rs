@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vault_core::generator;
+use vault_core::health;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
 use vault_core::origin::{Origin, may_fill};
 use vault_core::{
@@ -16,9 +17,10 @@ use vault_core::{
 use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
-    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
-    ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request,
-    Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
+    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HealthItem, HealthReport,
+    HelperStatus, ImportFormat, ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot,
+    PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo, SyncInfo,
+    UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -2531,6 +2533,58 @@ impl Daemon {
         Ok(elsewhere.filter(|_| !here))
     }
 
+    /// `Request::Health`: the analysis runs here, on decrypted items, so
+    /// only ids and titles go back to the client (docs/design/vault-health.md).
+    fn health(&mut self) -> R<HealthReport> {
+        let mut logins: Vec<(ItemId, ItemData)> = Vec::new();
+        for (id, _) in self.all_ids()? {
+            let Ok(it) = self.item(&id) else { continue };
+            if it.kind == ItemKind::Login {
+                logins.push((id, it));
+            }
+        }
+        let changed: Vec<u64> = logins
+            .iter()
+            .map(|(_, it)| {
+                it.password_history()
+                    .first()
+                    .map_or(it.modified, |(t, _)| *t)
+            })
+            .collect();
+        let input: Vec<health::Login<'_>> = logins
+            .iter()
+            .zip(&changed)
+            .map(|((_, it), c)| health::Login {
+                title: &it.title,
+                password: &it.password,
+                changed: *c,
+                has_totp: it.totp.is_some(),
+                has_url: !it.urls.is_empty(),
+            })
+            .collect();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let r = health::analyze(&input, now, &mut |p, title| {
+            zxcvbn::zxcvbn(judged(p), &[title]).score() < zxcvbn::Score::Three
+        });
+        drop(input);
+        let name = |i: &usize| HealthItem {
+            id: logins[*i].0,
+            title: logins[*i].1.title.clone(),
+        };
+        let list = |v: &[usize]| v.iter().map(name).collect::<Vec<_>>();
+        let report = HealthReport {
+            checked: u32::try_from(logins.len()).unwrap_or(u32::MAX),
+            reused: r.reused.iter().map(|g| list(g)).collect(),
+            weak: list(&r.weak),
+            old: list(&r.old),
+            no_code: list(&r.no_code),
+        };
+        // The decrypted items (ItemData is ZeroizeOnDrop) are wiped here.
+        Ok(report)
+    }
+
     fn summaries(&mut self, keep: impl Fn(&ItemData) -> bool) -> R<Vec<ItemSummary>> {
         let ids = self.all_ids()?;
         let mut out = Vec::new();
@@ -2879,6 +2933,7 @@ impl Daemon {
                 }
                 Ok(Response::Ok)
             }
+            Request::Health => Ok(Response::Health(self.health()?)),
             Request::PasswordHistory { id } => {
                 let item = self.item(&id)?;
                 Ok(Response::History(
@@ -3323,10 +3378,28 @@ fn check_new_password(p: &str) -> R<()> {
     ))
 }
 
+/// The part of a stored password whose strength the health check judges.
+/// zxcvbn's cost grows much faster than the length (half a second for 100
+/// look-alike symbols), and the daemon answers nothing else meanwhile; 32
+/// characters take milliseconds and are plenty to tell a weak one.
+fn judged(p: &str) -> &str {
+    const MOST: usize = 32;
+    p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
+}
+
 fn check_password(p: &str) -> R<()> {
     if p.chars().count() < 8 {
         Err("the password must be at least 8 characters".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod judged_tests {
+    #[test]
+    fn only_the_start_of_a_long_password_is_judged() {
+        assert_eq!(super::judged("short"), "short");
+        assert_eq!(super::judged(&"é".repeat(100)).chars().count(), 32);
     }
 }
