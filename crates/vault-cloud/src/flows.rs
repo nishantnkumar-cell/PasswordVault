@@ -183,7 +183,7 @@ pub fn setup(
     };
     let start = Instant::now();
     loop {
-        match server.info() {
+        match server.info(&admin_key) {
             Ok(_) => break,
             Err(e) if start.elapsed() >= patience => {
                 return Err(err(format!(
@@ -262,7 +262,6 @@ pub fn join(call: &mut Call<'_>, link: &str, name: &str) -> Result<(String, Stat
         None => None,
     };
     let server = Server::with_ca(&link.server, ca_pem.as_deref())?;
-    server.info()?;
     let token = crate::random_token()?;
     let device_id = server.join(&link, &token, name)?;
     let m = Mailbox::new(&link.server, &link.mailbox, &token, ca_pem.as_deref())?;

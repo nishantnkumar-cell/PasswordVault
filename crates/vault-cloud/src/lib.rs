@@ -215,12 +215,12 @@ impl OwnCa {
             tls::unverified_client_config()?,
         );
         let mut r = unchecked
-            .get(&format!("{base}/ca.pem"))
+            .get(&format!("{base}/ca.pem?fp={fingerprint}"))
             .call()
             .map_err(net)?;
         if r.status() == 404 {
             return Err(err(
-                "this server has a public certificate; leave out the fingerprint",
+                "the server did not give its certificate: check the address and the fingerprint (a server with a public certificate takes no fingerprint)",
             ));
         }
         if r.status() != 200 {
@@ -373,7 +373,8 @@ fn refused(what: &str, resp: &mut ureq::http::Response<ureq::Body>) -> Error {
     let status = resp.status().as_u16();
     let msg = read_text(resp);
     let hint = match status {
-        401 => " (this device may have been removed; join again with a new link)",
+        // A server says the same to anyone it does not know (404; older ones 401).
+        401 | 404 => " (this device may have been removed; join again with a new link)",
         _ => "",
     };
     err(format!("{what}: the server said {status} {msg}{hint}"))
@@ -405,10 +406,12 @@ impl Server {
     }
 
     /// The server's name and revision; checks it is a Secret Vault sync server.
-    pub fn info(&self) -> Result<ServerInfo> {
+    /// A server tells only its owner: without the admin key it answers 404.
+    pub fn info(&self, admin_key: &str) -> Result<ServerInfo> {
         let mut r = self
             .agent
             .get(&format!("{}/", self.base))
+            .header("x-admin-key", admin_key)
             .call()
             .map_err(net)?;
         if r.status() != 200 {
@@ -456,6 +459,11 @@ impl Server {
             .send_empty()
             .map_err(net)?;
         if r.status() != 201 {
+            if matches!(r.status().as_u16(), 401 | 404) {
+                return Err(err(
+                    "joining: the server refused this join link; it works once and for ten minutes, so make a new one",
+                ));
+            }
             return Err(refused("joining", &mut r));
         }
         Ok(read_json::<DeviceId>(&mut r)?.device)

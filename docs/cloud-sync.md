@@ -129,8 +129,9 @@ fingerprint):
   (43 characters). `docker compose exec vault-sync show` prints it with the
   address and admin key; the log shows everything but the admin key.
 
-The server answers `GET /ca.pem` with the authority's certificate (the
-`CA_PEM` binding; 404 on Cloudflare). A device setting up or joining fetches
+The server answers `GET /ca.pem?fp=<fingerprint>` with the authority's
+certificate (the `CA_PEM` binding; 404 on Cloudflare, and to anyone who does
+not already have the fingerprint). A device setting up or joining fetches
 it **without** checking TLS, then compares its fingerprint with the one the
 user typed or the join link carries, and refuses on a mismatch. From then
 on every request and the WebSocket trust only that authority (rustls with
@@ -228,13 +229,18 @@ first-run wizard's join step takes a link under **With cloud sync**.
 
 ## Server API
 
+Anyone without valid credentials gets the same answer to every request: an
+empty `404`, whether the path exists or not. It names no software, version or
+vault. (Over the network an own server still shows its TLS certificate, with
+the host names it was made for.)
+
 Tokens are base64url, 256 bits; `Authorization: Bearer <token>` is a device
 token unless said otherwise. Every answer has `Cache-Control: no-store`.
 
 | Call | Does |
 | --- | --- |
-| `GET /` | `{"service":"secret-vault-sync","api":1,"revision":N}` |
-| `GET /ca.pem` | The server's own certificate authority, no token needed; 404 on Cloudflare |
+| `GET /` | With `X-Admin-Key` only: `{"service":"secret-vault-sync","api":1,"revision":N}` |
+| `GET /ca.pem?fp=<fingerprint>` | The server's own certificate authority, to someone who has its fingerprint; 404 on Cloudflare |
 | `POST /v1/m/<id>` | Create an empty mailbox. Needs `X-Admin-Key`; the bearer token becomes the first device's; `X-Device-Name` |
 | `GET /v1/m/<id>` | The file, `ETag: "<version>"`; 204 while empty; 304 for `If-None-Match` |
 | `PUT /v1/m/<id>` | Save. `If-Match: "<version>"` required (428), 412 with the current ETag when another device saved first |
@@ -286,7 +292,9 @@ runs on.
 `vault cloud status` compares the server's `revision` with the copy built
 into this program (revision 2 added `/ca.pem`; revision 3 marks answers
 to accepted credentials with `x-vault-authenticated`, for the Docker
-front). `vault cloud update` uploads the newer code to Cloudflare with the same admin key; mailboxes and
+front; revision 4 tells strangers nothing). Before updating a server to
+revision 4, update the apps on **every** device: an older app cannot join it.
+`vault cloud update` uploads the newer code to Cloudflare with the same admin key; mailboxes and
 devices stay. A Docker server is updated by rebuilding the image.
 
 ## Platform differences

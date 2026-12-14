@@ -14,6 +14,18 @@ to work yet.
 
 ## Unreleased
 
+### The sync server tells strangers nothing
+
+- Without a valid device token (or, to create a mailbox or read the version,
+  the admin key), every request now gets the same empty `404`: no name, no
+  version, no web page, no error text. The page that a join link showed in a
+  browser is gone; open join links with Secret Vault.
+- An own server hands out its certificate authority only to someone who
+  already has its fingerprint.
+- **Update the apps on every device before you update the server** (`vault
+  cloud update`, or a rebuilt Docker image). Older apps keep syncing, but
+  they cannot set up or join a server of this version.
+
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
