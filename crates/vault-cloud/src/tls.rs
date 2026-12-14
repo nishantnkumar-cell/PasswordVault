@@ -509,14 +509,14 @@ mod tests {
                 .fingerprint(),
             ca.fingerprint()
         );
-        let mut r = crate::agent(Some(&ca))
+        // A stranger is told nothing.
+        let r = crate::agent(Some(&ca))
             .unwrap()
             .get(server)
             .call()
             .map_err(crate::net)
             .unwrap();
-        assert_eq!(r.status(), 200);
-        assert!(crate::read_text(&mut r).contains("secret-vault-sync"));
+        assert_eq!(r.status(), 404);
         let Some(admin) = std::env::var("VAULT_TEST_ADMIN")
             .ok()
             .filter(|a| !a.is_empty())
@@ -524,7 +524,7 @@ mod tests {
             return;
         };
         let s = crate::Server::with_ca(server, Some(ca.pem())).unwrap();
-        s.info().unwrap();
+        s.info(&admin).unwrap();
         let (id, token) = (
             crate::random_mailbox().unwrap(),
             crate::random_token().unwrap(),

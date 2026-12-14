@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use http_body_util::{BodyExt, Empty, Full, Limited, combinators::BoxBody};
+use http_body_util::{BodyExt, Empty, Limited, combinators::BoxBody};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, UPGRADE};
 use hyper::{Request, Response, StatusCode};
@@ -341,8 +341,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
 
 type Body = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
-fn text(status: StatusCode, msg: &'static str) -> Response<Body> {
-    let mut r = Response::new(Full::new(Bytes::from(msg)).map_err(|n| match n {}).boxed());
+/// An answer of the front's own: a status and nothing else, so that it names
+/// no software to whoever caused it.
+fn bare(status: StatusCode) -> Response<Body> {
+    let mut r = Response::new(Empty::new().map_err(|n| match n {}).boxed());
     *r.status_mut() = status;
     r.headers_mut()
         .insert(CONNECTION, hyper::header::HeaderValue::from_static("close"));
@@ -395,7 +397,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > c.limits.body as u64) {
-        return Ok(text(StatusCode::PAYLOAD_TOO_LARGE, "request too large\n"));
+        return Ok(bare(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let websocket = is_websocket(&req);
     let credential = req
@@ -415,10 +417,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         Some(token) if websocket => match c.place.gate.socket(token.as_bytes()) {
             Some(s) => Some(s),
             None => {
-                return Ok(text(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "too many live-update connections for this device\n",
-                ));
+                return Ok(bare(StatusCode::TOO_MANY_REQUESTS));
             }
         },
         _ => None,
@@ -426,18 +425,12 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
     let tcp = match TcpStream::connect(c.upstream).await {
         Ok(t) => t,
         Err(_) => {
-            return Ok(text(
-                StatusCode::BAD_GATEWAY,
-                "the sync server is starting or has stopped\n",
-            ));
+            return Ok(bare(StatusCode::BAD_GATEWAY));
         }
     };
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await
     else {
-        return Ok(text(
-            StatusCode::BAD_GATEWAY,
-            "the sync server did not answer\n",
-        ));
+        return Ok(bare(StatusCode::BAD_GATEWAY));
     };
 
     let mut answer = if websocket {
@@ -449,10 +442,7 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
         let mut resp = match tokio::time::timeout(c.limits.request, sender.send_request(up)).await {
             Ok(Ok(r)) => r,
             _ => {
-                return Ok(text(
-                    StatusCode::BAD_GATEWAY,
-                    "the sync server did not answer\n",
-                ));
+                return Ok(bare(StatusCode::BAD_GATEWAY));
             }
         };
         if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -498,20 +488,17 @@ async fn handle(mut req: Request<Incoming>, c: Ctx) -> Result<Response<Body>, In
                 Response::from_parts(parts, body.map_err(Into::into).boxed())
             }
             Ok(Err(e)) if e.is_user() || e.is_body_write_aborted() => {
-                text(StatusCode::PAYLOAD_TOO_LARGE, "request too large\n")
+                bare(StatusCode::PAYLOAD_TOO_LARGE)
             }
-            Ok(Err(_)) => text(StatusCode::BAD_GATEWAY, "the sync server did not answer\n"),
-            Err(_) => text(StatusCode::REQUEST_TIMEOUT, "the request took too long\n"),
+            Ok(Err(_)) => bare(StatusCode::BAD_GATEWAY),
+            Err(_) => bare(StatusCode::REQUEST_TIMEOUT),
         }
     };
     if accepted(&mut answer) {
         match credential {
             Some(t) if c.place.bind(&t) => c.place.trusted.store(true, Ordering::Relaxed),
             Some(_) => {
-                return Ok(text(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "too many connections for this device\n",
-                ));
+                return Ok(bare(StatusCode::TOO_MANY_REQUESTS));
             }
             None => {}
         }

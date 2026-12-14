@@ -205,7 +205,7 @@ pub fn prepare(s: &Settings) -> Result<Prepared> {
         let kp = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|err| err.to_string())?;
         let mut p = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, "Secret Vault sync server (own CA)");
+        dn.push(DnType::CommonName, "private CA");
         p.distinguished_name = dn;
         p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
