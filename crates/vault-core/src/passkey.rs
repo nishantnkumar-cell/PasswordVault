@@ -525,7 +525,7 @@ mod tests {
         assert_ne!(*a.prf(&salt), *b.prf(&salt));
         // Not the private key, and not the plain hash of the salt.
         assert_ne!(&a.prf(b"")[..], &a.private_key[..]);
-        assert_ne!(&a.prf(&salt)[..], &Sha256::digest(&salt)[..]);
+        assert_ne!(&a.prf(&salt)[..], &Sha256::digest(salt)[..]);
     }
 
     #[test]
