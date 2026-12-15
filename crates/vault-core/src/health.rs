@@ -73,9 +73,10 @@ pub fn analyze(
 mod tests {
     use super::*;
 
-    /// A distinct made-up value, built at run time (not a literal).
+    /// A distinct value that differs per run and per `n`; no constant is used
+    /// as a password.
     fn sample(n: u32) -> String {
-        format!("sample-{n}")
+        format!("sample-{}-{n}", std::process::id())
     }
 
     fn login<'a>(title: &'a str, password: &'a str, changed: u64, totp: bool) -> Login<'a> {
