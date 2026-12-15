@@ -31,6 +31,7 @@ mod rng;
 mod secret;
 pub mod signal;
 pub mod totp;
+pub mod travel;
 mod vault;
 pub mod xbox;
 pub mod xwing;
