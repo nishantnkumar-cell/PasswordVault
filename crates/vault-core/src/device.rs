@@ -567,19 +567,25 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    fn vault(rng: &mut TestRng) -> (Vault, crate::SlotId) {
+    /// A value that differs per run and per call; no constant is used as a
+    /// password.
+    fn sample() -> String {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        format!(
+            "sample-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    fn vault(rng: &mut TestRng) -> (Vault, crate::SlotId, String) {
         let mut v = Vault::new(rng).unwrap();
+        let pw = sample();
         let s = v
-            .add_password_slot(
-                rng,
-                Factor::PasswordOnly,
-                KdfCost::MINIMUM,
-                "pw-for-test",
-                None,
-                "p",
-            )
+            .add_password_slot(rng, Factor::PasswordOnly, KdfCost::MINIMUM, &pw, None, "p")
             .unwrap();
-        (v, s)
+        (v, s, pw)
     }
 
     #[test]
@@ -712,7 +718,7 @@ mod tests {
     #[test]
     fn downgraded_files_are_refused() {
         let mut rng = TestRng(40);
-        let (v, _) = vault(&mut rng);
+        let (v, _, _) = vault(&mut rng);
         let s = StandbyKey::generate(&mut rng).unwrap();
         let hw = HwKey::new([1; 32]);
         // A None-kind file, opened by a device that expects hardware, or
@@ -776,8 +782,8 @@ mod tests {
     #[test]
     fn sealed_device_key_round_trip_and_hostile_files() {
         let mut rng = TestRng(10);
-        let (v, _) = vault(&mut rng);
-        let (other, _) = vault(&mut rng);
+        let (v, _, _) = vault(&mut rng);
+        let (other, _, _) = vault(&mut rng);
         let d = DeviceKey::generate(&mut rng).unwrap();
         let fpd = d.public().fingerprint();
         let f = v
@@ -868,7 +874,7 @@ mod tests {
     #[test]
     fn a_revoke_retires_the_old_device_key_file() {
         let mut rng = TestRng(20);
-        let (mut v, slot) = vault(&mut rng);
+        let (mut v, slot, pw) = vault(&mut rng);
         let d = DeviceKey::generate(&mut rng).unwrap();
         let old = v
             .seal_device_key(&mut rng, &d, 1, HwKind::None, &[], None)
@@ -879,7 +885,7 @@ mod tests {
             &[(
                 slot,
                 Unlock::Password {
-                    password: "pw-for-test",
+                    password: &pw,
                     hw_key: None,
                 },
             )],
