@@ -31,6 +31,7 @@ use vault_ipc::Secret;
 
 pub mod flows;
 pub mod share;
+pub mod tls;
 
 /// The sync server, uploaded as it is by [`Cloudflare::deploy`].
 pub const WORKER_JS: &str = include_str!("../../../server/sync/src/index.js");
@@ -70,23 +71,26 @@ fn err(s: impl Into<String>) -> Error {
     Error(s.into())
 }
 
-fn agent(ca: Option<&OwnCa>) -> Agent {
-    let mut tls = ureq::tls::TlsConfig::builder();
-    if let Some(ca) = ca {
-        tls = tls.root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
-            ureq::tls::Certificate::from_der(ca.der.as_ref()).to_owned(),
-        ])));
-    }
-    Agent::config_builder()
-        .tls_config(tls.build())
+fn agent(ca: Option<&OwnCa>) -> Result<Agent> {
+    let tls = match ca {
+        Some(ca) => ca.rustls()?,
+        None => tls::public_client_config()?,
+    };
+    let config = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
+        // A redirect could lead to plain http or another host, with our
+        // bearer token: never follow one (the answer is a refusal).
+        .max_redirects(0)
         .user_agent(concat!("secret-vault/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+        .build();
+    Ok(tls::ureq_agent(config, tls))
 }
 
 fn net(e: ureq::Error) -> Error {
+    if let Some(m) = tls::explain(&e) {
+        return err(m);
+    }
     err(format!("could not reach the server: {e}"))
 }
 
@@ -107,7 +111,7 @@ pub fn random_mailbox() -> Result<String> {
 /// A server address this program talks to: `https://`, or plain `http://` to
 /// this computer only (`wrangler dev`, tests).
 pub fn is_server_address(s: &str) -> bool {
-    if s.contains(char::is_whitespace) || s.contains(['#', '\\']) {
+    if s.contains(|c: char| c.is_whitespace() || c.is_control()) || s.contains(['#', '\\']) {
         return false;
     }
     let (rest, plain) = match (s.strip_prefix("https://"), s.strip_prefix("http://")) {
@@ -202,23 +206,21 @@ impl OwnCa {
                 "the fingerprint is 43 characters, as `docker compose exec vault-sync show` prints it",
             ));
         }
-        let unchecked: Agent = Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(true)
-                    .build(),
-            )
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let unchecked = tls::ureq_agent(
+            Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(30)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build(),
+            tls::unverified_client_config()?,
+        );
         let mut r = unchecked
-            .get(&format!("{base}/ca.pem"))
+            .get(&format!("{base}/ca.pem?fp={fingerprint}"))
             .call()
             .map_err(net)?;
         if r.status() == 404 {
             return Err(err(
-                "this server has a public certificate; leave out the fingerprint",
+                "the server did not give its certificate: check the address and the fingerprint (a server with a public certificate takes no fingerprint)",
             ));
         }
         if r.status() != 200 {
@@ -238,13 +240,7 @@ impl OwnCa {
         roots
             .add(self.der.clone())
             .map_err(|e| err(format!("unusable certificate: {e}")))?;
-        Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| err(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+        tls::client_config(roots)
     }
 }
 
@@ -315,6 +311,9 @@ impl JoinLink {
         if fingerprint.is_some_and(|f| !is_fingerprint(f)) {
             return Err(bad());
         }
+        // `to_link` writes the server without a closing slash, so read it
+        // the same way: one address, one link.
+        let base = base.trim_end_matches('/');
         if !is_server_address(base) {
             return Err(bad());
         }
@@ -374,7 +373,8 @@ fn refused(what: &str, resp: &mut ureq::http::Response<ureq::Body>) -> Error {
     let status = resp.status().as_u16();
     let msg = read_text(resp);
     let hint = match status {
-        401 => " (this device may have been removed; join again with a new link)",
+        // A server says the same to anyone it does not know (404; older ones 401).
+        401 | 404 => " (this device may have been removed; join again with a new link)",
         _ => "",
     };
     err(format!("{what}: the server said {status} {msg}{hint}"))
@@ -395,7 +395,7 @@ impl Server {
         }
         let ca = own_ca(ca)?;
         Ok(Server {
-            agent: agent(ca.as_ref()),
+            agent: agent(ca.as_ref())?,
             base: base.to_owned(),
             ca,
         })
@@ -406,10 +406,12 @@ impl Server {
     }
 
     /// The server's name and revision; checks it is a Secret Vault sync server.
-    pub fn info(&self) -> Result<ServerInfo> {
+    /// A server tells only its owner: without the admin key it answers 404.
+    pub fn info(&self, admin_key: &str) -> Result<ServerInfo> {
         let mut r = self
             .agent
             .get(&format!("{}/", self.base))
+            .header("x-admin-key", admin_key)
             .call()
             .map_err(net)?;
         if r.status() != 200 {
@@ -457,6 +459,11 @@ impl Server {
             .send_empty()
             .map_err(net)?;
         if r.status() != 201 {
+            if matches!(r.status().as_u16(), 401 | 404) {
+                return Err(err(
+                    "joining: the server refused this join link; it works once and for ten minutes, so make a new one",
+                ));
+            }
             return Err(refused("joining", &mut r));
         }
         Ok(read_json::<DeviceId>(&mut r)?.device)
@@ -702,9 +709,13 @@ impl Mailbox {
         stream
             .set_read_timeout(Some(read_timeout))
             .map_err(|e| err(e.to_string()))?;
+        // Always our own TLS settings (tls.rs), never tungstenite's default.
         let connector = match (&self.ca, tls) {
             (Some(ca), true) => Some(tungstenite::Connector::Rustls(Arc::new(ca.rustls()?))),
-            _ => None,
+            (None, true) => Some(tungstenite::Connector::Rustls(Arc::new(
+                tls::public_client_config()?,
+            ))),
+            (_, false) => None,
         };
         // The server only ever sends a short version notice: a large message is
         // not worth holding in memory.
@@ -712,7 +723,13 @@ impl Mailbox {
             .max_message_size(Some(MAX_NOTICE))
             .max_frame_size(Some(MAX_NOTICE));
         let (ws, _) = tungstenite::client_tls_with_config(req, stream, Some(small), connector)
-            .map_err(|e| err(format!("could not watch the mailbox: {e}")))?;
+            .map_err(|e| match &e {
+                tungstenite::HandshakeError::Failure(f) => match tls::explain_ws(f) {
+                    Some(m) => err(m),
+                    None => err(format!("could not watch the mailbox: {e}")),
+                },
+                _ => err(format!("could not watch the mailbox: {e}")),
+            })?;
         Ok(ws)
     }
 }
@@ -778,7 +795,7 @@ impl Cloudflare {
             return Err(err("paste the API token as Cloudflare shows it"));
         }
         Ok(Cloudflare {
-            agent: agent(None),
+            agent: agent(None)?,
             account: account.to_owned(),
             token: Secret::new(token.to_owned()),
         })
@@ -973,6 +990,24 @@ pub fn worker_url(worker: &str, subdomain: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Found by the `sync_wire` fuzz target: a link whose server ended in a
+    /// slash was read with the slash, and written back without it.
+    #[test]
+    fn join_links_read_back_the_same_way_they_are_written() {
+        let mailbox = "00112233445566778899aabbccddeeff";
+        let ticket = "t".repeat(43);
+        for server in ["https://sync.example.com", "https://sync.example.com/"] {
+            let link = super::JoinLink::parse(&format!("{server}/join#v1.{mailbox}.{ticket}"))
+                .expect("a valid link");
+            assert_eq!(link.server, "https://sync.example.com");
+            let again = super::JoinLink::parse(&link.to_link()).expect("round trip");
+            assert!(again == link);
+        }
+        // Control characters never belong in an address.
+        let bad = format!("https://sync\u{0}.example.com/join#v1.{mailbox}.{ticket}");
+        assert!(super::JoinLink::parse(&bad).is_err());
+    }
+
     /// Cloudflare reports a missing `workers.dev` subdomain as an error: the
     /// user must still be told what to do about it.
     #[test]
@@ -1130,5 +1165,40 @@ mod tests {
         assert_eq!(header_name("Alex's laptop"), "Alex's laptop");
         assert_eq!(header_name("\u{1F600}\n"), "device");
         assert_eq!(header_name(&"a".repeat(100)).len(), 64);
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/x", target.local_addr().unwrap());
+        target.set_nonblocking(true).unwrap();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", first.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = first.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            n.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(
+                s,
+                "HTTP/1.1 302 Found\r\nlocation: {target_url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        });
+        let r = agent(None)
+            .unwrap()
+            .get(&format!("{base}/v1/m/x"))
+            .header("authorization", "Bearer secret")
+            .call()
+            .unwrap();
+        t.join().unwrap();
+        assert_eq!(r.status(), 302);
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+        // Nothing connected to the redirect's target.
+        assert!(target.accept().is_err());
     }
 }

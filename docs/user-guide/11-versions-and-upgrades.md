@@ -61,7 +61,7 @@ No GitHub account is needed. Each release has:
 | `SecretVault-<version>-macos.pkg` | macOS 11 and newer, Apple silicon and Intel: the installer ([chapter 13](13-macos.md)) |
 | `secret-vault-<version>-macos-universal.tar.gz` | macOS without an administrator password, with `install.sh` |
 | `secret-vault-extension-<version>.zip` | The browser extension, to load unpacked |
-| `secret-vault-<version>-android.apk` | Android 9 and newer, phones and tablets ([chapter 14](14-phone-apps.md#android)); from 0.2.0-beta.2 on |
+| `secret-vault-<version>-android.apk` | Android 9 and newer, phones and tablets ([chapter 14](14-phone-apps.md#android)); from 0.2.0-beta.6 on |
 | `libwebauthn-<version>.crate`, `pxp-<version>.crate`, `wayland-protocols-plasma-<version>.crate` | Not needed to install: the unchanged source of the LGPL libraries in the Linux programs ([licence](08-troubleshooting.md#licence)); from 0.2.0-beta.3 on |
 | `SHA256SUMS.txt` | A fingerprint of every file above, to check a download (below) |
 | `SHA256SUMS.txt.sig` | A post-quantum signature over `SHA256SUMS.txt`, to prove it came from this project (below); from the first release after the owner set the signing key |
@@ -96,8 +96,9 @@ warning and lists everything new since the last full release.
   upgrade. Your vault, unlock methods and settings stay. On Debian and
   Ubuntu, `apt` knows that `0.2.0-beta.1` comes before `0.2.0`
   (`apt policy secret-vault` shows the beta as `0.2.0~beta.1`).
-- **Phones and tablets:** from `0.2.0-beta.2` on, betas include the Android
-  app (`secret-vault-<version>-android.apk`); `0.2.0-beta.1` does not. The
+- **Phones and tablets:** from `0.2.0-beta.6` on, betas include the Android
+  app (`secret-vault-<version>-android.apk`); `0.2.0-beta.1` to
+  `0.2.0-beta.5` do not, because the release key was not set up yet. The
   iPhone and iPad app is not on the Releases page (it needs a paid Apple
   developer account); see [Phone and tablet apps](14-phone-apps.md).
 
@@ -188,6 +189,31 @@ gh attestation verify secret-vault_0.2.0_amd64.deb --repo nishantnkumar-cell/Pas
 
 It prints `Verification succeeded` and the workflow that built the file, or
 fails if the file was changed or came from somewhere else.
+
+### Rebuilding the Linux downloads yourself (optional)
+
+The Linux `.deb` and `.tar.gz` are **reproducible**: building the release's
+source again on the same Ubuntu release with the Rust version named in its
+`BUILDINFO.txt` gives exactly the same bytes. Every release build makes them
+twice, in different folders with separate caches, and stops if the two
+differ. `BUILDINFO.txt` in each release names the commit, the Rust version
+and the time stamp used. To check a release yourself, use the same Ubuntu
+release that `BUILDINFO.txt` names (other systems have other compilers and give
+different bytes). From a clone of the repository:
+
+```sh
+git fetch --tags
+contrib/release/verify-reproducible.sh v0.2.0
+```
+
+It downloads the release's checksums, signature and Linux files, builds the
+tag's source, checks the signature with the `vault` it just built (it never
+runs a downloaded program), and prints `REPRODUCED` or `DIFFERENT` for each
+file. Install the build packages first (`libtss2-dev libudev-dev
+libhidapi-dev libdbus-1-dev pkg-config dpkg-dev`). The project's builds run
+on Ubuntu; another distribution's linker can give different bytes. The
+Windows, macOS, Arch and phone downloads, and the `.crate` sources of the
+LGPL libraries, are signed but not compared yet.
 
 ### Warnings the first time you open a download
 

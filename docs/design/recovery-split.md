@@ -7,6 +7,11 @@ as a partner, a sibling and a friend. Any `k` of the `n` holders together can
 rebuild the secret and open the vault; fewer than `k` learn nothing about it.
 Default 2-of-3.
 
+> **Box binding.** Where this document writes a binding as `a || b`, it means
+> `Bind { recipient_fp, ids }` of [format.md](../format.md) 8.1: the
+> recipient's fingerprint goes in `recipient_fp`, the other values in `ids`
+> in the order written, fixed-size numbers as little-endian bytes.
+
 ## 1. User-visible behaviour
 
 - **Set up** (Settings → Recovery → *Split recovery*, or

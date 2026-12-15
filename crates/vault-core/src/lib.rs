@@ -18,6 +18,7 @@ pub mod device;
 mod error;
 mod format;
 pub mod generator;
+pub mod health;
 pub mod identity;
 pub mod item;
 mod merge;

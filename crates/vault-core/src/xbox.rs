@@ -28,8 +28,11 @@ use crate::xwing::{self, CIPHERTEXT_LEN, XWingSecret};
 /// room for framing). Bigger inputs are refused before any crypto runs.
 pub const MAX_PLAINTEXT: usize = 1024 * 1024 + 4096;
 
+/// The first byte of every box: the format version.
+const VERSION: u8 = 1;
+
 /// Bytes a box adds to its plaintext.
-pub const OVERHEAD: usize = CIPHERTEXT_LEN + NONCE_LEN + 32 + 4 + TAG_LEN;
+pub const OVERHEAD: usize = 1 + CIPHERTEXT_LEN + NONCE_LEN + 32 + 4 + TAG_LEN;
 
 /// What a box is for. Each purpose has its own label, so a box made for one
 /// can never be opened as another.
@@ -88,6 +91,16 @@ impl Bind<'_> {
     }
 }
 
+/// The emergency key must carry the release secret `R`, and nothing else may:
+/// without this, forgetting `R` would make a box that opens at once.
+fn check_extra(purpose: Purpose, extra: Option<&[u8; 32]>) -> Result<(), Error> {
+    if extra.is_some() == (purpose == Purpose::EmergencyKey) {
+        Ok(())
+    } else {
+        Err(Error::Malformed)
+    }
+}
+
 fn derive(
     ss: &[u8; 32],
     extra: Option<&[u8; 32]>,
@@ -119,7 +132,8 @@ fn full_aad(purpose: Purpose, aad: &[u8]) -> Vec<u8> {
 ///
 /// `extra` is a second 32-byte secret mixed into the key (emergency access:
 /// the release secret `R` the server holds back), so the box opens only with
-/// both the X-Wing secret and `extra`.
+/// both the X-Wing secret and `extra`. [`Purpose::EmergencyKey`] requires it
+/// and every other purpose refuses it.
 pub fn seal(
     rng: &mut dyn SecureRandom,
     pk: &[u8],
@@ -129,6 +143,7 @@ pub fn seal(
     pt: &[u8],
     extra: Option<&[u8; 32]>,
 ) -> Result<Vec<u8>, Error> {
+    check_extra(purpose, extra)?;
     if pt.len() > MAX_PLAINTEXT {
         return Err(Error::Malformed);
     }
@@ -138,6 +153,7 @@ pub fn seal(
     let nonce: [u8; NONCE_LEN] = rng::array(rng)?;
     let sealed = crypto::seal_with_nonce(&key, nonce, &full_aad(purpose, aad), pt)?;
     let mut out = Vec::with_capacity(OVERHEAD + pt.len());
+    out.push(VERSION);
     out.extend_from_slice(&ct);
     out.extend_from_slice(&sealed.nonce);
     out.extend_from_slice(&sealed.commit);
@@ -162,8 +178,12 @@ pub(crate) fn open(
     boxed: &[u8],
     extra: Option<&[u8; 32]>,
 ) -> Result<vault_secmem::SecretVec, Error> {
+    check_extra(purpose, extra)?;
     let bind = bind.encode()?;
     let head = CIPHERTEXT_LEN + NONCE_LEN + 32 + 4;
+    let Some((&VERSION, boxed)) = boxed.split_first() else {
+        return Err(Error::Malformed);
+    };
     if boxed.len() < head + TAG_LEN || boxed.len() - head - TAG_LEN > MAX_PLAINTEXT {
         return Err(Error::Malformed);
     }
@@ -224,10 +244,30 @@ mod tests {
         assert_eq!(b.len(), OVERHEAD + 5);
         let pt = open(&sk, Purpose::ShareWrap, &b0, b"ad", &b, None).unwrap();
         assert_eq!(pt.as_slice(), b"hello");
-        // A box made without `extra` does not open with one.
+        // Only the emergency key takes `extra`.
         assert_eq!(
             open(&sk, Purpose::ShareWrap, &b0, b"ad", &b, Some(&[0; 32])).err(),
-            Some(Error::WrongFactor)
+            Some(Error::Malformed)
+        );
+        assert!(
+            seal(
+                &mut rng,
+                &pk,
+                Purpose::ShareWrap,
+                &b0,
+                b"",
+                b"k",
+                Some(&[0; 32])
+            )
+            .is_err()
+        );
+        assert!(seal(&mut rng, &pk, Purpose::EmergencyKey, &b0, b"", b"k", None).is_err());
+        // An unknown format version is refused.
+        let mut v2 = b.clone();
+        v2[0] = 2;
+        assert_eq!(
+            open(&sk, Purpose::ShareWrap, &b0, b"ad", &v2, None).err(),
+            Some(Error::Malformed)
         );
 
         let r = [9u8; 32];
@@ -248,13 +288,15 @@ mod tests {
                 .as_slice(),
             b"k"
         );
-        // Without R, or with another R, the box does not open.
-        for extra in [None, Some(&[8u8; 32])] {
-            assert_eq!(
-                open(&sk, Purpose::EmergencyKey, &g, b"", &b, extra).err(),
-                Some(Error::WrongFactor)
-            );
-        }
+        // Without R the call is refused; with another R the box does not open.
+        assert_eq!(
+            open(&sk, Purpose::EmergencyKey, &g, b"", &b, None).err(),
+            Some(Error::Malformed)
+        );
+        assert_eq!(
+            open(&sk, Purpose::EmergencyKey, &g, b"", &b, Some(&[8; 32])).err(),
+            Some(Error::WrongFactor)
+        );
     }
 
     #[test]
@@ -343,7 +385,8 @@ mod tests {
             None,
         )
         .unwrap();
-        let (ct, rest) = boxed.split_at(CIPHERTEXT_LEN);
+        assert_eq!(boxed[0], 1);
+        let (ct, rest) = boxed[1..].split_at(CIPHERTEXT_LEN);
         let (nonce, rest) = rest.split_at(24);
         let (commit, rest) = rest.split_at(32);
         let c = &rest[4..];
@@ -385,7 +428,7 @@ mod tests {
         assert_eq!(digest, KAT_SHA256);
     }
 
-    const KAT_SHA256: &str = "0989ee9ac3a55d125f3da189a1cb9faea53562d5eef023ca2fb6a306faa27614";
+    const KAT_SHA256: &str = "9a168d4420e4987bca66b09e0168cd50e61fd535224f01f511c38271ea1857b4";
 
     #[test]
     fn hostile_inputs_are_refused() {
@@ -414,7 +457,6 @@ mod tests {
         for (k, p, bd) in [
             (&other, Purpose::ShareWrap, &fp),
             (&sk, Purpose::ShareReturn, &fp),
-            (&sk, Purpose::EmergencyKey, &fp),
             (&sk, Purpose::TravelRestore, &fp),
             (&sk, Purpose::ShareWrap, &fq),
             (&sk, Purpose::ShareWrap, &none),
@@ -453,15 +495,15 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut spliced = b2[..CIPHERTEXT_LEN].to_vec();
-        spliced.extend_from_slice(&b[CIPHERTEXT_LEN..]);
+        let mut spliced = b2[..1 + CIPHERTEXT_LEN].to_vec();
+        spliced.extend_from_slice(&b[1 + CIPHERTEXT_LEN..]);
         assert_eq!(
             open(&sk, Purpose::ShareWrap, &fp, b"ad", &spliced, None).err(),
             Some(Error::WrongFactor)
         );
         // An all-zero (low-order X25519 part) ciphertext fails cleanly.
         let mut zero = b.clone();
-        zero[..CIPHERTEXT_LEN].fill(0);
+        zero[1..1 + CIPHERTEXT_LEN].fill(0);
         assert!(open(&sk, Purpose::ShareWrap, &fp, b"ad", &zero, None).is_err());
         // Truncation and extension.
         for n in [0, 1, CIPHERTEXT_LEN, OVERHEAD - 1, b.len() - 1] {
@@ -475,7 +517,7 @@ mod tests {
         );
         // A length field that lies.
         let mut lie = b.clone();
-        let at = CIPHERTEXT_LEN + NONCE_LEN + 32;
+        let at = 1 + CIPHERTEXT_LEN + NONCE_LEN + 32;
         lie[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
             open(&sk, Purpose::ShareWrap, &fp, b"ad", &lie, None).err(),

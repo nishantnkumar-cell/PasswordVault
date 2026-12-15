@@ -739,18 +739,26 @@ fn open_message(bytes: &[u8]) -> Result<Opened, String> {
         .or_else(|_| Message::from_bytes(bytes))
         .map_err(|e| e.to_string())?;
     let mut m = m.decompress().map_err(|e| e.to_string())?;
-    let header = m.literal_data_header().cloned().ok_or("no literal data")?;
+    let header = m
+        .literal_data_header()
+        .map_err(|e| e.to_string())?
+        .cloned()
+        .ok_or("no literal data")?;
     let data = Zeroizing::new(m.as_data_vec().map_err(|e| e.to_string())?);
     let mut signatures = Vec::new();
     let mut cur = &m;
     while let Message::Signed { reader, .. } = cur {
-        for p in reader.signatures().unwrap_or_default() {
+        for p in reader
+            .signatures()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default()
+        {
             signatures.push(match p {
                 FullSignaturePacket::Ops { signature, .. }
                 | FullSignaturePacket::Signature { signature } => signature.clone(),
             });
         }
-        cur = reader.get_ref();
+        cur = reader.get_ref().map_err(|e| e.to_string())?;
     }
     Ok(Opened {
         data,

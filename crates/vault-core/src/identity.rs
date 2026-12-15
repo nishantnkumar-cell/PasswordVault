@@ -92,6 +92,10 @@ impl Identity {
 
     /// Sign `msg` for one of the allowed [`SignContext`]s (ML-DSA-65 then
     /// Ed25519, both required to verify).
+    ///
+    /// The list limits what this crate's callers can sign, not what one kind
+    /// of key may sign: a verifier must check that the signing key is allowed
+    /// that role (a standby key, say, must not revoke devices).
     pub fn sign_for(&self, context: SignContext, msg: &[u8]) -> Result<Vec<u8>, Error> {
         self.sign(context.as_bytes(), msg)
     }
@@ -106,6 +110,11 @@ impl Identity {
         boxed: &[u8],
         extra: Option<&[u8; 32]>,
     ) -> Result<vault_secmem::SecretVec, Error> {
+        // A box bound to someone else is not for this identity, whatever
+        // key it was sealed to.
+        if bind.recipient_fp != self.public().fingerprint() {
+            return Err(Error::WrongFactor);
+        }
         crate::xbox::open(&self.kem(), purpose, bind, aad, boxed, extra)
     }
 }

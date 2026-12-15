@@ -54,7 +54,6 @@ pub fn cloud_join(link: String, name: String) -> R<CloudJoin> {
         None => None,
     };
     let server = Server::with_ca(&link.server, ca.as_deref())?;
-    server.info()?;
     let token = vault_cloud::random_token()?;
     let id = server.join(&link, &token, &name)?;
     let d = CloudDevice {

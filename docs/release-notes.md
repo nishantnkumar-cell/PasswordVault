@@ -51,6 +51,21 @@ to work yet.
   standby key that can only ask for a lock or note a failed unlock. Their
   sealed file format is in [format.md section 8.2](format.md#82-device-keys).
 
+### The sync server tells strangers nothing
+
+- Without a valid device token (or, to create a mailbox or read the version,
+  the admin key), every request now gets the same empty `404`: no name, no
+  version, no web page, no error text. The page that a join link showed in a
+  browser is gone; open join links with Secret Vault.
+- The certificate authority of a **new** own server is named only "private
+  CA". One made earlier keeps its old name, which anyone connecting can read;
+  to change it, set the server up afresh and join the devices again.
+- An own server hands out its certificate authority only to someone who
+  already has its fingerprint.
+- **Update the apps on every device before you update the server** (`vault
+  cloud update`, or a rebuilt Docker image). Older apps keep syncing, but
+  they cannot set up or join a server of this version.
+
 ### Groundwork for the new security features
 
 - Nothing changes for you yet. The building blocks that split recovery,
@@ -58,6 +73,165 @@ to work yet.
   a post-quantum sealed box (X-Wing) and signatures limited to a fixed list
   of purposes, both halves (ML-DSA-65 and Ed25519) required. Their formats
   are in [format.md section 8.1](format.md#81-x-wing-box).
+
+### Password health stays on your computer
+
+- **`vault health --online` is removed.** It sent the first 5 characters of
+  each password's SHA-1 hash to Have I Been Pwned; the vault now never sends
+  anything about your passwords over the network. Running it with
+  `--online` explains this and stops. An offline breach list is planned.
+- **`vault health` now runs inside `vaultd`**: the command gets back the
+  titles of the logins it lists, never their passwords. For a login with
+  password history, "old" now counts from the last password change, not the
+  last edit. Restart `vaultd` after updating. Only full clients (not the browser plugin) may ask.
+  See [Password health](user-guide/03-items.md#password-health). Same on
+  Linux, Windows and macOS.
+
+### Reproducible Linux downloads
+
+- The Linux `.deb` and `.tar.gz` are now built so the same source, on the
+  same Ubuntu release and Rust version, gives the same bytes: fixed paths, time stamps, file order, owners and modes. Every
+  build makes them twice and fails if they differ, and each release has a
+  `BUILDINFO.txt` (listed in the signed `SHA256SUMS.txt`).
+  `contrib/release/verify-reproducible.sh TAG` rebuilds a release and
+  compares; see [Rebuilding the Linux downloads
+  yourself](user-guide/11-versions-and-upgrades.md#rebuilding-the-linux-downloads-yourself-optional).
+  Not yet: a pinned build container and Rust version (the two builds use the
+  same runner image and Rust release), and the other systems.
+
+### Room for hidden system records
+
+- Nothing changes for you yet. The vault file can now hold hidden **system
+  records** (item schema 4) that the coming activity log will use. They are
+  never shown as items, and this version and older ones keep them through
+  edits, sync merges and revokes ([format.md section 5](format.md#5-body)).
+
+### Cloud sync helper in the Windows installer, macOS sync docs fixed
+
+- **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
+  (the sign-in task) starts it together with `vaultd`, hidden, logging to
+  `%LOCALAPPDATA%\vault\state\vault-sync.log`. Until you set up or join
+  cloud sync it only waits. Before, you had to build it and add a Startup
+  shortcut. Install the newest installer over the old one; tick the sign-in
+  task if it is not ticked. See [cloud sync](cloud-sync.md#windows).
+- **macOS:** the cloud sync documentation said the helper was not in the
+  `.pkg` and had to be built. It has been in the `.pkg` and `install.sh`
+  since `0.2.0-beta.2`, as the launch agent `dev.passwordvault.vault-sync`.
+  [cloud-sync.md](cloud-sync.md#macos) and the user guide now say how to
+  restart it, where its log is, and that the device token is a file
+  (`cloud/device.conf`, mode 0600), not a Keychain item.
+
+
+### Android: one-time codes and saving logins
+
+- **Codes in autofill**: on a page that asks for a verification code, the
+  autofill suggestion fills the current code of the login saved for that site.
+- **Save a login**: after you submit a sign-in or sign-up form, Android asks
+  "Save this login?"; an existing login for the same account is offered an
+  update instead of a copy. You can also share a page from the browser to Secret
+  Vault to start a new login with a strong password. Nothing is saved without
+  your tap. See [Phone apps](user-guide/14-phone-apps.md).
+- iPhone and iPad: not yet. iOS does not tell an AutoFill provider when a form
+  is submitted, so it would need a Share extension, which cannot be built and
+  tested here (no Mac or Apple developer account).
+
+### Passkeys on the phone: more of the standard
+
+- **Android apps must be listed by the website**: a passkey is made or used
+  for an app only when the website's `assetlinks.json` names that app and its
+  signing certificates. Browsers are trusted to name a page only if they are on
+  the bundled list of privileged apps.
+- **PRF, largeBlob and related origins** on Android, and Credential Exchange
+  Format import and export in the shared core. Honest limits: not on iPhone,
+  no screen for the file transfer yet, and support through third-party providers
+  depends on the browser. See [Passkeys](passkeys.md). Passkeys are still not
+  quantum-safe.
+
+### Phones: shared collections and updates without refreshing
+
+- **Shared collections on iPhone, iPad and Android**: join a family collection
+  with the owner's invite link (after sending them your sharing card), read and
+  edit its items, move items in and out, leave. Making a collection and
+  adding or removing people stay on a computer. See
+  [Shared collections on the phone](user-guide/14-phone-apps.md#shared-collections).
+- **Updates arrive on their own**: while the app is open and unlocked it checks
+  the sync server every 30 seconds (your choice in Settings) and merges what
+  changed, for your vault and for shared collections. The server has no push
+  channel, so this is a quick check rather than a live connection.
+- Not yet: iOS is untested on a device (no Apple developer account here).
+
+### Android: unlock methods and import
+
+- **Android unlock methods**: **Settings > Unlock methods** can change the
+  master password, make a new recovery code, remove one method and remove
+  all other methods (new vault key), as on iPhone. The fingerprint unlock is
+  sealed again after a key change. See
+  [Change unlock methods](user-guide/14-phone-apps.md#change-unlock-methods-on-the-phone).
+- **Android import**: **Settings > Import from another app** reads a Bitwarden
+  JSON or a Chrome, Edge, Firefox or Apple Passwords CSV.
+- Not yet: the Android UI tests for these run in CI only.
+
+### Android app on the Releases page
+
+- **The Android app is now attached to releases**, starting with this one
+  (`0.2.0-beta.6`): `secret-vault-<version>-android.apk`, signed with the
+  project's own release key. Earlier betas (`0.2.0-beta.2` to
+  `0.2.0-beta.5`) were meant to include it but shipped without it, because
+  the key was not set up yet. To install it, follow
+  [Install the Android app](user-guide/14-phone-apps.md#install-the-android-app).
+- Linux, Windows and macOS: nothing changes; the APK is only for Android
+  phones and tablets (Android 9 or later). There is still no Google Play
+  listing, and the iPhone and iPad app comes through TestFlight, not this page.
+- If you installed an Android build from a CI run before, uninstall it first:
+  it is signed with a different key, so the release APK cannot update it.
+
+### Cloud sync is post-quantum only
+
+- Every cloud sync connection now uses **TLS 1.3 with the X25519MLKEM768
+  key exchange only** (X25519 combined with the post-quantum ML-KEM-768).
+  Before, the vault offered only classical key exchange, and TLS 1.2 too, so
+  someone recording your sync traffic today could have opened it with a
+  future quantum computer. That traffic is the encrypted vault file and
+  device tokens, never a password or key. There is no fallback: a server that
+  can't do this is refused with "this server does not support post-quantum
+  encryption".
+- This covers the desktop (Linux, Windows and macOS), the sync helper and
+  the iPhone, iPad and Android apps, which share the same code; Cloudflare
+  setup and updates go the same way.
+- **Cloudflare:** nothing to do; Cloudflare already speaks it.
+- **Docker server (your own computer): rebuild it BEFORE updating the
+  apps.** Docker servers built before this version don't have the
+  post-quantum key exchange, so updated apps can't reach them ("this server
+  does not support post-quantum encryption") until the server is rebuilt.
+  Run `git pull` and `docker compose up -d --build` in `server/sync` (take
+  the new `compose.yaml` and copy your `SYNC_HOSTS` into it), then update
+  Secret Vault on your computers and phones. The rebuilt server still
+  accepts the older apps meanwhile, keeps your vaults, and keeps its
+  fingerprint, so devices don't need to join again. The first build takes a
+  few minutes. How to: [Updating the server](user-guide/16-cloud-sync-docker.md#updating-the-server).
+- What changed in the Docker server: a new front program takes the
+  connections with post-quantum TLS only and passes them on to the server,
+  which now listens only inside the container. It has the same limits as
+  vault-server (connections per address, time limits, request size). The
+  image has no shell, runs as an ordinary user, and `compose.yaml` makes it
+  read-only. Same on Linux, Windows and macOS hosts.
+- **Your own vault-server:** every version already speaks it, so this
+  version of the vault works with it as it is. The next vault-server goes
+  further and refuses classical connections, which means older vault
+  versions: **update the vault on every device and phone first, then
+  vault-server.** See [How it works](cloud-sync.md#tls-post-quantum-only).
+- **Phone passkeys:** the connection to the phone maker's relay (Google or
+  Apple), used when you unlock with a passkey on your phone, is
+  post-quantum too. Both relays support it; if it can't be used, the
+  vault refuses instead of falling back.
+- The Docker server only counts a connection as one of yours once the
+  server accepted its device token, so strangers can't fill it and lock
+  your devices out; live-update connections now count against its limits.
+  The server code goes to revision 3 (`vault cloud status` says when your
+  Cloudflare server is older; updating it is optional).
+- Known limit: server certificates are still classical (EC P-256 for your
+  own server). They only prove who the server is while connecting, so a
+  recording can't be opened with them later.
 
 ### Post-quantum OpenPGP keys by default, old Windows TPM slots retired
 
