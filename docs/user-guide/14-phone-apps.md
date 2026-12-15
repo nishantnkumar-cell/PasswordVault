@@ -35,7 +35,7 @@ Use them when:
 
 The Android app is published on the project's
 [Releases page](https://github.com/nishantnkumar-cell/PasswordVault/releases)
-as an APK file (an Android app package), from version `0.2.0-beta.2` on.
+as an APK file (an Android app package), from version `0.2.0-beta.6` on.
 Installing an app from outside Google Play is called *sideloading*. It is
 free and needs no Google account.
 
@@ -45,7 +45,7 @@ free and needs no Google account.
    [Releases page](https://github.com/nishantnkumar-cell/PasswordVault/releases)
    in Chrome (or any browser). The newest version is at the top.
 2. Under **Assets**, tap `secret-vault-<version>-android.apk`, for example
-   `secret-vault-0.2.0-beta.2-android.apk`. If Chrome says the file may be
+   `secret-vault-0.2.0-beta.6-android.apk`. If Chrome says the file may be
    harmful, tap **Download anyway**.
 3. When the download finishes, tap **Open** (or open it later from the
    *Files* app, under *Downloads*).
@@ -140,7 +140,7 @@ them, when you open the app, and with **Sync now** in **Settings**. A change
 made on another device arrives the next time the app syncs; there is no live
 update while the app stays open.
 
-On Android, cloud sync needs the app version after `0.2.0-beta.2`. For a
+On Android, cloud sync works in every APK on the Releases page (from `0.2.0-beta.6`). For a
 server on your home network, the phone must be on that network (or your VPN).
 
 ### Use the vault from your computer

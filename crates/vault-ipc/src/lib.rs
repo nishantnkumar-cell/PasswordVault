@@ -524,6 +524,9 @@ pub enum Request {
         allow: Vec<Vec<u8>>,
         verification: UserVerification,
     },
+    /// Check the logins for reused, weak and old passwords and missing
+    /// one-time codes (docs/design/vault-health.md). Full clients only.
+    Health,
 }
 
 /// What a website asked about checking who the user is.
@@ -741,6 +744,29 @@ pub struct ActivityEntry {
     pub who: String,
     /// Whether it worked.
     pub ok: bool,
+}
+
+/// A login named in a health report: its id and title, never its password.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct HealthItem {
+    pub id: ItemId,
+    pub title: String,
+}
+
+/// What `Request::Health` found. Worked out inside `vaultd`; no password
+/// leaves it, and nothing is sent over the network.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct HealthReport {
+    /// How many logins were checked (not in the trash).
+    pub checked: u32,
+    /// Groups of logins that share one password.
+    pub reused: Vec<Vec<HealthItem>>,
+    /// Easy to guess.
+    pub weak: Vec<HealthItem>,
+    /// Not changed for over a year.
+    pub old: Vec<HealthItem>,
+    /// A website but no one-time code.
+    pub no_code: Vec<HealthItem>,
 }
 
 /// An item in the trash (`Request::ListTrash`).
@@ -1042,6 +1068,8 @@ pub enum Response {
     /// What [`Request::CheckReuse`] found: the site the password is saved
     /// for, if it is another one.
     Reused(Option<String>),
+    /// What [`Request::Health`] found.
+    Health(HealthReport),
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).

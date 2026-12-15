@@ -17,6 +17,7 @@ mod crypto;
 mod error;
 mod format;
 pub mod generator;
+pub mod health;
 pub mod identity;
 pub mod item;
 mod merge;
@@ -28,6 +29,7 @@ mod rng;
 mod secret;
 pub mod totp;
 mod vault;
+pub mod xbox;
 pub mod xwing;
 
 pub use clock::DeviceId;

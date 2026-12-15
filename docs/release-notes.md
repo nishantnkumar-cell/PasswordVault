@@ -14,6 +14,61 @@ to work yet.
 
 ## Unreleased
 
+### The sync server tells strangers nothing
+
+- Without a valid device token (or, to create a mailbox or read the version,
+  the admin key), every request now gets the same empty `404`: no name, no
+  version, no web page, no error text. The page that a join link showed in a
+  browser is gone; open join links with Secret Vault.
+- The certificate authority of a **new** own server is named only "private
+  CA". One made earlier keeps its old name, which anyone connecting can read;
+  to change it, set the server up afresh and join the devices again.
+- An own server hands out its certificate authority only to someone who
+  already has its fingerprint.
+- **Update the apps on every device before you update the server** (`vault
+  cloud update`, or a rebuilt Docker image). Older apps keep syncing, but
+  they cannot set up or join a server of this version.
+
+### Groundwork for the new security features
+
+- Nothing changes for you yet. The building blocks that split recovery,
+  emergency access and travel mode will use are now in the core library:
+  a post-quantum sealed box (X-Wing) and signatures limited to a fixed list
+  of purposes, both halves (ML-DSA-65 and Ed25519) required. Their formats
+  are in [format.md section 8.1](format.md#81-x-wing-box).
+
+### Password health stays on your computer
+
+- **`vault health --online` is removed.** It sent the first 5 characters of
+  each password's SHA-1 hash to Have I Been Pwned; the vault now never sends
+  anything about your passwords over the network. Running it with
+  `--online` explains this and stops. An offline breach list is planned.
+- **`vault health` now runs inside `vaultd`**: the command gets back the
+  titles of the logins it lists, never their passwords. For a login with
+  password history, "old" now counts from the last password change, not the
+  last edit. Restart `vaultd` after updating. Only full clients (not the browser plugin) may ask.
+  See [Password health](user-guide/03-items.md#password-health). Same on
+  Linux, Windows and macOS.
+
+### Reproducible Linux downloads
+
+- The Linux `.deb` and `.tar.gz` are now built so the same source, on the
+  same Ubuntu release and Rust version, gives the same bytes: fixed paths, time stamps, file order, owners and modes. Every
+  build makes them twice and fails if they differ, and each release has a
+  `BUILDINFO.txt` (listed in the signed `SHA256SUMS.txt`).
+  `contrib/release/verify-reproducible.sh TAG` rebuilds a release and
+  compares; see [Rebuilding the Linux downloads
+  yourself](user-guide/11-versions-and-upgrades.md#rebuilding-the-linux-downloads-yourself-optional).
+  Not yet: a pinned build container and Rust version (the two builds use the
+  same runner image and Rust release), and the other systems.
+
+### Room for hidden system records
+
+- Nothing changes for you yet. The vault file can now hold hidden **system
+  records** (item schema 4) that the coming activity log will use. They are
+  never shown as items, and this version and older ones keep them through
+  edits, sync merges and revokes ([format.md section 5](format.md#5-body)).
+
 ### Cloud sync helper in the Windows installer, macOS sync docs fixed
 
 - **Windows:** the installer now includes `vault-sync.exe`, and `vaultw.exe`
@@ -78,6 +133,20 @@ to work yet.
 - **Android import**: **Settings > Import from another app** reads a Bitwarden
   JSON or a Chrome, Edge, Firefox or Apple Passwords CSV.
 - Not yet: the Android UI tests for these run in CI only.
+
+### Android app on the Releases page
+
+- **The Android app is now attached to releases**, starting with this one
+  (`0.2.0-beta.6`): `secret-vault-<version>-android.apk`, signed with the
+  project's own release key. Earlier betas (`0.2.0-beta.2` to
+  `0.2.0-beta.5`) were meant to include it but shipped without it, because
+  the key was not set up yet. To install it, follow
+  [Install the Android app](user-guide/14-phone-apps.md#install-the-android-app).
+- Linux, Windows and macOS: nothing changes; the APK is only for Android
+  phones and tablets (Android 9 or later). There is still no Google Play
+  listing, and the iPhone and iPad app comes through TestFlight, not this page.
+- If you installed an Android build from a CI run before, uninstall it first:
+  it is signed with a different key, so the release APK cannot update it.
 
 ### Cloud sync is post-quantum only
 

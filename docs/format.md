@@ -286,6 +286,21 @@ item_data_aad = "vault/item-data/v1" || vault_id || item_id || u64(version) || u
 
 `ItemData` (title, URLs, username, password, TOTP, notes, custom fields, timestamps) is specified in `docs/items.md` and is not part of this document's freeze.
 
+The decrypted item data starts with a schema byte: 1, 2 and 3 are items
+(`ItemData`, older schemas upgraded when next saved). **4 is a system
+record** (design README B5): a hidden record the vault keeps for itself,
+such as an activity log segment. It is never decoded as an item, so every
+listing, fill, search and health check skips it, and a client cannot read,
+overwrite, trash, restore, purge or move it through `vaultd`; merges,
+writes and revokes copy and re-key it at the byte level like any record
+(`vaultd` test `system_records_are_kept_and_never_listed`). Earlier
+versions skip any record that does not decode in the same places; that is
+read from their code, not yet tested with their binaries. Two devices
+editing the same system record at once leave a conflict copy under a new
+id, as for items; the activity log avoids this by giving each device its
+own records. A shared collection's item count (`vault share ls`) counts
+system records too.
+
 ### 5.1 Merging copies
 
 Two copies of one vault (same `vault_id`), edited on different devices, merge into one (`Vault::merge`; docs/sync.md has the user-facing rules). Each writer has a random 64-bit device ID kept outside the file.
@@ -382,7 +397,49 @@ vault/item-data/v1     vault/recovery-check/v1 vault/parked-key/v1
 vault/conflict-id/v1   vault/key-order/v1     vault/kek-recipient/v1
 vault/identity/v1/     vault/identity-fp/v1   vault/signed/v1
 secret-vault/collection/v1 (signature context)
+
+X-Wing box purposes (8.1):
+vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
+vault/travel-restore/v1
+
+Signature contexts open to other crates (identity::SignContext):
+secret-vault/share/v1  secret-vault/share-return/v1  secret-vault/emergency/v1
+secret-vault/emergency-invite/v1  secret-vault/emergency-copy/v1
+secret-vault/device/v1  secret-vault/device-revoke/v1
+secret-vault/device-decision/v1  secret-vault/identity-succession/v1
+secret-vault/signal/v1  secret-vault/log/v1  secret-vault/log-pending/v1
+secret-vault/travel-collection/v1  secret-vault/travel/v1
+secret-vault/travel-approval/v1  secret-vault/travel-restore/v1
 ```
+
+### 8.1 X-Wing box
+
+A message sealed to one X-Wing public key (`vault-core::xbox`, design
+README B1). `label` is the purpose's label above; `extra` is an optional
+second 32-byte secret (emergency access); `bind` names the recipient and the
+context, length-prefixed so that two bindings never encode the same:
+
+```
+bind = recipient_fp (32, never all zero) || u16 LE n || (u16 LE len || id){n}
+       n <= 16, len <= 1024; each feature fixes which ids, in which order
+```
+
+```
+(ct, ss) = X-Wing.Encapsulate(pk)                          ct: 1120 bytes
+K        = HKDF-SHA256(ikm = ss [|| extra], salt = SHA-256(ct), info = label || bind)
+nonce    = random(24)
+commit   = HMAC-SHA256(K_commit(K), nonce)                 section 4.4
+c        = XChaCha20-Poly1305(K_enc(K), nonce, pt, aad = label || aad)
+box      = 0x01 || ct || nonce || commit || u32 LE len(c) || c
+```
+
+The first byte is the format version. `extra` is required for the emergency
+key and refused for every other purpose. An identity only opens a box whose
+`recipient_fp` is its own.
+
+Opening refuses a box of another version, or whose length field does not match, checks the
+commitment in constant time (a mismatch means another recipient, purpose,
+binding or `extra`), then the AEAD tag. Plaintexts are at most 1 MiB + 4 KiB.
 
 ## 9. Test vectors
 

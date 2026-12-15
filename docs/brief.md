@@ -268,7 +268,7 @@ Key gotcha: the Secure Enclave holds only P-256 keys and ECDSA signatures are no
 - Clipboard: on Wayland auto-clear is best effort; set the password-manager hint MIME type so clipboard managers skip history **(verify current KDE and GNOME conventions)**.
 - Linux Secret Service (`org.freedesktop.secrets`) implementation with per-application approval prompts; widens attack surface, so ship after the core is solid. D-Bus sender identity is no stronger than the IPC client check, so per-application approval there is advisory.
 - Passkeys (WebAuthn/FIDO2): evaluate `passkey-rs`; keep the vault-unlock credential separate from anything websites can request. Linux has no OS passkey-provider API, so the extension wraps `navigator.credentials` in the page; RP ID validation against the tab origin runs in the extension background, never the content script. Windows and macOS have provider APIs **(verify current versions)**.
-- TOTP (`totp-rs`), password generator (OS CSPRNG), breach checks via k-anonymity (HIBP range API), import and export (KDBX, Bitwarden JSON, browser CSV).
+- TOTP (`totp-rs`), password generator (OS CSPRNG), password health checked offline inside `vaultd` (no hashes or prefixes sent; offline breach filter designed in docs/design/vault-health.md), import and export (KDBX, Bitwarden JSON, browser CSV).
 - Sync later: E2EE, server stores ciphertext only, per-item versioning and conflict resolution.
 
 ## 13. Roadmap and quality gates
