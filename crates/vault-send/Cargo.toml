@@ -1,0 +1,21 @@
+[package]
+name = "vault-send"
+version.workspace = true
+description = "Secure send (docs/design/secure-send.md): link, sealed payload and keys. Pure and wasm-friendly: the recipient page runs this same code."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Only crates vault-core already pins; no new crypto crates.
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+data-encoding = "2"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }
+sha2 = { version = "=0.11.3", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+unicode-normalization = { version = "0.1", default-features = false }
+zeroize = { version = "1.9.1", features = ["derive"] }

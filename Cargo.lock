@@ -7848,6 +7848,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vault-send"
+version = "0.2.0"
+dependencies = [
+ "argon2 0.6.0",
+ "chacha20poly1305",
+ "data-encoding",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "postcard",
+ "serde",
+ "sha2 0.11.3",
+ "subtle",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "vault-sync-front"
 version = "0.2.0"
 dependencies = [
