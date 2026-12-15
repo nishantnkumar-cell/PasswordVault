@@ -121,6 +121,9 @@ BACKUPS
   devices                      this vault's devices: name, system, last seen, safety code
   devices rename NAME          rename this device
   activity [--last N]          what unlocked, read, exported or signed lately (no secrets)
+  activity --all-devices       the synced, signed log of every device, with its chain status
+  activity --export FILE       the signed log as JSON, for an investigation
+  activity --verify FILE       check an exported log (chain, signatures, gaps)
 
 SYNC                           keep one vault on several devices. Pick ONE way (`vault sync` explains):
   1. A FOLDER                  you already use OneDrive, Google Drive, Dropbox or Syncthing
@@ -1401,6 +1404,53 @@ fn main() {
             }
         }
         "devices" => devices(rest),
+        "activity" if flag_value(rest, "--verify").is_some() => {
+            verify_activity(&flag_value(rest, "--verify").unwrap_or_default());
+        }
+        "activity"
+            if rest.iter().any(|a| a == "--all-devices")
+                || flag_value(rest, "--export").is_some() =>
+        {
+            let Response::ActivityAll { vault_id, devices } =
+                Client::connect().call(Request::ActivityAll)
+            else {
+                die("unexpected response")
+            };
+            if let Some(file) = flag_value(rest, "--export") {
+                export_activity(&file, &vault_id, &devices);
+                println!("wrote {file}");
+                exit(0);
+            }
+            let mut lines: Vec<(u64, u64, String, &vault_ipc::LogLine)> = Vec::new();
+            for d in &devices {
+                println!(
+                    "device {:016x}{}: {}",
+                    d.device_id,
+                    if d.own { " (this one)" } else { "" },
+                    d.status
+                );
+                for e in &d.entries {
+                    lines.push((e.time, d.device_id, d.status.clone(), e));
+                }
+            }
+            lines.sort_by_key(|l| std::cmp::Reverse((l.0, l.1, l.3.seq)));
+            for (_, dev, _, e) in lines {
+                let what = match (&e.title, e.item) {
+                    (Some(t), _) => format!("  {t}"),
+                    (None, Some(_)) => "  deleted item".to_owned(),
+                    (None, None) => String::new(),
+                };
+                println!(
+                    "{}  {:08x}  {:<22} {}{}{}",
+                    utc(e.time),
+                    dev & 0xffff_ffff,
+                    e.event,
+                    e.client,
+                    what,
+                    if e.ok { "" } else { "  (failed)" }
+                );
+            }
+        }
         "activity" => {
             let limit = flag_value(rest, "--last")
                 .and_then(|n| n.parse().ok())
@@ -2284,5 +2334,93 @@ mod quantum_notes_tests {
         assert!(lines.iter().all(|l| l.starts_with("Not quantum-safe: ")));
         assert!(lines[0].contains("SSH") && lines[1].contains("classic"));
         assert!(lines[2].contains("WebAuthn"));
+    }
+}
+
+/// Write the synced activity log with its signatures (activity-log.md 2).
+fn export_activity(file: &str, vault_id: &[u8; 16], devices: &[vault_ipc::DeviceLog]) {
+    use data_encoding::HEXLOWER;
+    let devs: Vec<serde_json::Value> = devices
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "device_id": d.device_id,
+                "status": d.status,
+                "key": d.key.as_ref().map(|k| HEXLOWER.encode(k)),
+                "segments": d.segments.iter().map(|s| HEXLOWER.encode(s)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "format": "secret-vault-activity/1",
+        "vault_id": HEXLOWER.encode(vault_id),
+        "devices": devs,
+    });
+    let text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    if let Err(e) = o.open(file).and_then(|mut f| f.write_all(text.as_bytes())) {
+        die(format!("cannot write {file}: {e}"));
+    }
+}
+
+/// Check an exported log: signatures against the key in the file (a device
+/// without a key is reported as unverified), hash chains and gaps. The key
+/// comes from the same file, so this shows the file is consistent, not who
+/// made it; compare the key's fingerprint with the device list.
+fn verify_activity(file: &str) {
+    use data_encoding::HEXLOWER;
+    use vault_core::actlog::{LogSegment, verify_device_log};
+    use vault_core::device::DevicePublic;
+    let text =
+        std::fs::read_to_string(file).unwrap_or_else(|e| die(format!("cannot read {file}: {e}")));
+    let doc: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| die("not an activity export"));
+    if doc["format"] != "secret-vault-activity/1" {
+        die("not an activity export");
+    }
+    let hex = |v: &serde_json::Value| v.as_str().and_then(|s| HEXLOWER.decode(s.as_bytes()).ok());
+    let vault_id: [u8; 16] = hex(&doc["vault_id"])
+        .and_then(|b| b.try_into().ok())
+        .unwrap_or_else(|| die("bad vault id"));
+    let mut bad = false;
+    for d in doc["devices"].as_array().into_iter().flatten() {
+        let id = d["device_id"].as_u64().unwrap_or(0);
+        let segs: Option<Vec<LogSegment>> = d["segments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| hex(s).and_then(|b| LogSegment::from_record(&b).ok()))
+            .collect();
+        let key = hex(&d["key"]).and_then(|b| DevicePublic::from_bytes(&b).ok());
+        let (Some(segs), Some(key)) = (segs, key) else {
+            let ok = d["key"].is_null();
+            println!(
+                "device {id:016x}: {}",
+                if ok {
+                    "unverified (no key in the file)"
+                } else {
+                    "broken (unreadable)"
+                }
+            );
+            bad |= !ok;
+            continue;
+        };
+        let r = verify_device_log(&vault_id, id, segs, &[key]);
+        let status = if !r.bad.is_empty() {
+            bad = true;
+            format!("broken (segments {:?})", r.bad)
+        } else if !r.gaps.is_empty() {
+            bad = true;
+            format!("gap (seq {:?})", r.gaps)
+        } else {
+            format!("intact, {} entries", r.entries.len())
+        };
+        println!("device {id:016x}: {status}");
+    }
+    if bad {
+        std::process::exit(1);
     }
 }

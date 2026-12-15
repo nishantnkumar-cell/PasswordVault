@@ -33,11 +33,14 @@ to work yet.
   will use to lock your other devices is in the core library
   ([format.md section 8.3](format.md#83-signals)).
 
-### Tamper-evident activity log (groundwork)
+### Tamper-evident activity log (first part)
 
-- Nothing changes for you yet. The signed, hash-chained format the
-  synced activity log will use is in the core library
+- This device now keeps a signed, hash-chained log of unlocks, locks,
+  item reads, fills and exports inside the vault, written with the vault's
+  next save. `vault activity --all-devices` shows it with its status,
+  `--export FILE` saves it and `--verify FILE` checks it
   ([format.md section 8.5](format.md#85-activity-log-segments)).
+  Other devices' logs show as unverified until the device registry exists.
 
 ### Device keys (groundwork)
 
