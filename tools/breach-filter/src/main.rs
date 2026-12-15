@@ -6,9 +6,10 @@
 //! (docs/design/vault-health.md 3.2, 5). The build is deterministic: the same
 //! download and `--date` always give the same bytes, so anyone can compare
 //! their file with the published one by its SHA-256, and the header holds the
-//! hash of the sorted key list. It needs about 8 bytes of memory per password
-//! for the keys plus about 13 bytes per slot while peeling: plan for roughly
-//! 30 GB for the full 1 billion list. Nothing here uses the network.
+//! hash of the sorted key list. Memory is about 13 bytes per password (8 for the
+//! key list, about 5 per slot while peeling, 1 for the output): roughly 13 GiB
+//! for the full 1 billion list, 3.9 GiB for 300 million (measured, see
+//! contrib/release/README.md). Nothing here uses the network.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::process::exit;
 
 use vault_core::breach::key_of_sha1_hex;
-use vault_core::fuse::build;
+use vault_core::fuse::build_vec;
 
 fn die(m: impl std::fmt::Display) -> ! {
     eprintln!("breach-filter: {m}");
@@ -44,7 +45,17 @@ fn main() {
         .filter(|p| p.is_file())
         .collect();
     files.sort();
-    let mut keys: Vec<u64> = Vec::new();
+    // Count the lines first so the key list is allocated once, not grown by
+    // doubling (which at a billion keys would briefly hold two copies).
+    let mut lines = 0usize;
+    for p in &files {
+        let f = fs::File::open(p).unwrap_or_else(|e| die(format!("{}: {e}", p.display())));
+        lines += BufReader::new(f)
+            .lines()
+            .filter(|l| l.as_ref().is_ok_and(|l| !l.trim().is_empty()))
+            .count();
+    }
+    let mut keys: Vec<u64> = Vec::with_capacity(lines);
     for p in &files {
         let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let f = fs::File::open(p).unwrap_or_else(|e| die(format!("{}: {e}", p.display())));
@@ -65,7 +76,8 @@ fn main() {
             }
         }
     }
-    let bytes = build(&keys, date).unwrap_or_else(|e| die(e));
+    let n = keys.len();
+    let bytes = build_vec(keys, date).unwrap_or_else(|e| die(e));
     fs::write(&out, &bytes).unwrap_or_else(|e| die(format!("{}: {e}", out.display())));
-    eprintln!("{} keys, {} bytes", keys.len(), bytes.len());
+    eprintln!("{n} keys, {} bytes", bytes.len());
 }

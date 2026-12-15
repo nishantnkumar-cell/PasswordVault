@@ -100,9 +100,10 @@ by `SHA256SUMS.txt.sig` (ML-DSA-65 + Ed25519). `vaultd` refuses a copy whose
 signature or SHA-256 does not match, and one that is not newer than the
 installed list.
 
-Building it (quarterly, on a machine with about 32 GB of memory; GitHub's
-standard runners are too small, so it is a manual step until a larger runner
-is set up):
+Building it (quarterly, on a machine with about 16 GB of memory: the builder needs about 13
+bytes per password, measured 3.9 GiB and 3.5 minutes for 300 million, so about
+13 GiB for the full 1 billion. GitHub's standard runners (16 GB) are too
+small for comfort, so it is a manual step until a larger runner is set up):
 
 ```sh
 # 1. Download every prefix with the official downloader (no passwords involved):

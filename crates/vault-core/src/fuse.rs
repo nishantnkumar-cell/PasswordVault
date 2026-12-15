@@ -244,8 +244,20 @@ impl<R: ReadAt> Filter<R> {
 /// the same key set, `source_date` gives the same bytes. The seed search
 /// starts from the SHA-256 of the sorted key list.
 pub fn build(keys: &[u64], source_date: u64) -> Result<Vec<u8>, FuseError> {
+    build_vec(keys.to_vec(), source_date)
+}
+
+/// Like [`build`], but sorts and deduplicates `keys` in place, so a build over
+/// a billion keys holds one copy of them, not two.
+///
+/// Memory, for `n` keys: the keys (8 bytes each), plus while peeling 5 bytes
+/// for each of the about 1.13 n slots (a count and the index of the key last
+/// seen there), plus the output (1.13 n bytes) after the counts are freed: about
+/// 13 bytes a key (measured: 3.9 GiB for 300 million keys), 13 GiB for the 1
+/// billion of Pwned Passwords. No per-key
+/// stack or hash list is kept.
+pub fn build_vec(mut keys: Vec<u64>, source_date: u64) -> Result<Vec<u8>, FuseError> {
     use sha2::{Digest, Sha256};
-    let mut keys = keys.to_vec();
     keys.sort_unstable();
     keys.dedup();
     let n = keys.len();
@@ -320,46 +332,97 @@ pub fn build(keys: &[u64], source_date: u64) -> Result<Vec<u8>, FuseError> {
 }
 
 /// One peeling attempt; `None` if the hypergraph has a cycle.
+///
+/// Each slot holds a small count and the XOR of the (1-based) indexes of the
+/// keys in it. A slot with count 1 therefore names its only key, which is
+/// peeled: removed from its other two slots. A peeled slot keeps that key's
+/// index, so afterwards `xor` maps every matched slot to its key and no list
+/// of peeled keys is needed. Slots are swept in order and a short stack
+/// follows each cascade, so the order is the same on every run.
 fn try_build(keys: &[u64], h: &Header, len: usize) -> Option<Vec<u8>> {
-    let mut count = vec![0u32; len];
-    let mut xor = vec![0u64; len];
-    for &k in keys {
-        let hash = mix(k, h.seed);
-        for p in h.slots(hash).0 {
-            count[p as usize] += 1;
-            xor[p as usize] ^= hash;
-        }
-    }
-    let mut queue: Vec<usize> = (0..len).filter(|&i| count[i] == 1).collect();
-    let mut stack: Vec<(u64, usize)> = Vec::with_capacity(keys.len());
-    while let Some(i) = queue.pop() {
-        if count[i] != 1 {
-            continue;
-        }
-        let hash = xor[i];
-        stack.push((hash, i));
-        for p in h.slots(hash).0 {
-            let j = p as usize;
-            count[j] -= 1;
-            xor[j] ^= hash;
-            if j != i && count[j] == 1 {
-                queue.push(j);
-            }
-        }
-    }
-    if stack.len() != keys.len() {
+    if len > u32::MAX as usize || keys.len() >= u32::MAX as usize {
         return None;
     }
-    let mut fps = vec![0u8; len];
-    for &(hash, i) in stack.iter().rev() {
-        let (pos, fp) = h.slots(hash);
-        let mut v = fp;
-        for p in pos {
-            if p as usize != i {
-                v ^= fps[p as usize];
+    let mut count = vec![0u8; len];
+    let mut xor = vec![0u32; len];
+    for (i, &k) in keys.iter().enumerate() {
+        let hash = mix(k, h.seed);
+        for p in h.slots(hash).0 {
+            let p = p as usize;
+            count[p] = count[p].checked_add(1)?;
+            xor[p] ^= i as u32 + 1;
+        }
+    }
+    let mut peeled = 0usize;
+    let mut stack: Vec<u32> = Vec::new();
+    for start in 0..len {
+        if count[start] != 1 {
+            continue;
+        }
+        stack.push(start as u32);
+        while let Some(i) = stack.pop() {
+            let i = i as usize;
+            if count[i] != 1 {
+                continue;
+            }
+            let id = xor[i];
+            let hash = mix(keys[id as usize - 1], h.seed);
+            peeled += 1;
+            for p in h.slots(hash).0 {
+                let j = p as usize;
+                count[j] -= 1;
+                if j != i {
+                    xor[j] ^= id;
+                    if count[j] == 1 {
+                        stack.push(j as u32);
+                    }
+                }
             }
         }
-        fps[i] = v;
+    }
+    drop(count);
+    if peeled != keys.len() {
+        return None;
+    }
+    // Fingerprints. A matched slot's value depends on the other two slots of
+    // its key, when those are matched too (an unmatched slot stays 0); the
+    // peeling order makes that dependency acyclic, so a depth-first walk with
+    // a "done" bit per slot fills them all.
+    let mut fps = vec![0u8; len];
+    let mut done = vec![0u8; len.div_ceil(8)];
+    let is_done = |d: &[u8], i: usize| d[i / 8] >> (i % 8) & 1 == 1;
+    for first in 0..len {
+        if xor[first] == 0 || is_done(&done, first) {
+            continue;
+        }
+        stack.push(first as u32);
+        while let Some(&top) = stack.last() {
+            let i = top as usize;
+            if is_done(&done, i) {
+                stack.pop();
+                continue;
+            }
+            let (pos, fp) = h.slots(mix(keys[xor[i] as usize - 1], h.seed));
+            let mut v = fp;
+            let mut waiting = false;
+            for p in pos {
+                let j = p as usize;
+                if j == i {
+                    continue;
+                }
+                if xor[j] != 0 && !is_done(&done, j) {
+                    stack.push(j as u32);
+                    waiting = true;
+                } else {
+                    v ^= fps[j];
+                }
+            }
+            if !waiting {
+                fps[i] = v;
+                done[i / 8] |= 1 << (i % 8);
+                stack.pop();
+            }
+        }
     }
     Some(fps)
 }

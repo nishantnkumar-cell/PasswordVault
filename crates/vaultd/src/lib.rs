@@ -10,6 +10,7 @@ pub mod daemon;
     target_os = "linux"
 ))]
 pub mod dbus;
+pub mod healthjob;
 pub use vault_hw as hw;
 #[cfg(all(feature = "logind", target_os = "linux"))]
 pub mod logind;

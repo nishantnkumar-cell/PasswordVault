@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vault_core::generator;
-use vault_core::health;
 use vault_core::item::{ItemData, ItemKind, ItemMerge, KeyData};
 use vault_core::origin::{Origin, may_fill};
 use vault_core::{
@@ -16,15 +15,15 @@ use vault_core::{
 };
 use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
-    AppApproval, BreachState, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING,
-    ClientScope, ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HealthItem,
-    HealthReport, HelperStatus, ImportFormat, ItemSummary, PageWarning, PasskeyRefusal,
-    PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo,
-    SyncInfo, UnlockMethod, UserVerification,
+    AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
+    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HelperStatus, ImportFormat,
+    ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle, QuickUnlockInfo, Request,
+    Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
 use crate::approve::{Approver, PairPrompt, PasskeyAnswer};
+use crate::healthjob::HealthJob;
 use crate::hw::Hardware;
 use crate::store::Store;
 use crate::sync::Folder;
@@ -2542,104 +2541,46 @@ impl Daemon {
         Ok(elsewhere.filter(|_| !here))
     }
 
-    /// `Request::Health`: the analysis runs here, on decrypted items, so
-    /// only ids and titles go back to the client (docs/design/vault-health.md).
-    fn health(&mut self) -> R<HealthReport> {
-        let mut logins: Vec<(ItemId, ItemData)> = Vec::new();
-        for (id, _) in self.all_ids()? {
-            let Ok(it) = self.item(&id) else { continue };
+    /// `Request::Health`, first half, all at once (used where the daemon lock
+    /// is held anyway). The server instead takes the pieces below in small
+    /// steps with the lock released in between (see `healthjob`).
+    pub fn begin_health(&mut self) -> R<HealthJob> {
+        let ids = self.health_ids()?;
+        let logins = self.health_logins(&ids)?;
+        Ok(HealthJob {
+            logins,
+            dir: self.health_dir(),
+        })
+    }
+
+    /// The ids of every item, to be decrypted in steps by [`Self::health_logins`].
+    pub fn health_ids(&mut self) -> R<Vec<ItemId>> {
+        Ok(self.all_ids()?.into_iter().map(|(id, _)| id).collect())
+    }
+
+    /// Decrypt those of `ids` that are logins not in the trash. Fails if the
+    /// vault has been locked meanwhile, so a report is never made from part
+    /// of the items. The result is `ItemData`, wiped when dropped; no other
+    /// copy of a password is made.
+    pub fn health_logins(&mut self, ids: &[ItemId]) -> R<Vec<(ItemId, ItemData)>> {
+        self.vault()?;
+        let mut logins = Vec::new();
+        for id in ids {
+            let Ok(it) = self.item(id) else { continue };
             if it.kind == ItemKind::Login {
-                logins.push((id, it));
+                logins.push((*id, it));
             }
         }
-        let changed: Vec<u64> = logins
-            .iter()
-            .map(|(_, it)| {
-                it.password_history()
-                    .first()
-                    .map_or(it.modified, |(t, _)| *t)
-            })
-            .collect();
-        let input: Vec<health::Login<'_>> = logins
-            .iter()
-            .zip(&changed)
-            .map(|((_, it), c)| health::Login {
-                title: &it.title,
-                password: &it.password,
-                changed: *c,
-                has_totp: it.totp.is_some(),
-                has_url: !it.urls.is_empty(),
-            })
-            .collect();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let r = health::analyze(&input, now, &mut |p, title| {
-            zxcvbn::zxcvbn(judged(p), &[title]).score() < zxcvbn::Score::Three
-        });
-        // The offline breach list: every lookup is a local file read; no
-        // password, hash or prefix leaves this process.
-        let dir = self.store.vault_path().parent().unwrap_or(Path::new("."));
-        let mut breached: Vec<usize> = Vec::new();
-        let breach = match crate::breach::open(dir) {
-            Ok(None) => BreachState::NotInstalled,
-            Err(e) => BreachState::Unusable(e),
-            Ok(Some(inst)) => {
-                let mut rng = vault_core::OsRandom;
-                let mut state = inst.state();
-                for (i, l) in input.iter().enumerate() {
-                    if l.password.is_empty() {
-                        continue;
-                    }
-                    match inst.checker.likely_breached(l.password, &mut rng) {
-                        Ok(true) => breached.push(i),
-                        Ok(false) => {}
-                        Err(e) => {
-                            state = BreachState::Unusable(e.to_string());
-                            breached.clear();
-                            break;
-                        }
-                    }
-                }
-                inst.drop_cache();
-                state
-            }
-        };
-        let twofa: Vec<usize> = logins
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, it))| {
-                it.totp.is_none()
-                    && it
-                        .urls
-                        .iter()
-                        .any(|u| vault_core::twofa::supports_totp(&u.url))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        drop(input);
-        let name = |i: &usize| HealthItem {
-            id: logins[*i].0,
-            title: logins[*i].1.title.clone(),
-            change_url: logins[*i]
-                .1
-                .urls
-                .first()
-                .and_then(|u| vault_core::twofa::change_password_url(&u.url)),
-        };
-        let list = |v: &[usize]| v.iter().map(name).collect::<Vec<_>>();
-        let report = HealthReport {
-            checked: u32::try_from(logins.len()).unwrap_or(u32::MAX),
-            reused: r.reused.iter().map(|g| list(g)).collect(),
-            weak: list(&r.weak),
-            old: list(&r.old),
-            no_code: list(&r.no_code),
-            breached: list(&breached),
-            twofa: list(&twofa),
-            breach,
-        };
-        // The decrypted items (ItemData is ZeroizeOnDrop) are wiped here.
-        Ok(report)
+        Ok(logins)
+    }
+
+    /// Where the breach list lives (next to the vault file).
+    pub fn health_dir(&self) -> PathBuf {
+        self.store
+            .vault_path()
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf()
     }
 
     fn summaries(&mut self, keep: impl Fn(&ItemData) -> bool) -> R<Vec<ItemSummary>> {
@@ -2990,7 +2931,7 @@ impl Daemon {
                 }
                 Ok(Response::Ok)
             }
-            Request::Health => Ok(Response::Health(self.health()?)),
+            Request::Health => Ok(Response::Health(self.begin_health()?.run())),
             Request::PasswordHistory { id } => {
                 let item = self.item(&id)?;
                 Ok(Response::History(
@@ -3439,7 +3380,7 @@ fn check_new_password(p: &str) -> R<()> {
 /// zxcvbn's cost grows much faster than the length (half a second for 100
 /// look-alike symbols), and the daemon answers nothing else meanwhile; 32
 /// characters take milliseconds and are plenty to tell a weak one.
-fn judged(p: &str) -> &str {
+pub(crate) fn judged(p: &str) -> &str {
     const MOST: usize = 32;
     p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
 }
