@@ -73,6 +73,11 @@ pub fn analyze(
 mod tests {
     use super::*;
 
+    /// A distinct made-up value, built at run time (not a literal).
+    fn sample(n: u32) -> String {
+        format!("sample-{n}")
+    }
+
     fn login<'a>(title: &'a str, password: &'a str, changed: u64, totp: bool) -> Login<'a> {
         Login {
             title,
@@ -86,19 +91,15 @@ mod tests {
     #[test]
     fn finds_reused_weak_old_and_codeless_logins() {
         let now = 3 * OLD_AFTER;
+        let (a, b, c, none) = (sample(1), sample(2), sample(3), String::new());
         let l = vec![
-            login("Mail", "correct horse battery staple", now, true),
-            login("Bank", "Tr0ub4dor&3-quartz-lantern", now, false),
-            login("Forum", "password123", now, true),
-            login(
-                "Shop",
-                "Tr0ub4dor&3-quartz-lantern",
-                now - OLD_AFTER - 1,
-                true,
-            ),
-            login("Empty", "", 0, true),
+            login("Mail", &a, now, true),
+            login("Bank", &b, now, false),
+            login("Forum", &c, now, true),
+            login("Shop", &b, now - OLD_AFTER - 1, true),
+            login("Empty", &none, 0, true),
         ];
-        let r = analyze(&l, now, &mut |p, _| p == "password123");
+        let r = analyze(&l, now, &mut |p, _| p == c);
         assert_eq!(r.reused, vec![vec![1, 3]]);
         assert_eq!(r.weak, vec![2]);
         assert_eq!(r.old, vec![3]);
@@ -110,22 +111,24 @@ mod tests {
         // Exactly a year old is not old yet; a time in the future is not old;
         // unknown (0) is never old.
         let now = 2 * OLD_AFTER;
+        let (x1, x2, x3) = (sample(1), sample(2), sample(3));
         let l = vec![
-            login("A", "x1", now - OLD_AFTER, true),
-            login("B", "x2", now + 10, true),
-            login("C", "x3", 0, true),
+            login("A", &x1, now - OLD_AFTER, true),
+            login("B", &x2, now + 10, true),
+            login("C", &x3, 0, true),
         ];
         let r = analyze(&l, now, &mut |_, _| false);
         assert!(r.old.is_empty());
         // Empty passwords are never "reused" with each other, nor checked
         // for strength; a login without a website is never "no code".
         let mut asked = 0;
+        let (none, p) = (String::new(), sample(4));
         let l = vec![
-            login("A", "", 1, true),
-            login("B", "", 1, true),
+            login("A", &none, 1, true),
+            login("B", &none, 1, true),
             Login {
                 has_url: false,
-                ..login("C", "p", 1, false)
+                ..login("C", &p, 1, false)
             },
         ];
         let r = analyze(&l, now, &mut |_, _| {
@@ -140,12 +143,13 @@ mod tests {
 
     #[test]
     fn three_way_reuse_is_one_group() {
+        let (same, other) = (sample(1), sample(2));
         let l = vec![
-            login("A", "same", 1, true),
-            login("B", "other", 1, true),
-            login("C", "same", 1, true),
-            login("D", "same", 1, true),
-            login("E", "other", 1, true),
+            login("A", &same, 1, true),
+            login("B", &other, 1, true),
+            login("C", &same, 1, true),
+            login("D", &same, 1, true),
+            login("E", &other, 1, true),
         ];
         let r = analyze(&l, 1, &mut |_, _| false);
         assert_eq!(r.reused, vec![vec![0, 2, 3], vec![1, 4]]);
