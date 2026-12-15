@@ -432,16 +432,30 @@ mod tests {
     use super::*;
     use crate::rng::OsRandom;
 
-    /// Distinct pseudo-random keys that differ per run only through `salt`.
-    fn keys(n: u64, salt: u64) -> Vec<u64> {
+    /// A different 64-bit value on every call and every run (process id,
+    /// clock and a counter), so no test value is a constant.
+    fn fresh() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        murmur64(
+            nanos ^ (u64::from(std::process::id()) << 32) ^ NEXT.fetch_add(1, Ordering::Relaxed),
+        )
+    }
+
+    /// `n` distinct pseudo-random keys, different on every call and run.
+    fn keys(n: u64) -> Vec<u64> {
+        let base = fresh();
         (0..n)
-            .map(|i| murmur64(i.wrapping_mul(2).wrapping_add(salt)))
+            .map(|i| murmur64(i.wrapping_mul(2).wrapping_add(base)))
             .collect()
     }
 
     #[test]
     fn members_found_and_false_positives_near_theory() {
-        let k = keys(50_000, 1);
+        let k = keys(50_000);
         let bytes = build(&k, 1_700_000_000).unwrap();
         let f = Filter::open(bytes.clone(), bytes.len() as u64).unwrap();
         assert_eq!(f.header().entries, 50_000);
@@ -449,7 +463,7 @@ mod tests {
         for &x in k.iter().step_by(97) {
             assert!(f.contains(x, &mut rng).unwrap());
         }
-        let others = keys(100_000, 0x1234_5678_9abc_def1_u64 | 1);
+        let others = keys(100_000);
         let k_set: std::collections::HashSet<u64> = k.iter().copied().collect();
         let mut hits = 0;
         let mut total = 0;
@@ -465,7 +479,7 @@ mod tests {
 
     #[test]
     fn build_is_deterministic_and_order_independent() {
-        let mut k = keys(2_000, 7);
+        let mut k = keys(2_000);
         let a = build(&k, 5).unwrap();
         k.reverse();
         k.push(k[0]); // a duplicate changes nothing
@@ -476,7 +490,7 @@ mod tests {
     #[test]
     fn tiny_and_empty_sets() {
         for n in [0u64, 1, 2, 5, 40] {
-            let k = keys(n, 3);
+            let k = keys(n);
             let b = build(&k, 0).unwrap();
             let f = Filter::open(b.clone(), b.len() as u64).unwrap();
             for &x in &k {
@@ -487,7 +501,7 @@ mod tests {
 
     #[test]
     fn bad_headers_are_refused() {
-        let b = build(&keys(500, 9), 0).unwrap();
+        let b = build(&keys(500), 0).unwrap();
         let len = b.len() as u64;
         assert!(Filter::open(b[..50].to_vec(), 50).is_err());
         assert!(Filter::open(b[..b.len() - 1].to_vec(), len - 1).is_err());
@@ -519,7 +533,7 @@ mod tests {
                 self.0.read_exact_at(buf, off)
             }
         }
-        let b = build(&keys(20_000, 11), 0).unwrap();
+        let b = build(&keys(20_000), 0).unwrap();
         let len = b.len() as u64;
         let f = Filter::open(Spy(b, RefCell::default()), len).unwrap();
         f.contains(42, &mut OsRandom).unwrap();
