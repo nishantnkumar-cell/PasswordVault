@@ -2186,12 +2186,16 @@ fn activity_log_records_what_happened_without_secrets() {
         seen,
         [
             ("unlock", true),
+            ("device-keys-made", true),
             ("unlock", false),
             ("lock", true),
             ("init", true)
         ]
     );
-    assert!(list.iter().all(|a| a.who == "cli" || a.who == "unpaired"));
+    assert!(
+        list.iter()
+            .all(|a| a.who == "cli" || a.who == "unpaired" || a.who == "vaultd")
+    );
     let log = std::fs::read_to_string(dir.path().join("activity.log"))
         .or_else(|_| {
             std::fs::read_dir(dir.path())
@@ -2989,4 +2993,72 @@ fn device_keys_are_made_once_and_follow_the_vault_key() {
     let renewed = read("device-key");
     assert_ne!(renewed, fake);
     assert_eq!(device_seed_info(&renewed).unwrap().hw_kind, HwKind::Tpm);
+}
+
+/// activity-log.md 5: unlocks, item reads and locks become signed, chained
+/// entries; they reach the vault with the write at lock; the viewer shows
+/// them as intact with the item's title; an export verifies, and an edited
+/// segment does not.
+#[test]
+fn activity_log_is_chained_signed_and_survives_a_lock() {
+    use vault_core::actlog::LogSegment;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    // Device keys, and so the log, start at the first unlock.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::GetItem { id });
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let Response::ActivityAll { vault_id, devices } = c.ok(Request::ActivityAll) else {
+        panic!("expected ActivityAll")
+    };
+    assert_eq!(devices.len(), 1);
+    let d = &devices[0];
+    assert!(d.own);
+    assert_eq!(d.status, "intact");
+    let words: Vec<&str> = d.entries.iter().map(|e| e.event.as_str()).collect();
+    assert_eq!(words, ["unlock", "item opened", "lock", "unlock"]);
+    let seqs: Vec<u64> = d.entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [0, 1, 2, 3]);
+    assert_eq!(d.entries[1].title.as_deref(), Some("Bank"));
+
+    // The same chain verifies from the stored records alone.
+    let key = vault_core::device::DevicePublic::from_bytes(d.key.as_ref().unwrap()).unwrap();
+    let segs: Vec<LogSegment> = d
+        .segments
+        .iter()
+        .map(|b| LogSegment::from_record(b).unwrap())
+        .collect();
+    let ok = vault_core::actlog::verify_device_log(
+        &vault_id,
+        d.device_id,
+        segs,
+        std::slice::from_ref(&key),
+    );
+    assert!(ok.bad.is_empty() && ok.gaps.is_empty());
+
+    // A changed entry breaks the signature.
+    let mut seg = LogSegment::from_record(&d.segments[0]).unwrap();
+    seg.entries[0].ok = !seg.entries[0].ok;
+    let bad = vault_core::actlog::verify_device_log(&vault_id, d.device_id, vec![seg], &[key]);
+    assert_eq!(bad.bad.len(), 1);
+
+    // The log survives a restart of the chain: the next entry carries on.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let Response::ActivityAll { devices, .. } = c.ok(Request::ActivityAll) else {
+        panic!("expected ActivityAll")
+    };
+    assert_eq!(devices[0].status, "intact");
+    assert_eq!(devices[0].entries.last().unwrap().seq, 5);
 }

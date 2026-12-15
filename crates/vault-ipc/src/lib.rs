@@ -449,6 +449,8 @@ pub enum Request {
     PasswordHistory { id: ItemId },
     /// The newest entries of the activity log. Answers with `Activity`.
     Activity { limit: u32 },
+    /// Every device's synced, signed activity log. Answers with `ActivityAll`.
+    ActivityAll,
     /// Give an OpenPGP key made by an older version hash, cipher and
     /// compression preferences (new self-signatures; same key). Answers with
     /// `PublicKey`, the updated certificate to hand out again.
@@ -730,6 +732,35 @@ pub struct CloudInfo {
     pub helper: Option<HelperStatus>,
 }
 
+/// One device's synced activity log (`Request::ActivityAll`).
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct DeviceLog {
+    pub device_id: u64,
+    /// Whether this is the device the daemon runs on.
+    pub own: bool,
+    /// `intact`, `gap`, `broken`, or `unverified` when no key is known.
+    pub status: String,
+    /// Oldest first.
+    pub entries: Vec<LogLine>,
+    /// The device's public key bytes, when known (for `--export`).
+    pub key: Option<Vec<u8>>,
+    /// The stored segment records, for `--export`.
+    pub segments: Vec<Vec<u8>>,
+}
+
+/// One entry of a device's synced log, as shown.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LogLine {
+    pub seq: u64,
+    pub time: u64,
+    pub event: String,
+    pub ok: bool,
+    pub item: Option<ItemId>,
+    /// The item's title now, if it still exists.
+    pub title: Option<String>,
+    pub client: String,
+}
+
 /// One line of the activity log (`Request::Activity`).
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ActivityEntry {
@@ -1002,6 +1033,11 @@ pub enum Response {
     History(Vec<(u64, Secret)>),
     /// The activity log, newest first.
     Activity(Vec<ActivityEntry>),
+    /// The synced activity log of every device (`Request::ActivityAll`).
+    ActivityAll {
+        vault_id: [u8; 16],
+        devices: Vec<DeviceLog>,
+    },
     /// Cloud sync settings and this device's access.
     Cloud(CloudInfo),
     /// This person's sharing card (`SharingIdentity`).

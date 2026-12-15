@@ -227,6 +227,11 @@ impl Store {
     }
 
     /// Last generation seen for this vault.
+    /// SHA-256 of the vault file as it is on disk now.
+    pub fn file_digest(&self) -> Option<[u8; 32]> {
+        self.read().ok().map(|b| Sha256::digest(b).into())
+    }
+
     pub fn last_generation(&self, vault_id: &[u8; 16]) -> u64 {
         self.load::<Generations>("generations")
             .0
