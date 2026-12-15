@@ -127,6 +127,21 @@ jobs:
           fi
           contrib/release/notes.sh "$section" > section.md
           test -s section.md || { echo "no \"## $section\" section in docs/release-notes.md" >&2; exit 1; }
+          # GitHub refuses a release description over 125,000 characters.
+          # A long section is cut at the last "###" heading that fits, and
+          # links to the full notes at this tag.
+          full="https://github.com/${{ github.repository }}/blob/v$version/docs/release-notes.md"
+          python3 - section.md "$full" <<'PY'
+          import sys
+          path, link = sys.argv[1], sys.argv[2]
+          text = open(path, encoding="utf-8").read()
+          budget = 115000
+          if len(text) > budget:
+              cut = text.rfind("\n### ", 0, budget)
+              text = text[: cut if cut > 0 else budget].rstrip() + (
+                  "\n\n**More changes are in the [full release notes](" + link + ").**\n")
+              open(path, "w", encoding="utf-8").write(text)
+          PY
           cat section.md >> notes.md
           # The Android app, when the release key was set (the android job).
           apk="secret-vault-$version-android.apk"

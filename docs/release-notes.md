@@ -147,6 +147,11 @@ to work yet.
   listing, and the iPhone and iPad app comes through TestFlight, not this page.
 - If you installed an Android build from a CI run before, uninstall it first:
   it is signed with a different key, so the release APK cannot update it.
+- **Long release pages:** GitHub limits a release description to 125,000
+  characters. When a beta's notes are longer, the Releases page now shows
+  the first part and ends with a link to the full notes in
+  `docs/release-notes.md` for that version, instead of the release failing
+  to publish. The downloads are the same on every platform.
 
 ### Cloud sync is post-quantum only
 
