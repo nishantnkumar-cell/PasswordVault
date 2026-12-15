@@ -66,6 +66,16 @@ impl RecoveryCode {
         &self.0
     }
 
+    /// [`RecoveryCode::encode`] with a prefix shown before the code (the
+    /// travel recovery code is shown as `T-...`).
+    pub(crate) fn encode_prefixed(prefix: &str, secret: &Key) -> RecoveryCode {
+        let code = RecoveryCode::encode(secret);
+        let mut out = Zeroizing::new(String::with_capacity(prefix.len() + code.0.len()));
+        out.push_str(prefix);
+        out.push_str(&code.0);
+        RecoveryCode(out)
+    }
+
     pub(crate) fn encode(secret: &Key) -> RecoveryCode {
         let mut raw = Zeroizing::new([0u8; RAW_LEN]);
         raw[..32].copy_from_slice(secret.as_bytes());
