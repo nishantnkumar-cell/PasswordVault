@@ -61,7 +61,7 @@ async function join(id: string, token: string, name = "Phone"): Promise<{ token:
 describe("the server", () => {
   it("exports only what the Workers runtime accepts", async () => {
     const mod = await import("../src/index.js");
-    expect(Object.keys(mod).sort()).toEqual(["Mailbox", "default"]);
+    expect(Object.keys(mod).sort()).toEqual(["Mailbox", "Send", "default"]);
   });
 
   it("says what it is to the owner only", async () => {

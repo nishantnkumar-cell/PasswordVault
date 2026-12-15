@@ -10,8 +10,12 @@ const ORIGIN = "https://sync.example.com";
 const ADMIN_KEY = "test-admin-key";
 
 const b64 = (b: Uint8Array) =>
-  btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+  btoa(Array.from({ length: Math.ceil(b.length / 8192) }, (_, i) => String.fromCharCode(...b.subarray(i * 8192, (i + 1) * 8192))).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const rand = (n: number) => {
+  const out = new Uint8Array(n);
+  for (let o = 0; o < n; o += 65536) crypto.getRandomValues(out.subarray(o, Math.min(n, o + 65536)));
+  return out;
+};
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha256hex = async (b: Uint8Array) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", b)));
 
@@ -78,7 +82,8 @@ async function make(
 const open = (sendId: string, proof: Uint8Array) =>
   call(`/s/${sendId}/open`, { method: "POST", body: JSON.stringify({ proof: b64(proof) }) });
 const info = async (sendId: string) => (await call(`/s/${sendId}/info`)).json() as Promise<any>;
-const stub = (sendId: string) => env.SEND.get(env.SEND.idFromName(sendId));
+const SEND = (env as unknown as { SEND: DurableObjectNamespace }).SEND;
+const stub = (sendId: string) => SEND.get(SEND.idFromName(sendId));
 const sql = <T>(sendId: string, f: (sql: SqlStorage) => T) => runInDurableObject(stub(sendId), (_o, st) => f(st.storage.sql));
 const count = (sendId: string, q: string) => sql(sendId, (s) => s.exec(q).one().n);
 

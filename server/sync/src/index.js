@@ -185,6 +185,8 @@ function sendHeader(blob) {
  * are the CSP hashes of the page's inline script and style.
  * @param {Response} res */
 function sendHeaders(res) {
+  // Answers from another object have immutable headers: copy first.
+  res = new Response(res.body, res);
   const h = res.headers;
   h.set("cache-control", "no-store");
   h.set("referrer-policy", "no-referrer");
@@ -486,7 +488,7 @@ export class Mailbox extends DurableObject {
       method: "POST",
       body: JSON.stringify({ expires: b.expires, views: b.views, open_hash: b.open_hash, blob: b.blob }),
     });
-    if (made.status !== 201) return made;
+    if (made.status !== 201) return new Response(made.body, made);
     this.sql.exec("INSERT INTO sends (id, created, expires) VALUES (?, ?, ?)", b.send_id, nowS, b.expires);
     return json({ send_id: b.send_id, expires: b.expires }, 201);
   }
