@@ -18,6 +18,16 @@ impl SecureRandom for OsRandom {
     }
 }
 
+/// Like [`array`], wiped when dropped, and filled in place so no plain copy
+/// is left on the stack.
+pub(crate) fn zarray<const N: usize>(
+    rng: &mut dyn SecureRandom,
+) -> Result<zeroize::Zeroizing<[u8; N]>, Error> {
+    let mut out = zeroize::Zeroizing::new([0u8; N]);
+    rng.fill(&mut out[..])?;
+    Ok(out)
+}
+
 pub(crate) fn array<const N: usize>(rng: &mut dyn SecureRandom) -> Result<[u8; N], Error> {
     let mut out = [0u8; N];
     rng.fill(&mut out)?;

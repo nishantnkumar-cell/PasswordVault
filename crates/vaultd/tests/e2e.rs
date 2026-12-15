@@ -3017,3 +3017,188 @@ fn open_with_password(path: &Path) -> vault_core::Vault {
         )
         .unwrap()
 }
+
+/// A password made for one test, so no test depends on a fixed secret.
+fn fresh_password() -> String {
+    let mut b = [0u8; 12];
+    vault_core::SecureRandom::fill(&mut vault_core::OsRandom, &mut b).unwrap();
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// One unlocked daemon on a fresh vault with its own password.
+fn fresh_daemon(dir: &Path) -> (C, String) {
+    let pass = fresh_password();
+    let mut c = C::new(&start(
+        dir,
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(&pass),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    (c, pass)
+}
+
+fn method(pass: &str) -> UnlockMethod {
+    UnlockMethod::Password { password: s(pass) }
+}
+
+fn relock(c: &mut C, pass: &str) {
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: method(pass),
+    });
+}
+
+/// A crash between any two writes of the device key's files must not
+/// replace the key (device-management.md 4.1): the registry identity (the
+/// device key's safety code) is the same afterwards.
+#[test]
+fn device_key_survives_crashes_between_its_writes() {
+    use vault_core::device::{HwKind, device_seed_info};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, pass) = fresh_daemon(dir.path());
+    let state = dir.path().join("state");
+    let read = |n: &str| std::fs::read(state.join(n)).unwrap();
+    let code = |c: &mut C| devices(c)[0].safety_code.clone();
+    relock(&mut c, &pass);
+    let k0 = read("device-key");
+    let my_code = code(&mut c);
+    let vault_path = dir.path().join("data/vault.svault");
+
+    // Window 1: the key file was written (claiming a TPM seal) but the kind
+    // was not: the key is kept and the kind catches up.
+    std::fs::write(state.join("device-hw"), [HwKind::None as u8]).unwrap();
+    relock(&mut c, &pass);
+    assert_eq!(read("device-key"), k0);
+    assert_eq!(read("device-hw"), [HwKind::Tpm as u8]);
+    assert_eq!(code(&mut c), my_code);
+    assert!(!state.join("device-key-old").exists());
+
+    // Window 2: the device key was sealed under the new vault key and the
+    // old file kept, but the vault file was not written yet.
+    let v0 = std::fs::read(&vault_path).unwrap();
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        unreachable!()
+    };
+    let pw_slot = slots.iter().find(|s| s.kind == "password").unwrap().id;
+    c.ok(Request::Revoke {
+        keep: vec![(pw_slot, method(&pass))],
+    });
+    let k1 = read("device-key");
+    assert_ne!(k1, k0);
+    // A finished save leaves no kept copy.
+    assert!(!state.join("device-key-prev").exists());
+    c.ok(Request::Lock);
+    std::fs::write(&vault_path, &v0).unwrap();
+    std::fs::write(state.join("device-key-prev"), &k0).unwrap();
+    c.ok(Request::Unlock {
+        method: method(&pass),
+    });
+    assert_eq!(read("device-key"), k0, "the kept copy is restored");
+    assert_eq!(code(&mut c), my_code);
+
+    // A file that nothing opens (sealed under a vault key that is gone, no
+    // kept copy) is replaced, and the old file is kept aside, not lost.
+    let bad = k1.clone();
+    c.ok(Request::Lock);
+    std::fs::write(state.join("device-key"), &bad).unwrap();
+    std::fs::remove_file(state.join("device-key-prev")).unwrap();
+    c.ok(Request::Unlock {
+        method: method(&pass),
+    });
+    assert_ne!(read("device-key"), bad);
+    assert_eq!(read("device-key-old"), bad);
+    assert_ne!(code(&mut c), my_code);
+    let k2 = read("device-key");
+
+    // A key file of another vault is not overwritten: it is kept under that
+    // vault's name, and this vault's own comes back when it is there.
+    let other_dir = tempfile::tempdir().unwrap();
+    let (mut o, other_pass) = fresh_daemon(other_dir.path());
+    relock(&mut o, &other_pass);
+    let ko = std::fs::read(other_dir.path().join("state/device-key")).unwrap();
+    let other_id = device_seed_info(&ko).unwrap().vault_id.unwrap();
+    let mine_id = device_seed_info(&k2).unwrap().vault_id.unwrap();
+    let hex = |id: [u8; 16]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    c.ok(Request::Lock);
+    std::fs::write(state.join("device-key"), &ko).unwrap();
+    c.ok(Request::Unlock {
+        method: method(&pass),
+    });
+    assert_eq!(read(&format!("device-key-v{}", hex(other_id))), ko);
+    c.ok(Request::Lock);
+    std::fs::write(state.join(format!("device-key-v{}", hex(mine_id))), &k2).unwrap();
+    std::fs::write(
+        state.join(format!("device-hw-v{}", hex(mine_id))),
+        [HwKind::Tpm as u8],
+    )
+    .unwrap();
+    std::fs::write(state.join("device-key"), &ko).unwrap();
+    c.ok(Request::Unlock {
+        method: method(&pass),
+    });
+    assert_eq!(read("device-key"), k2, "this vault's own key is restored");
+}
+
+/// A device key at the top of the epoch range is refused, not wrapped, and a
+/// junk setting cannot hide real devices.
+#[test]
+fn registry_limits_epochs_and_junk() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, pass) = fresh_daemon(dir.path());
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, &pass);
+    let mine = devices(&mut a);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].warning, None);
+
+    // An epoch at the limit: the next record is refused, no panic or wrap.
+    let state = dir.path().join("state");
+    std::fs::write(state.join("registry-epoch"), u64::MAX.to_le_bytes()).unwrap();
+    a.err(Request::DeviceRename {
+        name: "Renamed".into(),
+    });
+    std::fs::write(state.join("registry-epoch"), 0u64.to_le_bytes()).unwrap();
+
+    // 300 junk settings that sort before every real device do not hide it.
+    let parsed = vault_core::ParsedVault::parse(&std::fs::read(&synced).unwrap()).unwrap();
+    let slot = parsed
+        .slots()
+        .find(|s| matches!(s.factor, vault_core::Factor::PasswordOnly))
+        .unwrap()
+        .id;
+    let mut v = parsed
+        .unlock(
+            &slot,
+            &vault_core::Unlock::Password {
+                password: &pass,
+                hw_key: None,
+            },
+        )
+        .unwrap();
+    for i in 0..300u32 {
+        v.set_setting(&format!("device/{i:016x}"), Some(&[7u8; 40]))
+            .unwrap();
+    }
+    std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
+    sync_now(&mut a);
+    let listed = devices(&mut a);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].this_device);
+
+    // A record older than one seen before is shown with a warning.
+    let mut seen = Vec::new();
+    seen.extend_from_slice(&listed[0].id.to_le_bytes());
+    seen.extend_from_slice(&5u64.to_le_bytes());
+    seen.extend_from_slice(&[0u8; 32]);
+    std::fs::write(state.join("registry-seen"), seen).unwrap();
+    let warned = devices(&mut a);
+    assert!(warned[0].warning.is_some(), "{warned:?}");
+}

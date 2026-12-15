@@ -148,13 +148,11 @@ pub struct StandbyPublic {
 impl DeviceKey {
     /// A new random device key.
     pub fn generate(rng: &mut dyn SecureRandom) -> Result<DeviceKey, Error> {
-        Ok(DeviceKey::from_seed(rng::array(rng)?))
+        Ok(DeviceKey::from_seed(rng::zarray(rng)?))
     }
 
-    pub(crate) fn from_seed(seed: [u8; 32]) -> DeviceKey {
-        DeviceKey {
-            seed: Zeroizing::new(seed),
-        }
+    pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> DeviceKey {
+        DeviceKey { seed }
     }
 
     pub(crate) fn kem(&self) -> XWingSecret {
@@ -205,7 +203,7 @@ impl StandbyKey {
     /// A new random standby key.
     pub fn generate(rng: &mut dyn SecureRandom) -> Result<StandbyKey, Error> {
         Ok(StandbyKey {
-            seed: Zeroizing::new(rng::array(rng)?),
+            seed: rng::zarray(rng)?,
         })
     }
 
@@ -587,7 +585,7 @@ mod tests {
     #[test]
     fn keys_are_separate_from_identities_and_each_other() {
         let seed = [42u8; 32];
-        let d = DeviceKey::from_seed(seed);
+        let d = DeviceKey::from_seed(Zeroizing::new(seed));
         let s = StandbyKey {
             seed: Zeroizing::new(seed),
         };
@@ -615,7 +613,7 @@ mod tests {
     /// Pinned: a change here is a change of every device's keys.
     #[test]
     fn known_answers() {
-        let d = DeviceKey::from_seed([1; 32]).public();
+        let d = DeviceKey::from_seed(Zeroizing::new([1; 32])).public();
         let s = StandbyKey {
             seed: Zeroizing::new([2; 32]),
         }
@@ -623,7 +621,7 @@ mod tests {
         assert_eq!(hex(&d.fingerprint()), DEVICE_FP);
         assert_eq!(hex(&s.fingerprint()), STANDBY_FP);
         // Deterministic ML-DSA and Ed25519: the signature is fixed too.
-        let sig = DeviceKey::from_seed([1; 32])
+        let sig = DeviceKey::from_seed(Zeroizing::new([1; 32]))
             .sign_for(SignContext::Device, b"record")
             .unwrap();
         assert_eq!(hex(&Sha256::digest(&sig)), DEVICE_SIG_SHA256);
@@ -644,7 +642,7 @@ mod tests {
 
     #[test]
     fn contexts_are_limited() {
-        let d = DeviceKey::from_seed([3; 32]);
+        let d = DeviceKey::from_seed(Zeroizing::new([3; 32]));
         let s = StandbyKey {
             seed: Zeroizing::new([4; 32]),
         };
@@ -745,7 +743,7 @@ mod tests {
 
     #[test]
     fn device_key_receives_boxes() {
-        let d = DeviceKey::from_seed([5; 32]);
+        let d = DeviceKey::from_seed(Zeroizing::new([5; 32]));
         let dp = d.public();
         let bind = xbox::Bind {
             recipient_fp: dp.fingerprint(),
@@ -767,7 +765,7 @@ mod tests {
                 .as_slice(),
             b"key"
         );
-        let other = DeviceKey::from_seed([6; 32]);
+        let other = DeviceKey::from_seed(Zeroizing::new([6; 32]));
         assert!(
             other
                 .open_box(xbox::Purpose::TravelRestore, &bind, b"", &b, None)

@@ -285,6 +285,11 @@ impl Store {
         fs::read(self.state_dir.join(name)).ok()
     }
 
+    /// Remove a raw state file (a missing one is fine).
+    pub fn remove_state(&self, name: &str) {
+        let _ = fs::remove_file(self.state_dir.join(name));
+    }
+
     /// Write a raw state file atomically, readable only by this user.
     pub fn write_state(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.state_dir.join(name);

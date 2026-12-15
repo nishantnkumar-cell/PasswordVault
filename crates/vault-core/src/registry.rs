@@ -16,6 +16,13 @@ pub const SETTING_PREFIX: &str = "device/";
 pub const MAX_NAME: usize = 64;
 /// Most slots a device may list as its own.
 pub const MAX_LOCAL_SLOTS: usize = 16;
+/// Highest key epoch a record may carry. It is also the range of the signal
+/// frame's `key_epoch` (a `u32`, signal.rs), so the two always agree, and it
+/// leaves no way to wrap or overflow by counting up: a record above it is
+/// refused, and a device that reaches it stops replacing keys.
+pub const MAX_KEY_EPOCH: u64 = u32::MAX as u64;
+/// Most devices a reader remembers a highest epoch for ([`Seen`]).
+pub const MAX_SEEN: usize = 1024;
 
 /// The operating system a device runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +160,7 @@ impl DeviceRecord {
                 .as_ref()
                 .is_some_and(|c| c.len() != 16 || !c.bytes().all(|b| b.is_ascii_hexdigit()))
             || !self.last_seen.is_multiple_of(86_400)
+            || self.key_epoch > MAX_KEY_EPOCH
         {
             return Err(Error::Malformed);
         }
@@ -220,10 +228,133 @@ impl DeviceRecord {
     }
 }
 
+/// Whether `name` has the shape of a registry setting name
+/// (`device/` and 16 lower-case hex digits). A cheap test, run before the
+/// signature is checked.
+pub fn name_shape_ok(name: &str) -> bool {
+    name.strip_prefix(SETTING_PREFIX).is_some_and(|h| {
+        h.len() == 16
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// The epoch for a device's next record. `filed` is the epoch of the record
+/// this device itself signed under its id (if any) and whether its keys are
+/// still the ones in it; `seen` is the highest epoch it ever published or
+/// saw under its id. The epoch only goes up, and `None` means it cannot (it
+/// would pass [`MAX_KEY_EPOCH`]): no wrapping, no panic.
+pub fn next_epoch(filed: Option<(u64, bool)>, seen: u64) -> Option<u64> {
+    let seen = seen.max(filed.map_or(0, |f| f.0));
+    let n = match filed {
+        None if seen == 0 => 0,
+        Some((epoch, true)) => epoch.max(seen),
+        _ => seen.checked_add(1)?,
+    };
+    (n <= MAX_KEY_EPOCH).then_some(n)
+}
+
+/// What a device lists as its own that nothing else lays claim to: the
+/// record is whatever its signer says, so a device could list another
+/// device's slots or server id, and a revoke of the first (design 4.2 steps
+/// 3 and 4) must not delete them. Anything also listed by another record is
+/// contested and left out. Returns nothing for an id with no record.
+pub fn owned_claims(target: u64, records: &[DeviceRecord]) -> (Vec<[u8; 16]>, Option<String>) {
+    let Some(t) = records.iter().find(|r| r.device_id == target) else {
+        return (Vec::new(), None);
+    };
+    let others = || records.iter().filter(|r| r.device_id != target);
+    let slots = t
+        .local_slots
+        .iter()
+        .filter(|s| !others().any(|o| o.local_slots.contains(s)))
+        .copied()
+        .collect();
+    let cloud = t.cloud_device.clone().filter(|c| {
+        !others().any(|o| {
+            o.cloud_device
+                .as_ref()
+                .is_some_and(|x| x.eq_ignore_ascii_case(c))
+        })
+    });
+    (slots, cloud)
+}
+
+/// How a record compares with what this reader saw before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// New, newer, or the same.
+    Fine,
+    /// An older epoch than one seen before: an old record filed again.
+    RolledBack,
+    /// The same epoch under a different device key.
+    KeyChanged,
+}
+
+/// The highest key epoch each reader has seen per device id, with the key
+/// fingerprint it came with. Records carry no vault id and no chain, so
+/// without this a reader would accept any old record of a device filed
+/// again (trust on first use; docs/threat-model.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen(std::collections::BTreeMap<u64, (u64, [u8; 32])>);
+
+impl Seen {
+    /// Decode a saved table; anything malformed is an empty table.
+    pub fn from_bytes(b: &[u8]) -> Seen {
+        if !b.len().is_multiple_of(48) || b.len() / 48 > MAX_SEEN {
+            return Seen::default();
+        }
+        Seen(
+            b.as_chunks::<48>()
+                .0
+                .iter()
+                .map(|c| {
+                    let id = u64::from_le_bytes(c[..8].try_into().expect("8"));
+                    let ep = u64::from_le_bytes(c[8..16].try_into().expect("8"));
+                    (id, (ep, c[16..].try_into().expect("32")))
+                })
+                .collect(),
+        )
+    }
+
+    /// The saved form.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(self.0.len() * 48);
+        for (id, (ep, fp)) in &self.0 {
+            v.extend_from_slice(&id.to_le_bytes());
+            v.extend_from_slice(&ep.to_le_bytes());
+            v.extend_from_slice(fp);
+        }
+        v
+    }
+
+    /// Compare a verified record with the table and take it in if it is
+    /// newer. A flagged record does not change the table.
+    pub fn observe(&mut self, r: &DeviceRecord) -> Standing {
+        let fp = r.device_pub.fingerprint();
+        match self.0.get(&r.device_id).copied() {
+            None => {
+                if self.0.len() < MAX_SEEN {
+                    self.0.insert(r.device_id, (r.key_epoch, fp));
+                }
+                Standing::Fine
+            }
+            Some((ep, _)) if r.key_epoch > ep => {
+                self.0.insert(r.device_id, (r.key_epoch, fp));
+                Standing::Fine
+            }
+            Some((ep, _)) if r.key_epoch < ep => Standing::RolledBack,
+            Some((_, f)) if f == fp => Standing::Fine,
+            Some(_) => Standing::KeyChanged,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::device::StandbyKey;
+    use crate::rng::SecureRandom;
     use crate::tests::TestRng;
 
     fn record(d: &DeviceKey, s: &StandbyKey) -> DeviceRecord {
@@ -343,5 +474,111 @@ mod tests {
         }
         assert!(DeviceRecord::open(&setting_name(0x1234), b"junk").is_err());
         assert!(DeviceRecord::open(&setting_name(0x1234), &[]).is_err());
+    }
+
+    #[test]
+    fn absurd_epochs_are_refused_and_never_wrap() {
+        let mut rng = TestRng(3);
+        let (d, s) = (
+            DeviceKey::generate(&mut rng).unwrap(),
+            StandbyKey::generate(&mut rng).unwrap(),
+        );
+        for e in [u64::MAX, u64::MAX - 1, MAX_KEY_EPOCH + 1] {
+            let r = DeviceRecord {
+                key_epoch: e,
+                ..record(&d, &s)
+            };
+            assert!(r.sign(&d).is_err(), "{e}");
+            // Even a record signed outside this code is not listed.
+            let mut u = r.unsigned();
+            u.key_epoch = e;
+            let rec = format::encode(&u);
+            let sig = d.sign_for(SignContext::Device, &rec).unwrap();
+            let v = format::encode(&Signed { record: rec, sig });
+            assert!(
+                DeviceRecord::open(&setting_name(0x1234), &v).is_err(),
+                "{e}"
+            );
+            // And counting up from it neither panics nor wraps.
+            assert_eq!(next_epoch(None, e), None);
+            assert_eq!(next_epoch(Some((0, false)), e), None);
+            assert_eq!(next_epoch(Some((e, true)), 0), None);
+        }
+        let top = DeviceRecord {
+            key_epoch: MAX_KEY_EPOCH,
+            ..record(&d, &s)
+        };
+        assert!(top.sign(&d).is_ok());
+        assert_eq!(next_epoch(Some((MAX_KEY_EPOCH, false)), 0), None);
+        assert_eq!(next_epoch(None, 0), Some(0));
+        assert_eq!(next_epoch(None, 4), Some(5));
+        assert_eq!(next_epoch(Some((2, true)), 7), Some(7));
+        assert_eq!(next_epoch(Some((2, false)), 2), Some(3));
+    }
+
+    #[test]
+    fn a_device_cannot_claim_anothers_slots_or_server_id() {
+        let mut rng = TestRng(4);
+        let (d, s) = (
+            DeviceKey::generate(&mut rng).unwrap(),
+            StandbyKey::generate(&mut rng).unwrap(),
+        );
+        let (mut slot, mut other_slot) = ([0u8; 16], [0u8; 16]);
+        crate::rng::OsRandom.fill(&mut slot).unwrap();
+        crate::rng::OsRandom.fill(&mut other_slot).unwrap();
+        let victim = DeviceRecord {
+            device_id: 1,
+            cloud_device: Some("00112233aabbccdd".into()),
+            local_slots: vec![slot],
+            ..record(&d, &s)
+        };
+        let liar = DeviceRecord {
+            device_id: 2,
+            cloud_device: Some("00112233AABBCCDD".into()),
+            local_slots: vec![slot, other_slot],
+            ..record(&d, &s)
+        };
+        let all = [victim.clone(), liar.clone()];
+        // Contested: neither can have it deleted by the other's revoke.
+        assert_eq!(owned_claims(2, &all), (vec![other_slot], None));
+        assert_eq!(owned_claims(1, &all), (Vec::new(), None));
+        // Alone, a device owns what it lists.
+        assert_eq!(
+            owned_claims(1, &all[..1]),
+            (vec![slot], Some("00112233aabbccdd".into()))
+        );
+        assert_eq!(owned_claims(9, &all), (Vec::new(), None));
+    }
+
+    #[test]
+    fn readers_flag_rolled_back_and_swapped_records() {
+        let mut rng = TestRng(9);
+        let (d, s) = (
+            DeviceKey::generate(&mut rng).unwrap(),
+            StandbyKey::generate(&mut rng).unwrap(),
+        );
+        let d2 = DeviceKey::generate(&mut rng).unwrap();
+        let r1 = DeviceRecord {
+            key_epoch: 1,
+            ..record(&d, &s)
+        };
+        let r2 = DeviceRecord {
+            key_epoch: 2,
+            device_pub: d2.public(),
+            ..record(&d, &s)
+        };
+        let mut seen = Seen::default();
+        assert_eq!(seen.observe(&r1), Standing::Fine);
+        assert_eq!(seen.observe(&r1), Standing::Fine);
+        assert_eq!(seen.observe(&r2), Standing::Fine);
+        assert_eq!(seen.observe(&r1), Standing::RolledBack);
+        let swapped = DeviceRecord {
+            device_pub: d.public(),
+            ..r2.clone()
+        };
+        assert_eq!(seen.observe(&swapped), Standing::KeyChanged);
+        assert_eq!(seen.observe(&r2), Standing::Fine);
+        assert_eq!(Seen::from_bytes(&seen.to_bytes()), seen);
+        assert_eq!(Seen::from_bytes(b"junk"), Seen::default());
     }
 }

@@ -88,7 +88,7 @@ pub struct Signal {
     /// What it asks for.
     pub kind: Kind,
     /// The issuer's registry key epoch.
-    pub key_epoch: u32,
+    pub key_epoch: u32, // at most registry::MAX_KEY_EPOCH, so the two agree
     /// Kind-specific body, at most [`MAX_BODY`] bytes.
     pub body: Vec<u8>,
 }

@@ -765,6 +765,9 @@ pub struct DeviceInfo {
     pub key_epoch: u64,
     /// This is the device answering.
     pub this_device: bool,
+    /// Set when the record looks put back or swapped (an older epoch than
+    /// seen before, or another key at the same epoch).
+    pub warning: Option<String>,
 }
 
 /// An item in the trash (`Request::ListTrash`).
