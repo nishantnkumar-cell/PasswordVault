@@ -20,12 +20,54 @@ The credentials here belong to websites and are kept inside the vault.
 | Signature counter | Always 0: copies on several devices cannot share one |
 | Flags | Backup eligible and backed up, because the vault syncs |
 | Discoverable | Every credential, so sign-in without typing a username works |
-| Not yet | Extensions (PRF, largeBlob), related origin requests, requests from cross-origin frames, import and export between password managers |
+| Android only | PRF, largeBlob, related origin requests, Digital Asset Links, the privileged-browser list (below) |
+| Both phones | Import and export of the Credential Exchange Format (CXF) file, in the shared Rust core (`passkeys_import_cxf`, `passkeys_export_cxf`) |
+| Not yet | iPhone and iPad extensions, requests from cross-origin frames, the system's own CXF transfer screens (Android and iOS "import from another password manager") |
 
 The signing code is a small module on the `p256` crate the SSH agent already
 uses. `passkey-authenticator` (1Password, 0.5.0) was considered: it needs an
 older second copy of `p256` and adds a CBOR/COSE stack for what is two fixed
 structures here.
+
+## Extensions, origins and moving passkeys (phones)
+
+All of this is ES256 and **not quantum-safe**, like the rest of this page.
+
+- **PRF**: the salt is hashed as WebAuthn prescribes (`SHA-256("WebAuthn PRF" || 0x00 || salt)`)
+  and keyed with a per-passkey secret, `HKDF-SHA256(private key, "secret-vault/passkey/prf/v1/credRandom")`
+  (HMAC-SHA256, as in CTAP `hmac-secret`). It is stable and the same on every
+  device that holds the passkey, with no change to the vault format. The
+  per-passkey secret is derived, not random as in a hardware key, so values
+  differ from what another authenticator would give for the same passkey.
+- **largeBlob**: up to 4096 bytes kept as a hidden field named `largeBlob` on
+  the passkey item, so it syncs. Reading and writing are answered through
+  Credential Manager's `largeBlob` result.
+- **Digital Asset Links**: before an Android app makes or uses a passkey for a
+  website, the website's `https://<site>/.well-known/assetlinks.json` must list
+  the app's package and all its signing certificates under
+  `delegate_permission/common.get_login_creds`. Without it the request is
+  refused (it used to be accepted).
+- **Which browsers may name a page**: Android gives a page's origin only to
+  apps the provider trusts. A bundled copy of Google's list of privileged
+  apps (release signatures only, `res/raw/privileged_apps.json`) is passed to
+  `getOrigin`. A release build refuses other browsers; a debug build trusts any
+  caller Android lets set an origin, for testing. The list is a snapshot: new
+  browsers appear only with an app update.
+- **Related origin requests**: a page on another site may use a relying party
+  when `https://<rpId>/.well-known/webauthn` lists its origin (at most five
+  registrable-domain labels count, HTTPS, no redirects). Implemented in
+  `related_origin_allowed` and tested on the Rust side.
+- **CXF**: export writes every passkey into a Credential Exchange Format 1.x
+  file (`passkey` credentials, PKCS#8 key). The file holds the keys in plain
+  text; the apps must say so and tell the person to delete it. Import keeps
+  only ES256 keys, skips what it cannot read, and ignores credential IDs the
+  vault already has.
+
+**What has not been tried**: PRF and largeBlob from a third-party provider
+depend on the browser passing the extension through Credential Manager;
+Chrome's support has changed between releases and was not checked on a phone
+here. The iPhone has none of these; the CXF functions are in the shared core
+but have no screen yet on either phone.
 
 ## Storage
 
@@ -118,7 +160,8 @@ relying party before signing, and saves a new passkey before answering.
 
 - A passkey in a synced vault is as safe as the vault: whoever can unlock it
   can sign in.
-- Passkeys cannot yet be moved to or from another password manager. Keep a
-  second way into important accounts.
+- Moving passkeys to or from another password manager works only through a
+  CXF file (shared core; no phone screen yet). Keep a second way into
+  important accounts.
 
 The threats are listed in [threat-model.md](threat-model.md#a9-websites-passkeys).

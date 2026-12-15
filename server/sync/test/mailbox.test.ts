@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_TICKETS = 5;
 const MAX_WRITES_PER_MINUTE = 60;
-const REVISION = 2;
+const REVISION = 4;
 
 const ORIGIN = "https://sync.example.com";
 const BASE = `${ORIGIN}/v1/m/`;
@@ -64,22 +64,37 @@ describe("the server", () => {
     expect(Object.keys(mod).sort()).toEqual(["Mailbox", "default"]);
   });
 
-  it("says what it is", async () => {
-    const r = await exports.default.fetch(new Request(`${ORIGIN}/`));
+  it("says what it is to the owner only", async () => {
+    const r = await exports.default.fetch(new Request(`${ORIGIN}/`, { headers: { "x-admin-key": ADMIN_KEY } }));
     expect(await r.json()).toEqual({ service: "secret-vault-sync", api: 1, revision: REVISION });
-    const page = await exports.default.fetch(new Request(`${ORIGIN}/join`));
-    expect(await page.text()).toContain("Join a Secret Vault");
   });
 
-  it("serves the certificate authority of a self-hosted server", async () => {
-    const r = await exports.default.fetch(new Request(`${ORIGIN}/ca.pem`));
+  it("gives a stranger the same empty answer to everything", async () => {
+    const { id } = await create();
+    const headers = { "x-admin-key": "wrong", authorization: `Bearer ${randomToken()}` };
+    for (const [method, path] of [
+      ["GET", "/"], ["POST", "/v1"], ["GET", "/join"], ["GET", "/nope"], ["GET", "/ca.pem"], ["GET", "/ca.pem?fp=wrong"],
+      ["GET", "/v1/m/NOT-HEX"], ["GET", `/v1/m/${id}`], ["POST", `/v1/m/${id}`], ["GET", `/v1/m/${id}/watch`], ["GET", `/v1/m/${randomId()}`],
+    ]) {
+      const r = await exports.default.fetch(new Request(`${ORIGIN}${path}`, { method, headers }));
+      expect(r.status, `${method} ${path}`).toBe(404);
+      expect(await r.text(), `${method} ${path}`).toBe("");
+      expect([...r.headers.keys()], `${method} ${path}`).toEqual(["cache-control"]);
+    }
+  });
+
+  it("serves the certificate authority of a self-hosted server, to someone with its fingerprint", async () => {
+    // The fingerprint of the test certificate, whose body is "test" in base64.
+    const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(atob("test"), (c) => c.charCodeAt(0)));
+    const fp = btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const r = await exports.default.fetch(new Request(`${ORIGIN}/ca.pem?fp=${fp}`));
     expect(r.status).toBe(200);
     expect(await r.text()).toBe("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n");
   });
 
   it("refuses plain http", async () => {
     const r = await exports.default.fetch(new Request("http://sync.example.com/v1"));
-    expect(r.status).toBe(400);
+    expect(r.status).toBe(404);
   });
 });
 
@@ -87,8 +102,8 @@ describe("creating a mailbox", () => {
   it("needs the admin key", async () => {
     const token = randomToken();
     const id = randomId();
-    expect((await call(id, { method: "POST", token })).status).toBe(403);
-    expect((await call(id, { method: "POST", token, headers: { "x-admin-key": "wrong" } })).status).toBe(403);
+    expect((await call(id, { method: "POST", token })).status).toBe(404);
+    expect((await call(id, { method: "POST", token, headers: { "x-admin-key": "wrong" } })).status).toBe(404);
   });
 
   it("starts empty and refuses a second create and bad ids or tokens", async () => {
@@ -98,8 +113,8 @@ describe("creating a mailbox", () => {
     expect(empty.headers.get("etag")).toBe('"0"');
     const again = await call(id, { method: "POST", token, headers: { "x-admin-key": ADMIN_KEY } });
     expect(again.status).toBe(409);
-    expect((await call("NOT-HEX", { token })).status).toBe(400);
-    expect((await call(id, { token: "short" })).status).toBe(401);
+    expect((await call("NOT-HEX", { token })).status).toBe(404);
+    expect((await call(id, { token: "short" })).status).toBe(404);
   });
 });
 
@@ -115,10 +130,25 @@ describe("reading and writing", () => {
     expect(same.status).toBe(304);
   });
 
+  it("marks only answers to an accepted token as authenticated", async () => {
+    const A = "x-vault-authenticated";
+    const { id, token } = await create();
+    expect((await call(id, { token })).headers.get(A)).toBe("1");
+    expect((await call(id, { method: "PATCH", token })).headers.get(A)).toBe("1");
+    expect((await call(id, { token: randomToken() })).headers.get(A)).toBeNull();
+    expect((await call(randomId(), { token: randomToken() })).headers.get(A)).toBeNull();
+    const fake = { authorization: "Bearer x" };
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/ca.pem`, { headers: fake }))).headers.get(A)).toBeNull();
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/nope`, { headers: fake }))).headers.get(A)).toBeNull();
+    expect((await exports.default.fetch(new Request(`${ORIGIN}/`, { headers: fake }))).headers.get(A)).toBeNull();
+    const noKey = await call(randomId(), { method: "POST", token: randomToken() });
+    expect(noKey.headers.get(A)).toBeNull();
+  });
+
   it("answers a wrong token and an unknown mailbox the same way", async () => {
     const { id } = await create();
-    expect((await call(id, { token: randomToken() })).status).toBe(401);
-    expect((await call(randomId(), { token: randomToken() })).status).toBe(401);
+    expect((await call(id, { token: randomToken() })).status).toBe(404);
+    expect((await call(randomId(), { token: randomToken() })).status).toBe(404);
   });
 
   it("saves only on top of the version the client merged from", async () => {
@@ -188,12 +218,12 @@ describe("devices", () => {
     const first = await call(`${id}/join`, { method: "POST", token: randomToken(), headers: { "x-ticket": ticket } });
     expect(first.status).toBe(201);
     const second = await call(`${id}/join`, { method: "POST", token: randomToken(), headers: { "x-ticket": ticket } });
-    expect(second.status).toBe(401);
+    expect(second.status).toBe(404);
     const madeUp = await call(`${id}/join`, { method: "POST", token: randomToken(), headers: { "x-ticket": randomToken() } });
-    expect(madeUp.status).toBe(401);
-    expect((await call(`${id}/join`, { method: "POST", token: randomToken() })).status).toBe(400);
+    expect(madeUp.status).toBe(404);
+    expect((await call(`${id}/join`, { method: "POST", token: randomToken() })).status).toBe(404);
     // Only a device can ask for a ticket.
-    expect((await call(`${id}/tickets`, { method: "POST", token: randomToken() })).status).toBe(401);
+    expect((await call(`${id}/tickets`, { method: "POST", token: randomToken() })).status).toBe(404);
   });
 
   it("limits unused tickets", async () => {
@@ -209,14 +239,14 @@ describe("devices", () => {
     const phone = await join(id, token);
     expect((await call(`${id}/devices/zz`, { method: "DELETE", token })).status).toBe(400);
     expect((await call(`${id}/devices/${phone.device}`, { method: "DELETE", token })).status).toBe(204);
-    expect((await call(id, { token: phone.token })).status).toBe(401);
+    expect((await call(id, { token: phone.token })).status).toBe(404);
     expect((await call(id, { token })).status).toBe(200);
   });
 
   it("delete removes the mailbox", async () => {
     const { id, token } = await create();
     expect((await call(id, { method: "DELETE", token })).status).toBe(204);
-    expect((await call(id, { token })).status).toBe(401);
+    expect((await call(id, { token })).status).toBe(404);
   });
 });
 
@@ -254,6 +284,6 @@ describe("watching for changes", () => {
   it("needs a WebSocket upgrade and a valid token", async () => {
     const { id, token } = await create();
     expect((await call(`${id}/watch`, { token })).status).toBe(426);
-    expect((await call(`${id}/watch`, { token: randomToken(), headers: { upgrade: "websocket" } })).status).toBe(401);
+    expect((await call(`${id}/watch`, { token: randomToken(), headers: { upgrade: "websocket" } })).status).toBe(404);
   });
 });

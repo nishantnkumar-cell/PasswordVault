@@ -23,9 +23,11 @@ struct SecretVaultApp: App {
         .onChange(of: phase) { _, now in
             switch now {
             case .background:
+                vault.setForeground(false)
                 hiddenAt = Date()
                 if Prefs.autoLockSeconds == 0 { vault.lock() }
             case .active:
+                vault.setForeground(true)
                 if let t = hiddenAt, Date().timeIntervalSince(t) >= Double(Prefs.autoLockSeconds) {
                     vault.lock()
                 } else if vault.isUnlocked {

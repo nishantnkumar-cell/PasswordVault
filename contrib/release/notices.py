@@ -34,6 +34,9 @@ STANDARD = ("Apache-2.0", "MIT", "BSD-3-Clause", "BSL-1.0", "MPL-2.0")
 # The workspace member the phone apps are built from; it is not part of the
 # desktop downloads.
 PHONE = {"vault-mobile"}
+# Built only into the Docker sync server image (server/sync), not shipped
+# with the programs or the phone apps.
+DOCKER = {"vault-sync-front"}
 # Android libraries by the start of their group name. A library from any other
 # group fails the build until its licence has been looked up and added here.
 # JNA offers Apache-2.0 or LGPL; Secret Vault uses it under Apache-2.0.
@@ -85,7 +88,11 @@ def shipped(targets, phone=False):
         packages = {p["id"]: p for p in meta["packages"]}
         nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
         ours = set(meta["workspace_members"])
-        todo = [i for i in ours if (packages[i]["name"] in PHONE) == phone]
+        todo = [
+            i
+            for i in ours
+            if (packages[i]["name"] in PHONE) == phone and packages[i]["name"] not in DOCKER
+        ]
         seen = set()
         while todo:
             i = todo.pop()

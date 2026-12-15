@@ -40,7 +40,7 @@ import { DurableObject } from "cloudflare:workers";
 
 /** Bumped whenever this file changes, so `vault cloud status` can tell that
  * the deployed server is older than the program's copy. */
-const REVISION = 2;
+const REVISION = 4;
 
 /** Largest vault file accepted. Vaults with thousands of items are < 1 MiB. */
 const MAX_FILE = 4 * 1024 * 1024;
@@ -61,6 +61,18 @@ const SEEN_EVERY_MS = 60 * 60 * 1000;
 const ID_RE = /^[0-9a-f]{32}$/;
 const DEVICE_RE = /^[0-9a-f]{16}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43,128}$/;
+
+/** Set on every answer to a request whose device token (or admin key and new
+ * mailbox, or join ticket) was accepted. The self-hosted TLS front
+ * (crates/vault-sync-front) trusts only such connections when it is full, and
+ * strips the header before the answer leaves the server. */
+const AUTHENTICATED = "x-vault-authenticated";
+
+/** @param {Response} res */
+function authenticated(res) {
+  res.headers.set(AUTHENTICATED, "1");
+  return res;
+}
 
 /**
  * @typedef {object} Env
@@ -104,6 +116,25 @@ function text(status, body, headers = {}) {
   });
 }
 
+/** The one answer to anyone without valid credentials, whatever they asked:
+ * it says nothing about what this server is. */
+function deny() {
+  return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+}
+
+/** The owner's key. @param {Request} req @param {Env} env */
+async function isOwner(req, env) {
+  return env.ADMIN_KEY ? sameSecret(req.headers.get("x-admin-key") ?? "", env.ADMIN_KEY) : false;
+}
+
+/** base64url(SHA-256(DER)) of a PEM certificate: what join links carry.
+ * @param {string} pem */
+async function fingerprint(pem) {
+  const der = atob(pem.split("-----END")[0].replace(/-----BEGIN[^-]*-----|\s/g, ""));
+  const hash = await crypto.subtle.digest("SHA-256", Uint8Array.from(der, (c) => c.charCodeAt(0)));
+  return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 /** @param {unknown} value @param {number} [status] */
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
@@ -134,43 +165,26 @@ function deviceName(name) {
   return (name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64) || "device";
 }
 
-const JOIN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Join a Secret Vault</title>
-<body style="font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:2em auto;padding:0 1em">
-<h1>Join a Secret Vault</h1>
-<p>This link adds a device to a vault's cloud sync. Open it with Secret Vault instead of a browser:</p>
-<ul><li>Desktop app: <b>Sync</b> &rarr; <b>Join with a link</b>, and paste it.</li>
-<li>Command line: <code>vault cloud join '&lt;the link&gt;'</code></li></ul>
-<p>The link works once and for ten minutes. It holds no password or key: you still unlock with your master password.</p>
-</body>`;
-
 export default {
   /** @param {Request} req @param {Env} env */
   async fetch(req, env) {
     const url = new URL(req.url);
     // Plain http only on this computer, for `wrangler dev` and tests.
     const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    if (url.protocol !== "https:" && !loopback) return text(400, "use https");
+    if (url.protocol !== "https:" && !loopback) return deny();
     if (url.pathname === "/" || url.pathname === "/v1") {
-      return json({ service: "secret-vault-sync", api: 1, revision: REVISION });
+      if (req.method !== "GET" || !(await isOwner(req, env))) return deny();
+      return authenticated(json({ service: "secret-vault-sync", api: 1, revision: REVISION }));
     }
     if (url.pathname === "/ca.pem") {
-      if (!env.CA_PEM) return text(404, "this server uses a public certificate");
+      const asked = url.searchParams.get("fp") ?? "";
+      if (req.method !== "GET" || !env.CA_PEM || !(await sameSecret(asked, await fingerprint(env.CA_PEM)))) return deny();
       return new Response(env.CA_PEM, { headers: { "content-type": "application/x-pem-file" } });
     }
-    if (url.pathname === "/join") {
-      return new Response(JOIN_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-    }
     const m = url.pathname.match(/^\/v1\/m\/([^/]+)(?:\/(tickets|join|devices|watch)(?:\/([^/]+))?)?$/);
-    if (!m) return text(404, "not found");
-    if (!ID_RE.test(m[1])) return text(400, "mailbox id must be 32 lowercase hex characters");
-    if (req.method === "POST" && m[2] === undefined) {
-      if (!env.ADMIN_KEY) return text(403, "this server has no admin key; run `vault cloud setup` again");
-      if (!(await sameSecret(req.headers.get("x-admin-key") ?? "", env.ADMIN_KEY))) {
-        return text(403, "wrong admin key");
-      }
-    }
-    if (bearer(req) === null) return text(401, "missing or malformed token");
+    if (!m || !ID_RE.test(m[1])) return deny();
+    if (req.method === "POST" && m[2] === undefined && !(await isOwner(req, env))) return deny();
+    if (bearer(req) === null) return deny();
     const stub = env.MAILBOX.get(env.MAILBOX.idFromName(m[1]));
     return stub.fetch(req);
   },
@@ -312,17 +326,17 @@ export class Mailbox extends DurableObject {
         this.setMeta("created", String(Date.now()));
       });
       this.addDevice(id, deviceName(req.headers.get("x-device-name")), await sha256hex(token));
-      return json({ device: id }, 201);
+      return authenticated(json({ device: id }, 201));
     }
-    if (!exists) return text(401, "unknown mailbox or wrong token");
+    if (!exists) return deny();
 
     if (req.method === "POST" && sub === "join") {
       const ticket = req.headers.get("x-ticket") ?? "";
-      if (!TOKEN_RE.test(ticket)) return text(400, "X-Ticket is missing or malformed");
+      if (!TOKEN_RE.test(ticket)) return deny();
       const hash = await sha256hex(ticket);
       this.sql.exec("DELETE FROM tickets WHERE expires < ?", Date.now());
       const found = this.sql.exec("SELECT hash FROM tickets WHERE hash = ?", hash).toArray().length > 0;
-      if (!found) return text(401, "this join link was used already or has expired; make a new one");
+      if (!found) return deny();
       this.sql.exec("DELETE FROM tickets WHERE hash = ?", hash);
       const count = Number(this.sql.exec("SELECT count(*) AS n FROM devices").one().n);
       if (count >= MAX_DEVICES) return text(429, `at most ${MAX_DEVICES} devices; remove one first`);
@@ -332,14 +346,20 @@ export class Mailbox extends DurableObject {
       }
       const id = randomHex(8);
       this.addDevice(id, deviceName(req.headers.get("x-device-name")), tokenHash);
-      return json({ device: id }, 201);
+      return authenticated(json({ device: id }, 201));
     }
 
     // Same answer for "no such mailbox" and "wrong token", so the id alone
     // tells a stranger nothing.
     const me = await this.device(token);
-    if (me === null) return text(401, "unknown mailbox or wrong token");
+    if (me === null) return deny();
+    return authenticated(await this.serve(req, me, sub, arg));
+  }
 
+  /** A request from device `me`, whose token was checked.
+   * @param {Request} req @param {string} me @param {string} sub @param {string | undefined} arg
+   * @returns {Promise<Response>} */
+  async serve(req, me, sub, arg) {
     const version = this.version();
     switch (`${req.method} ${sub}`) {
       case "GET ":

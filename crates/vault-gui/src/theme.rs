@@ -141,7 +141,6 @@ pub fn apply(ctx: &egui::Context) {
         v.extreme_bg_color = SURFACE;
         v.text_edit_bg_color = Some(SURFACE);
         v.faint_bg_color = GROUND;
-        v.code_bg_color = GROUND;
         v.hyperlink_color = ACCENT;
         v.error_fg_color = ERROR;
         v.warn_fg_color = WARN;

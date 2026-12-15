@@ -27,7 +27,9 @@ val releaseKeystore: String? = System.getenv("VAULT_ANDROID_KEYSTORE")
 
 android {
     namespace = "dev.passwordvault.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "dev.passwordvault.app"

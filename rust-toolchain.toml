@@ -1,0 +1,7 @@
+# The Rust version CI builds with. Bump it here; Dependabot opens a pull
+# request for it, and contrib/ci/check-pins.sh fails CI if a workflow names a
+# different one. Local builds with rustup use it too.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

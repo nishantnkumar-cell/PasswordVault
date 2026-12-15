@@ -129,9 +129,9 @@ fn encapsulate_derand(
     let (ct_m, mut ss_m) = ek
         .encapsulate_deterministic(&m)
         .map_err(|_| Error::Malformed)?;
-    let mut ek_x = [0u8; 32];
-    ek_x.copy_from_slice(&eseed[32..]);
-    let ek_x = StaticSecret::from(ek_x);
+    let mut scalar = Zeroizing::new([0u8; 32]);
+    scalar.copy_from_slice(&eseed[32..]);
+    let ek_x = StaticSecret::from(*scalar);
     let ct_x = PublicKey::from(&ek_x);
     let ss_x = ek_x.diffie_hellman(&PublicKey::from(pk_x));
     let ss = combine(&ss_m, ss_x.as_bytes(), ct_x.as_bytes(), &pk_x);

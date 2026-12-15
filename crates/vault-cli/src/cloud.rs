@@ -155,14 +155,16 @@ fn status() {
             println!("mailbox:    {}", d.mailbox);
             println!("helper:     {}", flows::helper_line(&i).0);
             if let Ok(srv) = Server::with_ca(&d.server, d.ca_cert.as_deref()) {
-                match srv.info() {
-                    Ok(si) if si.revision < vault_cloud::worker_revision() => println!(
+                match i.settings.as_ref().map(|s| srv.info(&s.admin_key)) {
+                    Some(Ok(si)) if si.revision < vault_cloud::worker_revision() => println!(
                         "server code: revision {}, older than this program's {}; run `vault cloud update`",
                         si.revision,
                         vault_cloud::worker_revision()
                     ),
-                    Ok(si) => println!("server code: revision {} (up to date)", si.revision),
-                    Err(e) => println!("server code: unknown ({e})"),
+                    Some(Ok(si)) => println!("server code: revision {} (up to date)", si.revision),
+                    // Only the owner can ask.
+                    None => {}
+                    Some(Err(e)) => println!("server code: unknown ({e})"),
                 }
             }
         }

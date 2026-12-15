@@ -52,14 +52,16 @@ build tools, then in PowerShell:
 
 The programs are in `target\release\`: `vaultd.exe`, `vaultw.exe`,
 `vault.exe`, `vault-gui.exe`, `vault-prompt.exe`, `vault-native-host.exe`,
-`vault-gpg.exe`.
+`vault-gpg.exe`, `vault-sync.exe`.
 
 ## Run
 
 `vaultw.exe` starts `vaultd.exe` in the background, with no window, and
 returns. vaultd's messages go to `%LOCALAPPDATA%\vault\state\vaultd.log`
 (the previous log is kept as `vaultd.log.old` once it passes 1 MiB). Any
-arguments are passed on to vaultd. This is what the installer runs at
+arguments are passed on to vaultd. If `vault-sync.exe` is next to it,
+`vaultw.exe` starts the cloud sync helper the same way (log `vault-sync.log`;
+[cloud-sync.md](cloud-sync.md#windows)). This is what the installer runs at
 sign-in, from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (HKLM
 for an all-users install), value `Secret Vault daemon`.
 

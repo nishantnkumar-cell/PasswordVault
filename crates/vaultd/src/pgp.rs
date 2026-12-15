@@ -555,6 +555,7 @@ pub fn unwrap(tsk: &[u8], message: &[u8]) -> R<Zeroizing<Vec<u8>>> {
         .map_err(err)?;
     let header = m
         .literal_data_header()
+        .map_err(err)?
         .cloned()
         .ok_or("the message holds no literal data")?;
     // Reading to the end also checks the integrity tag and completes the
@@ -565,8 +566,8 @@ pub fn unwrap(tsk: &[u8], message: &[u8]) -> R<Zeroizing<Vec<u8>>> {
     let mut layers: Vec<&[FullSignaturePacket]> = Vec::new();
     let mut cur = &m;
     while let Message::Signed { reader, .. } = cur {
-        layers.push(reader.signatures().unwrap_or_default());
-        cur = reader.get_ref();
+        layers.push(reader.signatures().map_err(err)?.unwrap_or_default());
+        cur = reader.get_ref().map_err(err)?;
     }
     let mut out = Zeroizing::new(Vec::with_capacity(data.len() + 1024));
     let w = &mut *out;
