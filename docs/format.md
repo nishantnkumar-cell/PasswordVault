@@ -402,6 +402,9 @@ Device keys (8.2):
 vault/device/v1/ (prefix)  vault/standby/v1/ (prefix)  vault/device-fp/v1
 vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1
 
+Activity log (8.5):
+vault/log-entry/v1  vault/log-genesis/v1  vault/log-segment-id/v1
+
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
 vault/travel-restore/v1
@@ -499,7 +502,7 @@ Notes made while locked are `postcard((PendingNote { time, event, ok, extra
 (<= 24 bytes) }, sig))`, signed with the standby key (context
 `secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
 they cannot carry an item or collection id. Built in
-`vault-core::actlog`; `vaultd` does not write them yet.
+`vault-core::actlog`. `vaultd` writes the segments (not the notes made while locked yet): entries go into the open segment, which is signed and put into the vault with the next write and at lock. The checkpoint `log-head` in the state directory is `postcard(segment_no, next_seq, head)`.
 
 ## 9. Test vectors
 
