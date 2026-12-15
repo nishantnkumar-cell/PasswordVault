@@ -10,10 +10,17 @@ const src = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const grab = (name) => JSON.parse(src.match(new RegExp(`^const ${name} = (.*);$`, "m"))[1]);
 const vec = Object.fromEntries(
   readFileSync(new URL("../../../crates/vault-send/testdata/vector.txt", import.meta.url), "utf8")
-    .split("\n")
+    .split(/\r?\n/)
     .filter((l) => l && !l.startsWith("#"))
     .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
 );
+// The text between <tag> and </tag>: exact strings, no regular expression.
+const between = (html, tag) => {
+  const a = html.indexOf(`<${tag}>`) + tag.length + 2;
+  const b = html.lastIndexOf(`</${tag}>`);
+  assert.ok(a > tag.length + 1 && b > a);
+  return html.slice(a, b);
+};
 const x = (n) => createHash("sha256").update(`vault/send-vector/${n}`).digest();
 const unb64 = (s) => Buffer.from(s, "base64url");
 
@@ -34,8 +41,8 @@ const phrase = x("pass").toString("hex").slice(0, 20);
 test("the embedded page and wasm match the pinned hashes", () => {
   const page = grab("SEND_PAGE");
   const csp = grab("SEND_CSP");
-  const script = page.match(/<script>([\s\S]*)<\/script>/)[1];
-  const style = page.match(/<style>([\s\S]*)<\/style>/)[1];
+  const script = between(page, "script");
+  const style = between(page, "style");
   const h = (alg, d) => createHash(alg).update(d).digest("base64");
   assert.ok(csp.includes(`script-src 'sha256-${h("sha256", script)}' 'wasm-unsafe-eval'`));
   assert.ok(csp.includes(`style-src 'sha256-${h("sha256", style)}'`));
@@ -46,7 +53,7 @@ test("the embedded page and wasm match the pinned hashes", () => {
 });
 
 test("the page script touches no storage API and removes the fragment first", () => {
-  const script = grab("SEND_PAGE").match(/<script>([\s\S]*)<\/script>/)[1];
+  const script = between(grab("SEND_PAGE"), "script");
   assert.doesNotMatch(script, /localStorage|sessionStorage|indexedDB|caches\b|document\.cookie|innerHTML|eval\(/);
   assert.ok(script.indexOf("history.replaceState") < script.indexOf("fetch("));
 });

@@ -143,8 +143,9 @@ describe("secure send", () => {
     const page = await res.text();
     const h = async (alg: string, s: string | Uint8Array) =>
       btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest(alg, typeof s === "string" ? new TextEncoder().encode(s) : s))));
-    const script = page.match(/<script>([\s\S]*)<\/script>/)![1];
-    const style = page.match(/<style>([\s\S]*)<\/style>/)![1];
+    const between = (tag: string) => page.slice(page.indexOf(`<${tag}>`) + tag.length + 2, page.lastIndexOf(`</${tag}>`));
+    const script = between("script");
+    const style = between("style");
     expect(csp).toContain(`script-src 'sha256-${await h("SHA-256", script)}'`);
     expect(csp).toContain(`style-src 'sha256-${await h("SHA-256", style)}'`);
     const url = script.match(/"(\/s\/_\/app-[0-9a-f]{16}\.wasm)"/)![1];

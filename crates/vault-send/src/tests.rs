@@ -230,15 +230,18 @@ fn link_round_trip_and_rejects() {
         ..l.clone()
     };
     assert_eq!(Link::parse(&plain.to_url()).unwrap(), plain);
-    for bad in [
+    for (n, bad) in [
         u.replace("#1.", "#2."),
         u.replace("https", "http"),
         u.split('#').next().unwrap().to_string(),
         format!("{u}.x"),
         u.replace(".p", ".q"),
         u.replace("#1.", "#1.AA"),
-    ] {
-        assert!(Link::parse(&bad).is_err(), "{bad}");
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(Link::parse(bad).is_err(), "bad link number {n}");
     }
 }
 
@@ -260,5 +263,8 @@ fn shared_vector() {
     if std::env::var_os("VAULT_SEND_REGEN").is_some() {
         std::fs::write(path, &got).unwrap();
     }
-    assert_eq!(std::fs::read_to_string(path).unwrap(), got);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"),
+        got
+    );
 }

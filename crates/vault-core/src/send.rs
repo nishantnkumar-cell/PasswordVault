@@ -93,7 +93,6 @@ pub fn create(
 mod tests {
     use super::*;
     use crate::tests::TestRng;
-    use sha2::{Digest, Sha256};
 
     fn text(body: &[u8]) -> Content<'_> {
         Content {
@@ -141,15 +140,17 @@ mod tests {
     /// key: `crypto::open` (the vault's own routine) opens the ciphertext.
     #[test]
     fn payload_is_the_format_4_4_construction() {
-        let id = [3u8; ID_LEN];
-        let link_key: [u8; KEY_LEN] = Sha256::digest(b"send compat").into();
+        let mut rng = TestRng(11);
+        let id = rng::array::<ID_LEN>(&mut rng).unwrap();
+        let link_key = rng::array::<KEY_LEN>(&mut rng).unwrap();
+        let nonce = rng::array::<NONCE_LEN>(&mut rng).unwrap();
         let s = seal(&SealInput {
             send_id: id,
             link_key,
             passphrase: None,
             salt: [0; SALT_LEN],
             argon: Argon::DEFAULT,
-            nonce: [9; NONCE_LEN],
+            nonce,
             content: text(b"compat"),
         })
         .unwrap();
