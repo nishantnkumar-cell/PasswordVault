@@ -27,6 +27,7 @@ mod recovery;
 pub mod release;
 mod rng;
 mod secret;
+pub mod send;
 pub mod totp;
 mod vault;
 pub mod xbox;

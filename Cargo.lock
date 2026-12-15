@@ -7696,6 +7696,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "vault-secmem",
+ "vault-send",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]
@@ -7861,6 +7862,15 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "vault-send-wasm"
+version = "0.2.0"
+dependencies = [
+ "sha2 0.11.3",
+ "vault-send",
  "zeroize",
 ]
 
