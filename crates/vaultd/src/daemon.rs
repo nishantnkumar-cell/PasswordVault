@@ -16,11 +16,11 @@ use vault_core::{
 };
 use vault_hw::protect::ProtectedKey;
 use vault_ipc::{
-    AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
-    ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HealthItem, HealthReport,
-    HelperStatus, ImportFormat, ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot,
-    PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo, SyncInfo,
-    UnlockMethod, UserVerification,
+    AppApproval, BreachState, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING,
+    ClientScope, ClientToken, CloudDevice, CloudInfo, CloudSettings, Envelope, HealthItem,
+    HealthReport, HelperStatus, ImportFormat, ItemSummary, PageWarning, PasskeyRefusal,
+    PasskeySlot, PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo,
+    SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -2577,10 +2577,55 @@ impl Daemon {
         let r = health::analyze(&input, now, &mut |p, title| {
             zxcvbn::zxcvbn(judged(p), &[title]).score() < zxcvbn::Score::Three
         });
+        // The offline breach list: every lookup is a local file read; no
+        // password, hash or prefix leaves this process.
+        let dir = self.store.vault_path().parent().unwrap_or(Path::new("."));
+        let mut breached: Vec<usize> = Vec::new();
+        let breach = match crate::breach::open(dir) {
+            Ok(None) => BreachState::NotInstalled,
+            Err(e) => BreachState::Unusable(e),
+            Ok(Some(inst)) => {
+                let mut rng = vault_core::OsRandom;
+                let mut state = inst.state();
+                for (i, l) in input.iter().enumerate() {
+                    if l.password.is_empty() {
+                        continue;
+                    }
+                    match inst.checker.likely_breached(l.password, &mut rng) {
+                        Ok(true) => breached.push(i),
+                        Ok(false) => {}
+                        Err(e) => {
+                            state = BreachState::Unusable(e.to_string());
+                            breached.clear();
+                            break;
+                        }
+                    }
+                }
+                inst.drop_cache();
+                state
+            }
+        };
+        let twofa: Vec<usize> = logins
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, it))| {
+                it.totp.is_none()
+                    && it
+                        .urls
+                        .iter()
+                        .any(|u| vault_core::twofa::supports_totp(&u.url))
+            })
+            .map(|(i, _)| i)
+            .collect();
         drop(input);
         let name = |i: &usize| HealthItem {
             id: logins[*i].0,
             title: logins[*i].1.title.clone(),
+            change_url: logins[*i]
+                .1
+                .urls
+                .first()
+                .and_then(|u| vault_core::twofa::change_password_url(&u.url)),
         };
         let list = |v: &[usize]| v.iter().map(name).collect::<Vec<_>>();
         let report = HealthReport {
@@ -2589,6 +2634,9 @@ impl Daemon {
             weak: list(&r.weak),
             old: list(&r.old),
             no_code: list(&r.no_code),
+            breached: list(&breached),
+            twofa: list(&twofa),
+            breach,
         };
         // The decrypted items (ItemData is ZeroizeOnDrop) are wiped here.
         Ok(report)

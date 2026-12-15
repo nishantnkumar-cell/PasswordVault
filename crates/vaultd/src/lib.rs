@@ -3,6 +3,7 @@
 //! Windows named pipe.
 
 pub mod approve;
+pub mod breach;
 pub mod daemon;
 #[cfg(all(
     any(feature = "logind", feature = "polkit", feature = "secret-service"),

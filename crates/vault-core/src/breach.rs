@@ -238,7 +238,14 @@ mod tests {
             Err(InstallError::Release(ReleaseError::NotListed(_)))
         ));
         // Signed by another key.
-        let r = verify(&s2.public_key(), &f.sums, &f.sig, &f.hash, f.file.clone(), len);
+        let r = verify(
+            &s2.public_key(),
+            &f.sums,
+            &f.sig,
+            &f.hash,
+            f.file.clone(),
+            len,
+        );
         assert!(r.is_err());
     }
 

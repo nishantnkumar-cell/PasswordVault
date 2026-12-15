@@ -11,12 +11,12 @@
 /// Locked, wiped-on-drop bytes: decrypted items come back in one.
 pub use vault_secmem::SecretVec;
 
+pub mod breach;
 mod clock;
 pub mod collection;
 mod crypto;
 mod error;
 mod format;
-pub mod breach;
 pub mod fuse;
 pub mod generator;
 pub mod health;

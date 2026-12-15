@@ -152,7 +152,10 @@ impl Header {
         let h2 = h1 + self.segment_length;
         let h1 = h1 ^ (((hash >> 18) as u32) & self.segment_length_mask);
         let h2 = h2 ^ ((hash as u32) & self.segment_length_mask);
-        ([u64::from(h0), u64::from(h1), u64::from(h2)], fingerprint(hash))
+        (
+            [u64::from(h0), u64::from(h1), u64::from(h2)],
+            fingerprint(hash),
+        )
     }
 }
 
@@ -210,7 +213,11 @@ impl<R: ReadAt> Filter<R> {
             .collect();
         let mut rnd = [0u8; 8 * (DECOYS + 8)];
         rng.fill(&mut rnd).map_err(|_| FuseError::Read)?;
-        let mut r = rnd.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().expect("8")));
+        let mut r = rnd
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c));
         for _ in 0..DECOYS {
             wanted.push((r.next().expect("filled") % blocks, None));
         }
@@ -259,12 +266,20 @@ pub fn build(keys: &[u64], source_date: u64) -> Result<Vec<u8>, FuseError> {
     } else {
         (0.875 + 0.25 * 1e6_f64.ln() / (n as f64).ln()).max(1.125)
     };
-    let capacity = if n > 1 { (n as f64 * size_factor).round() as u64 } else { 0 };
+    let capacity = if n > 1 {
+        (n as f64 * size_factor).round() as u64
+    } else {
+        0
+    };
     let sl = u64::from(segment_length);
     let init = (capacity.div_ceil(sl)).saturating_sub(u64::from(ARITY) - 1);
     let array_len0 = (init + u64::from(ARITY) - 1) * sl;
     let mut segment_count = array_len0.div_ceil(sl);
-    segment_count = if segment_count <= u64::from(ARITY) - 1 { 1 } else { segment_count - (u64::from(ARITY) - 1) };
+    segment_count = if segment_count < u64::from(ARITY) {
+        1
+    } else {
+        segment_count - (u64::from(ARITY) - 1)
+    };
     let array_length = (segment_count + u64::from(ARITY) - 1) * sl;
     let segment_count_length = segment_count * sl;
     let mut header = Header {
@@ -272,7 +287,8 @@ pub fn build(keys: &[u64], source_date: u64) -> Result<Vec<u8>, FuseError> {
         segment_length,
         segment_length_mask: segment_length - 1,
         segment_count: u32::try_from(segment_count).map_err(|_| FuseError::BuildFailed)?,
-        segment_count_length: u32::try_from(segment_count_length).map_err(|_| FuseError::BuildFailed)?,
+        segment_count_length: u32::try_from(segment_count_length)
+            .map_err(|_| FuseError::BuildFailed)?,
         array_length,
         entries: n as u64,
         source_date,
@@ -355,7 +371,9 @@ mod tests {
 
     /// Distinct pseudo-random keys that differ per run only through `salt`.
     fn keys(n: u64, salt: u64) -> Vec<u64> {
-        (0..n).map(|i| murmur64(i.wrapping_mul(2).wrapping_add(salt))).collect()
+        (0..n)
+            .map(|i| murmur64(i.wrapping_mul(2).wrapping_add(salt)))
+            .collect()
     }
 
     #[test]
@@ -411,7 +429,15 @@ mod tests {
         assert!(Filter::open(b[..50].to_vec(), 50).is_err());
         assert!(Filter::open(b[..b.len() - 1].to_vec(), len - 1).is_err());
         assert!(Filter::open(b.clone(), len + 1).is_err());
-        for (at, val) in [(0usize, 0xffu8), (7, 2), (8, 16), (9, 4), (10, 1), (24, 1), (31, 9)] {
+        for (at, val) in [
+            (0usize, 0xffu8),
+            (7, 2),
+            (8, 16),
+            (9, 4),
+            (10, 1),
+            (24, 1),
+            (31, 9),
+        ] {
             let mut c = b.clone();
             c[at] ^= val;
             assert!(Filter::open(c, len).is_err(), "byte {at}");
@@ -436,6 +462,9 @@ mod tests {
         f.contains(42, &mut OsRandom).unwrap();
         let log = f.src.1.borrow();
         assert_eq!(log.len(), 3 + DECOYS);
-        assert!(log.iter().all(|(o, n)| o % BLOCK == 0 && (*n as u64 == BLOCK || o + *n as u64 == len)));
+        assert!(
+            log.iter()
+                .all(|(o, n)| o % BLOCK == 0 && (*n as u64 == BLOCK || o + *n as u64 == len))
+        );
     }
 }

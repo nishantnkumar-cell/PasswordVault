@@ -1,6 +1,6 @@
 # Vault health (offline)
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: slices 1 (analysis) and 2/3 (filter in-tree `fuse.rs`, `breach.rs`, `tools/breach-filter`, 2FA list, change-password link, report and CLI states) are built; download/update hand-off, the release workflow and the pages are not. Index and shared building blocks: [README.md](README.md).
 
 Find weak, reused, old and breached passwords, and logins that could use
 two-step sign-in, **without sending anything about the passwords over the
