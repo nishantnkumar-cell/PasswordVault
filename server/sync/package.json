@@ -8,7 +8,9 @@
     "test": "vitest run",
     "check": "tsc --noEmit",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test:page": "node --test test/page.test.mjs",
+    "test:all": "npm run test && npm run test:page"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.4",

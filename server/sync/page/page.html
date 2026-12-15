@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Secret Vault: a secret was sent to you</title>
+<style>__STYLE__</style>
+</head>
+<body>
+<main>
+<h1>Secret Vault</h1>
+<p id="status" role="status">Checking the link...</p>
+<div id="ask" hidden>
+<label id="pp-label" for="pp" hidden>Passphrase (the sender gave it to you another way)</label>
+<input id="pp" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
+<button id="reveal" type="button">Reveal</button>
+</div>
+<div id="shown" hidden>
+<pre id="text"></pre>
+<button id="copy" type="button" hidden>Copy</button>
+<button id="download" type="button" hidden>Download</button>
+<button id="hide" type="button">Hide</button>
+<p class="note">This page forgets the secret when you close it or press Hide. It was opened with the key in the link, which your browser never sent to the server.</p>
+</div>
+<noscript><p>This page needs JavaScript and WebAssembly to open the secret on your own device.</p></noscript>
+<p class="note">A browser extension can read this page. Only open a secret on a device you trust.</p>
+</main>
+<script>__SCRIPT__</script>
+</body>
+</html>

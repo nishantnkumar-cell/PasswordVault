@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_TICKETS = 5;
 const MAX_WRITES_PER_MINUTE = 60;
-const REVISION = 4;
+const REVISION = 5;
 
 const ORIGIN = "https://sync.example.com";
 const BASE = `${ORIGIN}/v1/m/`;
