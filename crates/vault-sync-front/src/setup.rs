@@ -312,10 +312,14 @@ const sync :Workerd.Worker = (
   compatibilityDate = "2026-11-01",
   bindings = [
     (name = "MAILBOX", durableObjectNamespace = "Mailbox"),
+    (name = "SEND", durableObjectNamespace = "Send"),
     (name = "ADMIN_KEY", fromEnvironment = "ADMIN_KEY"),
     (name = "CA_PEM", text = embed "ca.pem"),
   ],
-  durableObjectNamespaces = [(className = "Mailbox", uniqueKey = "secret-vault-sync-mailbox", enableSql = true)],
+  durableObjectNamespaces = [
+    (className = "Mailbox", uniqueKey = "secret-vault-sync-mailbox", enableSql = true),
+    (className = "Send", uniqueKey = "secret-vault-sync-send", enableSql = true),
+  ],
   durableObjectStorage = (localDisk = "mailboxes"),
 );
 "#,

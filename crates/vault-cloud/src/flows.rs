@@ -401,3 +401,28 @@ pub fn helper_line(i: &CloudInfo) -> (String, bool) {
         ),
     }
 }
+
+/// Uploads a secure send (docs/design/secure-send.md 4.1).
+pub fn send_create(
+    i: &CloudInfo,
+    created: &vault_core::send::Created,
+    views: u32,
+    expires: u64,
+) -> Result<()> {
+    Mailbox::from_device(device(i)?)?.create_send(created, views, expires)
+}
+
+/// The server's address, for the link.
+pub fn send_server(i: &CloudInfo) -> Result<String> {
+    Ok(Mailbox::from_device(device(i)?)?.server().to_owned())
+}
+
+/// This mailbox's live sends.
+pub fn sends(i: &CloudInfo) -> Result<Vec<crate::SendInfo>> {
+    Mailbox::from_device(device(i)?)?.sends()
+}
+
+/// Deletes a send now.
+pub fn send_delete(i: &CloudInfo, id: &str) -> Result<()> {
+    Mailbox::from_device(device(i)?)?.delete_send(id)
+}

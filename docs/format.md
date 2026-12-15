@@ -398,6 +398,9 @@ vault/conflict-id/v1   vault/key-order/v1     vault/kek-recipient/v1
 vault/identity/v1/     vault/identity-fp/v1   vault/signed/v1
 secret-vault/collection/v1 (signature context)
 
+Secure send (docs/design/secure-send.md 3; payload layout in 2.3):
+vault/send-key/v1      vault/send-open/v1
+
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
 vault/travel-restore/v1
