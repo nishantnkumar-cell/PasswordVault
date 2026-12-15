@@ -14,6 +14,18 @@ to work yet.
 
 ## Unreleased
 
+### Travel mode (groundwork)
+
+- Nothing changes for you yet. The core library can now make **travel
+  collections**: collections opened by your devices' own keys rather than
+  your sharing identity, so one device can be cut off from them before a
+  trip (its slot removed and the collection key replaced) and given them back
+  later by another device. A separate **travel recovery code** (shown as
+  `T-...`) opens them if every device is lost. Family collections cannot be
+  travel collections. The format is in
+  [format.md section 8.5](format.md#85-travel-collections); the apps do not
+  use it yet.
+
 ### See your devices
 
 - **`vault devices`** lists every computer that unlocked the vault with this

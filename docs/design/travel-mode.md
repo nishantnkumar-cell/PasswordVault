@@ -1,6 +1,6 @@
 # Travel mode
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **Slice 1 built** (core format: `vault-core::travel`, format.md 8.5); `vaultd`, cloud, apps not yet. Index and shared building blocks: [README.md](README.md).
 
 Before a trip, the person picks collections to take **off** a device. The
 device deletes them, their keys and its server access to them. They come
