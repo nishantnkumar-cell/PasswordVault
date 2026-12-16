@@ -3115,13 +3115,14 @@ fn devices_publish_signed_registry_records() {
         name: "evil\u{202e}potpal".into(),
     });
     // The name stays across a lock, and the same day's unlock does not
-    // write the record again.
-    let before = std::fs::read(&synced).unwrap();
+    // change the record (the file itself does change: the activity log is
+    // written with it).
+    let before = devices(&mut a);
     a.ok(Request::Lock);
     a.ok(Request::Unlock { method: pw() });
     assert_eq!(devices(&mut a)[0].name, "Work laptop");
     assert_eq!(devices(&mut a)[0].key_epoch, 0);
-    assert_eq!(std::fs::read(&synced).unwrap(), before);
+    assert_eq!(devices(&mut a), before);
 
     // A second device joins through the folder and publishes its own.
     let mut b = C::new(&start(dir_b.path(), server::current_user(), long));
@@ -3350,6 +3351,7 @@ fn registry_limits_epochs_and_junk() {
     std::fs::write(state.join("registry-seen"), seen).unwrap();
     let warned = devices(&mut a);
     assert!(warned[0].warning.is_some(), "{warned:?}");
+}
 
 /// activity-log.md 5: unlocks, item reads and locks become signed, chained
 /// entries; they reach the vault with the write at lock; the viewer shows

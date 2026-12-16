@@ -595,8 +595,8 @@ mod tests {
 
     #[test]
     fn segments_verify_and_tampering_is_caught() {
-        let key = DeviceKey::from_seed([5; 32]);
-        let other = DeviceKey::from_seed([6; 32]);
+        let key = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
+        let other = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
         let (_, es) = chain_of(&key, 5);
         let s = LogSegment::seal(&key, &VID, 9, 0, es.clone()).unwrap();
         s.verify(&VID, &key.public()).unwrap();
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn device_logs_report_gaps_pruning_and_bad_segments() {
-        let key = DeviceKey::from_seed([5; 32]);
+        let key = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
         let (_, es) = chain_of(&key, 9);
         let seg = |no: u64, r: std::ops::Range<usize>| {
             LogSegment::seal(&key, &VID, 9, no, es[r].to_vec()).unwrap()
@@ -655,7 +655,9 @@ mod tests {
             &VID,
             9,
             all.clone(),
-            &[DeviceKey::from_seed([7; 32]).public()],
+            &[DeviceKey::generate(&mut crate::rng::OsRandom)
+                .unwrap()
+                .public()],
         );
         assert_eq!(v.bad.len(), 3);
         // Filed under another device.
@@ -665,7 +667,7 @@ mod tests {
 
     #[test]
     fn entries_are_bounded() {
-        let key = DeviceKey::from_seed([5; 32]);
+        let key = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
         let mut c = Chain::start(VID, 9, &key.public().fingerprint());
         let e = c
             .append(
