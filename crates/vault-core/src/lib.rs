@@ -33,6 +33,7 @@ mod rng;
 mod secret;
 pub mod signal;
 pub mod totp;
+pub mod travel;
 pub mod twofa;
 mod vault;
 pub mod xbox;

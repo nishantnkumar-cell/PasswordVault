@@ -388,6 +388,29 @@ impl ParsedVault {
         self.open_body(vault_key)
     }
 
+    /// Open the `RecipientHybrid` slot whose member is `fp` with the X-Wing
+    /// secret behind it (travel collections: a device key or the travel
+    /// recovery key). Fails with [`Error::NotFound`] if there is no such slot.
+    pub(crate) fn unlock_recipient(
+        &self,
+        fp: &[u8; 32],
+        kem: &crate::xwing::XWingSecret,
+    ) -> Result<Vault, Error> {
+        let slot = self
+            .header
+            .slots
+            .iter()
+            .find(|s| matches!(&s.meta.factor, Factor::RecipientHybrid { member, .. } if member == fp))
+            .ok_or(Error::NotFound)?;
+        let Factor::RecipientHybrid { encapsulated, .. } = &slot.meta.factor else {
+            return Err(Error::NotFound);
+        };
+        let ss = kem.decapsulate(encapsulated)?;
+        let kek = recipient_kek(&ss, &slot.meta);
+        let vault_key = unwrap_slot(&self.header.vault_id, &kek, slot)?;
+        self.open_body(vault_key)
+    }
+
     /// Open another copy of an unlocked vault with the key it already holds,
     /// as when merging a synced copy. Fails with [`Error::DifferentVault`]
     /// for another vault, and [`Error::DifferentKey`] when this copy's header
