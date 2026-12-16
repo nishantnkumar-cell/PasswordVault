@@ -3,12 +3,14 @@
 //! Windows named pipe.
 
 pub mod approve;
+pub mod breach;
 pub mod daemon;
 #[cfg(all(
     any(feature = "logind", feature = "polkit", feature = "secret-service"),
     target_os = "linux"
 ))]
 pub mod dbus;
+pub mod healthjob;
 pub use vault_hw as hw;
 #[cfg(all(feature = "logind", target_os = "linux"))]
 pub mod logind;

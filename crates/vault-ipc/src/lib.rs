@@ -778,6 +778,29 @@ pub struct DeviceInfo {
 pub struct HealthItem {
     pub id: ItemId,
     pub title: String,
+    /// `https://<site>/.well-known/change-password` for the login's first
+    /// address. The client opens it in the browser; nothing fetches it.
+    pub change_url: Option<String>,
+}
+
+/// Whether the offline breach list is usable (docs/design/vault-health.md 5).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub enum BreachState {
+    /// No breach list is installed: "download the breach list to check".
+    #[default]
+    NotInstalled,
+    /// A file is there but cannot be trusted (signature, checksum or layout
+    /// failed); the text says why. Nothing was checked against it.
+    Unusable(String),
+    /// Installed and verified.
+    Installed {
+        /// Unix seconds of the Pwned Passwords download it was built from.
+        date: u64,
+        /// Passwords in the list.
+        entries: u64,
+        /// File size in bytes.
+        size: u64,
+    },
 }
 
 /// What `Request::Health` found. Worked out inside `vaultd`; no password
@@ -794,6 +817,13 @@ pub struct HealthReport {
     pub old: Vec<HealthItem>,
     /// A website but no one-time code.
     pub no_code: Vec<HealthItem>,
+    /// Probably in the Pwned Passwords list. About 1 in 256 passwords that
+    /// were never leaked is flagged too, so this is "likely", never "certain".
+    pub breached: Vec<HealthItem>,
+    /// The site supports one-time codes (built-in list) and the login has none.
+    pub twofa: Vec<HealthItem>,
+    /// State of the breach list.
+    pub breach: BreachState,
 }
 
 /// An item in the trash (`Request::ListTrash`).

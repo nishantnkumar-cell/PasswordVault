@@ -174,7 +174,10 @@ vault health
   login with no history uses the time it was last edited, so editing only
   its notes or title can hide an old password), and
 - logins with a website but **no one-time code**, where the site may offer
-  two-step sign-in.
+  two-step sign-in, and, for sites on the built-in list of sites that
+  support one-time codes, the same marked as **two-step available**, and
+- passwords that are **likely breached**, if the offline breach list is
+  installed (below).
 
 The check runs inside `vaultd`, where your items already are: the `vault`
 command gets back titles only, never passwords. Logins in the trash are not
@@ -183,9 +186,19 @@ checked. Nothing is sent over the network.
 The old `--online` option, which sent the first 5 characters of each
 password's SHA-1 hash to Have I Been Pwned, has been **removed**: the vault
 never sends passwords, hashes of them or parts of hashes anywhere. Using it
-now prints an error that says so. An offline breach list you download once is
-planned ([design](../design/vault-health.md)). The desktop app does not have a
-health page yet.
+now prints an error that says so.
+
+**Breach list.** If `pwned.svf` (about 1.1 GB, built from Have I Been Pwned's
+Pwned Passwords and signed with the project's release key) is installed next
+to the vault with its `SHA256SUMS.txt` and `.sig`, `vault health` also shows
+**likely breached** logins. Each password is looked up on your computer; nothing
+is sent. About 1 in 256 passwords that were never leaked is flagged too, so a
+hit says "likely", and changing a flagged password is still safe. Without the
+file, `vault health` says "Breach list: not installed". A file whose signature
+or checksum does not match is refused and reported. Each login in the list
+comes with a **change password** link
+(`https://<site>/.well-known/change-password`) that you open yourself; the app
+never visits it. The desktop app does not have a health page yet.
 
 ## Websites and matching
 

@@ -89,3 +89,37 @@ A new key means a new `release-signing.pub`, so only `vault` builds made after
 that can check releases signed with it. If the seed leaks, make a new key
 (steps 1 to 5), say so in the release notes, and point users at the
 attestation (`gh attestation verify`) for the first release with the new key.
+
+## The breach filter (`pwned.svf`)
+
+The offline breach check reads one file, `pwned.svf`: an 8-bit binary fuse
+filter over the SHA-1 hashes of Have I Been Pwned's Pwned Passwords (about
+1.1 GB, about 1 in 256 false positives; docs/design/vault-health.md). It is a
+release asset listed in the release's signed `SHA256SUMS.txt`, so it is covered
+by `SHA256SUMS.txt.sig` (ML-DSA-65 + Ed25519). `vaultd` refuses a copy whose
+signature or SHA-256 does not match, and one that is not newer than the
+installed list.
+
+Building it (quarterly, on a machine with about 16 GB of memory: the builder needs about 13
+bytes per password, measured 3.9 GiB and 3.5 minutes for 300 million, so about
+13 GiB for the full 1 billion. GitHub's standard runners (16 GB) are too
+small for comfort, so it is a manual step until a larger runner is set up):
+
+```sh
+# 1. Download every prefix with the official downloader (no passwords involved):
+#      haveibeenpwned-downloader pwned-dir          (writes one file per prefix)
+#    Lines are SUFFIX:COUNT in files named by the 5-digit prefix, so use --prefixed;
+#    with `-s false`-style single-file output use the files as they are.
+# 2. Build. --date is the download time as Unix seconds; the same download and
+#    date always give the same bytes (the header holds the SHA-256 of the sorted
+#    key list so anyone can check their build against the published one).
+cargo build --release --locked -p breach-filter
+target/release/breach-filter --from pwned-dir --prefixed --date "$(date +%s)" --out pwned.svf
+# 3. Add pwned.svf to the release assets before SHA256SUMS.txt is made, so it is
+#    listed and signed with the other files.
+```
+
+Attribution (CC BY 4.0, Troy Hunt) goes in the release notes and About page.
+Nothing in this path, or in the app, sends a password, hash or prefix anywhere.
+`vaultd` looks for `pwned.svf`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` in its
+data directory (installing them from the client is the next slice).

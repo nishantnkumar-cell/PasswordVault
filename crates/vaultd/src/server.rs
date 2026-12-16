@@ -333,6 +333,19 @@ fn set_quick_unlock_by_prompt(
     lock().end_set_quick_unlock(token, hours, verdict)
 }
 
+/// `Request::Health`: decrypt the logins under the daemon lock, then do the
+/// slow analysis without it so other requests are not held up.
+fn health_unlocked(daemon: &Shared, token: Option<&ClientToken>) -> Response {
+    if let Err(m) = daemon
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .full_client(token)
+    {
+        return Response::Error(m);
+    }
+    crate::healthjob::run_on_worker(daemon)
+}
+
 /// Copy passwords from the running Secret Service (Linux) without holding
 /// the daemon lock: GNOME Keyring may ask for its password first.
 fn import_app_passwords(daemon: &Shared, token: Option<&ClientToken>) -> Response {
@@ -376,6 +389,7 @@ pub fn connection(mut s: impl Read + Write, daemon: &Shared, pid: Option<u32>) -
             Request::CardForFill { id, origin } => {
                 card_by_prompt(daemon, env.token.as_ref(), id, origin, pid)
             }
+            Request::Health => health_unlocked(daemon, env.token.as_ref()),
             Request::ImportAppPasswords => import_app_passwords(daemon, env.token.as_ref()),
             Request::GetForFillElsewhere { id, origin } => {
                 login_elsewhere_by_prompt(daemon, env.token.as_ref(), id, origin, pid)

@@ -333,6 +333,61 @@ fn health_report(args: &[String]) {
     println!("Weak (easy to guess): {}", list(&r.weak));
     println!("Old (not changed in over a year): {}", list(&r.old));
     println!("Website but no one-time code: {}", list(&r.no_code));
+    println!(
+        "Could use one-time codes (site supports them): {}",
+        list(&r.twofa)
+    );
+    println!();
+    match &r.breach {
+        vault_ipc::BreachState::NotInstalled => println!(
+            "Breach list: not installed, so breaches were not checked. Install the signed \
+             pwned.svf from a release (docs/user-guide/03-items.md#password-health)."
+        ),
+        vault_ipc::BreachState::Unusable(why) => {
+            println!("Breach list: cannot be used ({why}), so breaches were not checked.");
+        }
+        vault_ipc::BreachState::Installed {
+            date,
+            entries,
+            size,
+        } => {
+            println!(
+                "Breach list: {entries} passwords, {} MB, from {}.",
+                size / 1_000_000,
+                day(*date)
+            );
+            println!("Likely breached: {}", list(&r.breached));
+            println!(
+                "Likely means the password is probably in the Pwned Passwords list; about 1 in 256 \
+                 passwords that were never leaked is flagged too. Changing a flagged password is still safe."
+            );
+        }
+    }
+    for i in r
+        .breached
+        .iter()
+        .chain(&r.reused.concat())
+        .chain(&r.weak)
+        .chain(&r.old)
+    {
+        if let Some(u) = &i.change_url {
+            println!("Change password for {}: {u}", i.title);
+        }
+    }
+}
+
+/// A Unix time as `YYYY-MM-DD` (UTC).
+fn day(t: u64) -> String {
+    let z = (t / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// `vault devices` and `vault devices rename NAME`.
