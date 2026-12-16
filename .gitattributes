@@ -1,0 +1,4 @@
+# Hashes and vectors are over exact bytes (docs/design/secure-send.md 9).
+server/sync/src/index.js text eol=lf
+server/sync/page/* text eol=lf
+crates/vault-send/testdata/* text eol=lf

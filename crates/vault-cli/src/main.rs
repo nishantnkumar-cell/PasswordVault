@@ -4,6 +4,7 @@
 
 mod cloud;
 mod release;
+mod send;
 mod share;
 
 use std::io::{self, IsTerminal, Write};
@@ -154,6 +155,11 @@ CLOUD SYNC                     ways 2 and 3 above (user guide, chapters 15 and 1
   cloud off [--everywhere]     stop on this device; --everywhere also deletes the server copy
   share card [--name NAME]     your sharing card, to send to whoever makes a shared collection
   share list                   shared collections you belong to, with members and safety codes
+  send ITEM [--field NAME] [--views N] [--expires 24h] [--passphrase|--no-passphrase|--own-passphrase]
+  send --text - | --file PATH [same options]
+                               a one-time encrypted link for someone without Secret Vault (needs
+                               cloud sync; the key stays in the link, a passphrase is on by default
+                               for passwords); `send --list`, `send --delete ID`
   share create NAME            make a shared collection on your cloud sync server
   share add COLLECTION CARD [--name NAME]
                                add someone (you made it); prints a one-time invite link for them
@@ -1683,6 +1689,7 @@ fn main() {
         "apps" => apps(rest),
         "cloud" => cloud::cloud(rest),
         "share" => share::share(rest),
+        "send" => send::send(rest),
         "verify-release" => release::verify_release(rest),
         // Hidden: for the release owner and the release workflow.
         "release-key" => release::release_key(rest),

@@ -32,6 +32,7 @@ pub mod registry;
 pub mod release;
 mod rng;
 mod secret;
+pub mod send;
 pub mod signal;
 pub mod totp;
 pub mod travel;

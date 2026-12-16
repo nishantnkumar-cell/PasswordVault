@@ -29,6 +29,7 @@ unicode-normalization = { version = "0.1", default-features = false }
 percent-encoding = "2.3.2"
 url = "2"
 vault-secmem = { path = "../vault-secmem" }
+vault-send = { path = "../vault-send" }
 x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9.1", features = ["derive", "serde"] }
 

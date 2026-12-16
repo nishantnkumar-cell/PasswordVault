@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd", "crates/vault-pqtls", "crates/vault-sync-front", "tools/breach-filter"]
+members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd", "crates/vault-pqtls", "crates/vault-sync-front", "tools/breach-filter", "crates/vault-send", "crates/vault-send-wasm"]
 # The Docker sync server's front (server/sync) is built in its image only, not
 # with the desktop programs.
 default-members = ["crates/vault-cli", "crates/vault-cloud", "crates/vault-mobile", "crates/vault-gpg", "crates/vault-gui", "crates/vault-core", "crates/vault-hw", "crates/vault-import", "crates/vault-ipc", "crates/vault-native-host", "crates/vault-secmem", "crates/vaultd", "crates/vault-pqtls"]
@@ -26,3 +26,13 @@ opt-level = 3
 # moves to ml-dsa >= 0.1. See vendor/README.md.
 [patch.crates-io]
 ml-dsa = { path = "vendor/ml-dsa" }
+
+# The secure send page's WebAssembly (contrib/send/build-wasm.sh): small, fast
+# Argon2id, deterministic.
+[profile.release-wasm]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
