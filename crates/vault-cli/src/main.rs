@@ -346,6 +346,12 @@ fn health_report(args: &[String]) {
         "Could use one-time codes (site supports them): {}",
         list(&r.twofa)
     );
+    if !r.exposed.is_empty() {
+        println!(
+            "Exposed to a revoked device (change the password): {}",
+            list(&r.exposed)
+        );
+    }
     println!();
     match &r.breach {
         vault_ipc::BreachState::NotInstalled => println!(
@@ -375,6 +381,7 @@ fn health_report(args: &[String]) {
     for i in r
         .breached
         .iter()
+        .chain(&r.exposed)
         .chain(&r.reused.concat())
         .chain(&r.weak)
         .chain(&r.old)

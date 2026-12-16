@@ -162,7 +162,17 @@ impl Shared {
         self.open.retain(|id, _| ids.contains(id));
         for j in joined {
             if let Some(o) = self.open.get_mut(&j.id) {
-                o.joined = j;
+                // A new access (another of this person's devices replaced
+                // it when revoking a device, device-management.md 4.2 step
+                // 3) goes where `vault-sync` reads it.
+                let moved = o.joined.device != j.device;
+                o.joined = j.clone();
+                if moved
+                    && let Err(m) = self.attach(&j)
+                    && let Some(o) = self.open.get_mut(&j.id)
+                {
+                    o.error = Some(m);
+                }
                 continue;
             }
             let id = j.id;

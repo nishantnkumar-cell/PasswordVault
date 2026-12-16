@@ -51,10 +51,7 @@ pub fn card(call: &mut Call<'_>, name: Option<String>) -> Result<Card> {
 
 /// The name a member's access has on the server.
 pub fn device_name(fingerprint: &[u8; 32]) -> String {
-    format!(
-        "member-{}",
-        data_encoding::HEXLOWER.encode(&fingerprint[..8])
-    )
+    vault_ipc::member_access_name(fingerprint)
 }
 
 pub fn list(call: &mut Call<'_>) -> Result<Vec<CollectionInfo>> {

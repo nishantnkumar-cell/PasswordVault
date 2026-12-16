@@ -94,6 +94,12 @@ impl HealthJob {
             })
             .map(|(i, _)| i)
             .collect();
+        let exposed: Vec<usize> = logins
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, it))| it.exposure().is_some())
+            .map(|(i, _)| i)
+            .collect();
         drop(input);
         let name = |i: &usize| HealthItem {
             id: logins[*i].0,
@@ -115,6 +121,7 @@ impl HealthJob {
             breached: list(&breached),
             twofa: list(&twofa),
             breach,
+            exposed: list(&exposed),
         }
     }
 }

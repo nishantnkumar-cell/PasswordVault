@@ -475,6 +475,11 @@ pub const TRASHED_FIELD: &str = "Vault trashed";
 pub const HISTORY_PREFIX: &str = "Vault old password ";
 /// Most earlier passwords kept on a login.
 pub const HISTORY_KEEP: usize = 10;
+/// Prefix of the hidden custom fields that mark an item as exposed to a
+/// revoked device (device-management.md 4.2 step 10): the rest of the name
+/// is the device id in 16 hex digits, the value the time it was revoked.
+/// Versions before device revoke show it as a hidden field.
+pub const EXPOSED_PREFIX: &str = "Vault exposed ";
 /// How long a trashed item is kept before it is deleted for good.
 pub const TRASH_DAYS: u64 = 30;
 
@@ -513,10 +518,46 @@ impl ItemData {
         out
     }
 
-    /// Whether a custom field is one the vault keeps itself (the trash mark
-    /// or an earlier password) and not one the user typed.
+    /// Whether a custom field is one the vault keeps itself (the trash
+    /// mark, an earlier password or an exposure mark) and not one the user
+    /// typed.
     pub fn is_reserved_field(f: &CustomField) -> bool {
-        f.name == TRASHED_FIELD || f.name.starts_with(HISTORY_PREFIX)
+        f.name == TRASHED_FIELD
+            || f.name.starts_with(HISTORY_PREFIX)
+            || f.name.starts_with(EXPOSED_PREFIX)
+    }
+
+    /// Mark the item as exposed to revoked device `device` at time `at`.
+    /// Returns false if it already carries that device's mark.
+    pub fn mark_exposed(&mut self, device: u64, at: u64) -> bool {
+        let name = format!("{EXPOSED_PREFIX}{device:016x}");
+        if self.fields.iter().any(|f| f.name == name) {
+            return false;
+        }
+        self.fields.push(CustomField {
+            name,
+            value: at.to_string(),
+            kind: FieldKind::Hidden,
+        });
+        true
+    }
+
+    /// The earliest exposure mark not answered by a later password change:
+    /// (device id, time revoked). For a login, replacing the password after
+    /// the revocation answers it; other items keep the mark.
+    pub fn exposure(&self) -> Option<(u64, u64)> {
+        let changed = self.password_history().first().map(|(t, _)| *t);
+        self.fields
+            .iter()
+            .filter_map(|f| {
+                let hex = f.name.strip_prefix(EXPOSED_PREFIX)?;
+                let dev = (hex.len() == 16)
+                    .then(|| u64::from_str_radix(hex, 16).ok())
+                    .flatten()?;
+                Some((dev, f.value.parse::<u64>().ok()?))
+            })
+            .filter(|(_, at)| !(self.kind == ItemKind::Login && changed.is_some_and(|c| c >= *at)))
+            .min_by_key(|(_, at)| *at)
     }
 
     /// Replace this item's reserved fields with those of `old`, then, if the
@@ -722,6 +763,37 @@ mod tests {
         item.kind = ItemKind::Note;
         item.normalize();
         assert!(item.key.is_none());
+    }
+
+    /// device-management.md 4.2 step 10: the mark is the vault's own (a
+    /// client cannot drop or forge it by editing), and a password change
+    /// after the revocation answers it.
+    #[test]
+    fn exposure_marks() {
+        let mut it = ItemData::new(ItemKind::Login, "Mail");
+        it.password = "first".into();
+        assert_eq!(it.exposure(), None);
+        assert!(it.mark_exposed(0xabc, 1000));
+        assert!(!it.mark_exposed(0xabc, 2000));
+        assert_eq!(it.exposure(), Some((0xabc, 1000)));
+        let f = it.fields.last().unwrap();
+        assert_eq!(f.name, "Vault exposed 0000000000000abc");
+        assert_eq!(f.kind, FieldKind::Hidden);
+        assert!(ItemData::is_reserved_field(f));
+        // A client sends the item back without the mark: it stays.
+        let mut edited = ItemData::new(ItemKind::Login, "Mail");
+        edited.password = "first".into();
+        edited.carry_over(&it, 500);
+        assert_eq!(edited.exposure(), Some((0xabc, 1000)));
+        // A new password after the revocation answers it.
+        let mut changed = ItemData::new(ItemKind::Login, "Mail");
+        changed.password = "second".into();
+        changed.carry_over(&it, 1500);
+        assert_eq!(changed.exposure(), None);
+        // A note keeps it.
+        let mut note = ItemData::new(ItemKind::Note, "Safe");
+        note.mark_exposed(7, 10);
+        assert_eq!(note.exposure(), Some((7, 10)));
     }
 
     #[test]

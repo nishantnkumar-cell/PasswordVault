@@ -3450,3 +3450,556 @@ fn activity_log_is_chained_signed_and_survives_a_lock() {
     assert_eq!(devices[0].status, "intact");
     assert_eq!(devices[0].entries.last().unwrap().seq, 5);
 }
+
+// ---- Revoke device (docs/design/device-management.md 4.2) ----
+
+/// A new vault on `c`, with its recovery code.
+fn init_with_code(c: &mut C) -> String {
+    let Response::Initialized {
+        token,
+        recovery_code,
+    } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    })
+    else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    recovery_code.to_string()
+}
+
+/// A second device joining the vault through the shared folder, unlocked
+/// once more so that it publishes its registry record.
+fn join_folder(dir: &Path, synced: &Path) -> C {
+    let mut c = C::new(&start(
+        dir,
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    assert!(set_sync(&mut c, Some(synced)).initialized);
+    let Response::Paired { token } = c.ok(Request::Pair {
+        client_name: "cli".into(),
+        scope: ClientScope::Full,
+        method: Some(pw()),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    c
+}
+
+fn slot_of(c: &mut C, kind: &str) -> SlotId {
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        unreachable!()
+    };
+    slots.iter().find(|s| s.kind == kind).unwrap().id
+}
+
+/// The vault's own secret and the recovery code: the strong authentication
+/// a revoke needs on a vault without a hardware factor. Credentials are not
+/// `Clone`, so this makes them afresh for each request.
+fn strong(c: &mut C, code: &str) -> impl Fn() -> Vec<(SlotId, UnlockMethod)> + use<> {
+    let (p, r) = (slot_of(c, "password"), slot_of(c, "recovery"));
+    let code = code.to_owned();
+    move || vec![(p, pw()), (r, UnlockMethod::Recovery { code: s(&code) })]
+}
+
+fn my_id(c: &mut C) -> u64 {
+    devices(c).into_iter().find(|d| d.this_device).unwrap().id
+}
+
+fn device_of(c: &mut C, id: u64) -> vault_ipc::DeviceInfo {
+    devices(c).into_iter().find(|d| d.id == id).unwrap()
+}
+
+fn state_of(c: &mut C, id: u64) -> String {
+    device_of(c, id).state
+}
+
+fn plan(c: &mut C, device: u64, keep: Vec<(SlotId, UnlockMethod)>) -> vault_ipc::RevokePlan {
+    match c.ok(Request::DeviceRevoke {
+        device,
+        keep,
+        reason: 1,
+    }) {
+        Response::RevokePlan(p) => p,
+        _ => unreachable!(),
+    }
+}
+
+fn finish(c: &mut C, device: u64, keep: Vec<(SlotId, UnlockMethod)>) -> vault_ipc::RevokeReport {
+    match c.ok(Request::DeviceRevokeFinish { device, keep }) {
+        Response::DeviceRevoked(r) => r,
+        _ => unreachable!(),
+    }
+}
+
+/// Design 4.2 and 9: three devices; A revokes D. Refused on D itself, with
+/// the vault secret alone, and for an unknown device; then D is settled
+/// revoked everywhere, the vault key rotated, items marked as exposed, and
+/// D's old copy (with what it wrote since, a counter-revoke included)
+/// refused.
+#[test]
+fn revoking_a_device_cuts_it_off_and_refuses_its_copies() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_b, dir_d) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let mut a = C::new(&start(
+        dir_a.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let code = init_with_code(&mut a);
+    a.ok(Request::PutItem {
+        id: None,
+        item: login("Bank", "https://bank.example.com"),
+    });
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, PW);
+    let mut b = join_folder(dir_b.path(), &synced);
+    let mut d = join_folder(dir_d.path(), &synced);
+    converge(&mut b, &mut a, |a| devices(a).len() >= 2);
+    converge(&mut d, &mut a, |a| devices(a).len() == 3);
+    let (a_id, b_id, d_id) = (my_id(&mut a), my_id(&mut b), my_id(&mut d));
+    assert!(devices(&mut a).iter().all(|x| x.state == "active"));
+
+    // Revoking the device you are on is refused (design 8).
+    let keep = strong(&mut d, &code);
+    let m = d.err(Request::DeviceRevoke {
+        device: d_id,
+        keep: keep(),
+        reason: 1,
+    });
+    assert!(m.contains("this device"), "{m}");
+    // The vault secret alone is not enough (design 2, 4.2 step 1).
+    let pw_slot = slot_of(&mut a, "password");
+    let m = a.err(Request::DeviceRevoke {
+        device: d_id,
+        keep: vec![(pw_slot, pw())],
+        reason: 1,
+    });
+    assert!(m.contains("second factor"), "{m}");
+    // Nor a wrong recovery code, nor a recovery code alone.
+    let rc_slot = slot_of(&mut a, "recovery");
+    let bad: String = code
+        .chars()
+        .map(|c| {
+            if c == 'A' {
+                'B'
+            } else if c.is_alphanumeric() {
+                'A'
+            } else {
+                c
+            }
+        })
+        .collect();
+    a.err(Request::DeviceRevoke {
+        device: d_id,
+        keep: vec![
+            (pw_slot, pw()),
+            (rc_slot, UnlockMethod::Recovery { code: s(&bad) }),
+        ],
+        reason: 1,
+    });
+    let m = a.err(Request::DeviceRevoke {
+        device: d_id,
+        keep: vec![(rc_slot, UnlockMethod::Recovery { code: s(&code) })],
+        reason: 1,
+    });
+    assert!(m.contains("password"), "{m}");
+    // An unknown device, and a reason that is not one.
+    let keep = strong(&mut a, &code);
+    a.err(Request::DeviceRevoke {
+        device: 0x1234,
+        keep: keep(),
+        reason: 1,
+    });
+    a.err(Request::DeviceRevoke {
+        device: d_id,
+        keep: keep(),
+        reason: 4,
+    });
+    assert!(devices(&mut a).iter().all(|x| x.state == "active"));
+    // Finishing a revoke that was never started is refused.
+    a.err(Request::DeviceRevokeFinish {
+        device: d_id,
+        keep: keep(),
+    });
+
+    // Steps 1 and 2: settled at once.
+    let p = plan(&mut a, d_id, keep());
+    assert!(!p.disputed);
+    assert_eq!(p.cloud_device, None);
+    assert!(p.collections.is_empty());
+    let info = device_of(&mut a, d_id);
+    assert_eq!(info.state, "revoked");
+    assert!(info.revoke_note.unwrap().contains("not finished"));
+    assert_eq!(state_of(&mut a, a_id), "active");
+
+    // D learns of it (the records are still under the old key) and answers
+    // with a counter-revoke: it becomes a dispute record (4.2 step 2). D is
+    // offline from now on, so it lands only in its own copy.
+    converge(&mut a, &mut d, |d| state_of(d, d_id) == "revoked");
+    set_sync(&mut d, None);
+    let keep_d = strong(&mut d, &code);
+    let counter = plan(&mut d, a_id, keep_d());
+    assert!(counter.disputed);
+    assert_eq!(state_of(&mut d, a_id), "disputed");
+    put(&mut d, None, "Written by D");
+
+    // Step 3 done by the client; then steps 4 to 11.
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: true,
+        collections: Vec::new(),
+    });
+    let r = finish(&mut a, d_id, keep());
+    assert!(!r.unfinished);
+    assert!(r.removed.is_empty());
+    assert!(r.items_marked >= 1);
+    assert!(r.not_done.iter().any(|n| n.contains("notice")));
+    assert_eq!(device_of(&mut a, d_id).revoke_note, None);
+    // The kept slots open the new key.
+    relock(&mut a, PW);
+    let Response::Slots(slots) = a.ok(Request::ListSlots) else {
+        unreachable!()
+    };
+    assert_eq!(slots.len(), 2);
+
+    // The marks show on the health page, not as fields of the item.
+    let Response::Health(h) = a.ok(Request::Health) else {
+        unreachable!()
+    };
+    assert_eq!(h.exposed.len(), 1);
+    assert_eq!(h.exposed[0].title, "Bank");
+    let Response::Item { item, .. } = a.ok(Request::GetItem {
+        id: h.exposed[0].id,
+    }) else {
+        unreachable!()
+    };
+    assert!(item.fields.is_empty());
+
+    // D's old copy, with its counter-revoke and new item, comes back as a
+    // conflict copy and as the synced file itself: refused (retired key).
+    std::fs::copy(
+        dir_d.path().join("data/vault.svault"),
+        shared.path().join("vault (1).svault"),
+    )
+    .unwrap();
+    sync_now(&mut a);
+    assert!(!titles(&mut a).contains(&"Written by D".to_owned()));
+    assert_eq!(state_of(&mut a, a_id), "active");
+    assert_eq!(state_of(&mut a, d_id), "revoked");
+    std::fs::remove_file(shared.path().join("vault (1).svault")).unwrap();
+    let good = std::fs::read(&synced).unwrap();
+    std::fs::copy(dir_d.path().join("data/vault.svault"), &synced).unwrap();
+    let err = sync_now(&mut a).error.unwrap_or_default();
+    assert!(err.contains("revoked"), "{err}");
+    assert!(!titles(&mut a).contains(&"Written by D".to_owned()));
+    std::fs::write(&synced, &good).unwrap();
+
+    // B takes the new key at its next unlock and agrees: D revoked, A and B
+    // active.
+    b.ok(Request::Lock);
+    b.ok(Request::Unlock { method: pw() });
+    converge(&mut a, &mut b, |b| state_of(b, d_id) == "revoked");
+    assert_eq!(state_of(&mut b, a_id), "active");
+    assert_eq!(state_of(&mut b, b_id), "active");
+}
+
+/// Design 4.2 step 2 and 4.5: A revokes B; B, which still has the vault key
+/// and sees the record, answers by revoking A. That is written as a dispute
+/// record, both are disputed, and A's revoke stops before any key changes.
+#[test]
+fn a_counter_revoke_makes_a_dispute_and_nothing_rotates() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = C::new(&start(
+        dir_a.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let code = init_with_code(&mut a);
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, PW);
+    let mut b = join_folder(dir_b.path(), &synced);
+    converge(&mut b, &mut a, |a| devices(a).len() == 2);
+    let (a_id, b_id) = (my_id(&mut a), my_id(&mut b));
+
+    let keep = strong(&mut a, &code);
+    assert!(!plan(&mut a, b_id, keep()).disputed);
+    converge(&mut a, &mut b, |b| state_of(b, b_id) == "revoked");
+    let keep_b = strong(&mut b, &code);
+    assert!(plan(&mut b, a_id, keep_b()).disputed);
+    converge(&mut b, &mut a, |a| state_of(a, a_id) == "disputed");
+    assert_eq!(state_of(&mut a, b_id), "disputed");
+
+    // Nothing automatic: no rotation, and B still opens what A writes.
+    let m = a.err(Request::DeviceRevokeFinish {
+        device: b_id,
+        keep: keep(),
+    });
+    assert!(m.contains("conflict"), "{m}");
+    put(&mut a, None, "After the dispute");
+    converge(&mut a, &mut b, |b| {
+        titles(b).contains(&"After the dispute".to_owned())
+    });
+    // Running the revoke again says the same.
+    assert!(plan(&mut a, b_id, keep()).disputed);
+}
+
+/// Design 8: a revoke interrupted after step 2 (here: the vault locked, as
+/// after a crash) is listed as unfinished and resumes without new records;
+/// an unreachable server leaves the key rotated and the server part listed
+/// until a later run finishes it; a second revoke waits for the first.
+#[test]
+fn an_interrupted_revoke_resumes() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_d, dir_e) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let mut a = C::new(&start(
+        dir_a.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let code = init_with_code(&mut a);
+    put(&mut a, None, "Note");
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, PW);
+    let mut d = join_folder(dir_d.path(), &synced);
+    let mut e = join_folder(dir_e.path(), &synced);
+    converge(&mut d, &mut a, |a| devices(a).len() >= 2);
+    converge(&mut e, &mut a, |a| devices(a).len() == 3);
+    let (a_id, d_id, e_id) = (my_id(&mut a), my_id(&mut d), my_id(&mut e));
+    set_sync(&mut d, None);
+    set_sync(&mut e, None);
+
+    let keep = strong(&mut a, &code);
+    plan(&mut a, d_id, keep());
+    let record = |dir: &Path| {
+        open_file(&dir.join("data/vault.svault"))
+            .setting(&vault_core::revocation::revocation_name(d_id, a_id))
+            .unwrap()
+            .to_vec()
+    };
+    let first = record(dir_a.path());
+    // "Crash": everything in memory is gone.
+    relock(&mut a, PW);
+    assert!(
+        device_of(&mut a, d_id)
+            .revoke_note
+            .unwrap()
+            .contains("server access")
+    );
+    // Another revoke waits.
+    let m = a.err(Request::DeviceRevoke {
+        device: e_id,
+        keep: keep(),
+        reason: 2,
+    });
+    assert!(m.contains("not finished"), "{m}");
+    // Resumed: the same records (signatures are deterministic, so a new
+    // record would differ only by its epoch and time).
+    std::thread::sleep(Duration::from_millis(1100));
+    let p = plan(&mut a, d_id, keep());
+    assert!(!p.own_removed);
+    assert_eq!(record(dir_a.path()), first);
+
+    // The server cannot be reached: the keys still change.
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: false,
+        collections: Vec::new(),
+    });
+    let r = finish(&mut a, d_id, keep());
+    assert!(r.unfinished);
+    assert_eq!(r.items_marked, 1);
+    assert!(
+        device_of(&mut a, d_id)
+            .revoke_note
+            .unwrap()
+            .contains("server access not yet removed")
+    );
+    // Later the server answers: only the server part is left, nothing is
+    // marked or rotated twice.
+    let p = plan(&mut a, d_id, keep());
+    assert!(!p.own_removed);
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: true,
+        collections: Vec::new(),
+    });
+    let r = finish(&mut a, d_id, keep());
+    assert!(!r.unfinished);
+    assert_eq!(r.items_marked, 0);
+    assert!(r.removed.is_empty());
+    assert_eq!(device_of(&mut a, d_id).revoke_note, None);
+    // Now E can be revoked.
+    assert!(!plan(&mut a, e_id, keep()).disputed);
+}
+
+/// Design 4.2 steps 3 and 6: the person's access to an owned shared
+/// collection is replaced (only by one to the same mailbox), and its key is
+/// rotated; the sharing identity is listed as not replaced.
+#[test]
+fn a_revoke_replaces_collection_access_and_rotates_owned_collections() {
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_d) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = C::new(&start(
+        dir_a.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let code = init_with_code(&mut a);
+    let Response::SharingCard { fingerprint, .. } = a.ok(Request::SharingIdentity {
+        name: Some("Alex".into()),
+    }) else {
+        unreachable!()
+    };
+    let Response::Collections(cs) = a.ok(Request::CollectionCreate {
+        name: "Family".into(),
+        device: mailbox_access("00000000000000aa"),
+    }) else {
+        unreachable!()
+    };
+    let cid = cs[0].id;
+    let wifi = put(&mut a, None, "Home wifi");
+    a.ok(Request::MoveItem {
+        id: wifi,
+        to: Some(cid),
+    });
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, PW);
+    let mut d = join_folder(dir_d.path(), &synced);
+    converge(&mut d, &mut a, |a| devices(a).len() == 2);
+    let d_id = my_id(&mut d);
+    let hex = data_encoding::HEXLOWER.encode(&cid);
+    let copy = dir_a
+        .path()
+        .join("data/shared")
+        .join(&hex)
+        .join("cloud/vault.svault");
+    let before = std::fs::read(&copy).unwrap();
+
+    let keep = strong(&mut a, &code);
+    let p = plan(&mut a, d_id, keep());
+    assert_eq!(p.collections.len(), 1);
+    let c = &p.collections[0];
+    assert!(c.owner);
+    assert_eq!(c.id, cid);
+    assert!(c.access == mailbox_access("00000000000000aa"));
+    assert_eq!(c.access_name, vault_ipc::member_access_name(&fingerprint));
+    assert_eq!(c.members.len(), 1);
+    assert_eq!(c.members[0], c.access_name);
+
+    // A new access to another mailbox is refused.
+    let mut elsewhere = mailbox_access("00000000000000cc");
+    elsewhere.mailbox = "fedcba9876543210fedcba9876543210".into();
+    a.err(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: true,
+        collections: vec![(cid, elsewhere)],
+    });
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: true,
+        collections: vec![(cid, mailbox_access("00000000000000cc"))],
+    });
+    assert_eq!(
+        collections(&mut a)[0].device.as_ref().unwrap().device,
+        "00000000000000cc"
+    );
+    let r = finish(&mut a, d_id, keep());
+    assert!(!r.unfinished);
+    assert_eq!(r.collections_rotated, ["Family"]);
+    assert!(r.not_done.iter().any(|n| n.contains("sharing identity")));
+    // Still readable, under a new key: the old copy no longer merges.
+    assert!(titles(&mut a).contains(&"Home wifi".to_owned()));
+    let after = std::fs::read(&copy).unwrap();
+    assert_ne!(before, after);
+    let me = {
+        let v = open_file(&dir_a.path().join("data/vault.svault"));
+        let raw = v
+            .setting(vaultd::shared::IDENTITY_SETTING)
+            .unwrap()
+            .to_vec();
+        let st: vaultd::shared::IdentitySetting = postcard::from_bytes(&raw).unwrap();
+        vault_core::identity::Identity::from_seed(st.seed)
+    };
+    let old = vault_core::ParsedVault::parse(&before)
+        .unwrap()
+        .unlock_member(&me)
+        .unwrap();
+    let mut new = vault_core::ParsedVault::parse(&after)
+        .unwrap()
+        .unlock_member(&me)
+        .unwrap();
+    assert_eq!(
+        new.merge(
+            &mut vault_core::OsRandom,
+            &old,
+            &vault_core::item::ItemMerge
+        )
+        .err(),
+        Some(vault_core::Error::RetiredKey)
+    );
+    // The new access went where `vault-sync` reads it.
+    let file = std::fs::read_to_string(
+        dir_a
+            .path()
+            .join("data/shared")
+            .join(&hex)
+            .join("cloud")
+            .join(vault_ipc::CLOUD_DEVICE_FILE),
+    )
+    .unwrap();
+    assert!(file.contains("00000000000000cc"));
+}
+
+/// Design 3.3: a device's registry record names its id on the vault's own
+/// mailbox once cloud sync is attached, so a revoke can remove it.
+#[test]
+fn the_registry_record_carries_the_cloud_device_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = C::new(&start(
+        dir.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    init(&mut a);
+    relock(&mut a, PW);
+    let id = my_id(&mut a);
+    let access = mailbox_access("00000000000000aa");
+    a.ok(Request::CloudSet {
+        settings: Some(vault_ipc::CloudSettings {
+            server: access.server.clone(),
+            mailbox: access.mailbox.clone(),
+            account_id: String::new(),
+            worker: String::new(),
+            admin_key: s("admin"),
+            api_token: None,
+            ca_cert: None,
+        }),
+    });
+    a.ok(Request::CloudAttach {
+        device: Some(access),
+        file: None,
+    });
+    let v = open_file(&dir.path().join("data/vault.svault"));
+    let name = vault_core::registry::setting_name(id);
+    let r = vault_core::registry::DeviceRecord::open(&name, v.setting(&name).unwrap()).unwrap();
+    assert_eq!(r.cloud_device.as_deref(), Some("00000000000000aa"));
+}

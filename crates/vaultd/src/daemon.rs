@@ -158,6 +158,8 @@ const PROMPT_COOLDOWN: Duration = Duration::from_secs(10);
 
 type R<T> = Result<T, String>;
 
+mod devrevoke;
+
 const QUICK_NOT_NOW: &str = "quick unlock is not available now: unlock with your password \
                              (or another method) first";
 
@@ -1883,16 +1885,20 @@ impl Daemon {
             .ok_or("this device's standby key does not open")?
             .public();
         let filed = self.record_under_my_id();
-        // Name, creation time and cloud details are only taken over from a
+        // Name, creation time and local slots are only taken over from a
         // record this device signed itself.
         let mine = filed.as_ref().filter(|o| o.device_pub == public);
         let keys_same = mine.is_some_and(|o| o.standby_pub == standby);
         let name = rename
             .map(str::to_owned)
             .or_else(|| mine.map(|o| o.name.clone()));
+        let cloud = self.my_cloud_id();
         if keys_same
-            && mine
-                .is_some_and(|o| o.last_seen >= today && name.as_deref() == Some(o.name.as_str()))
+            && mine.is_some_and(|o| {
+                o.last_seen >= today
+                    && name.as_deref() == Some(o.name.as_str())
+                    && o.cloud_device == cloud
+            })
         {
             return Ok(());
         }
@@ -1915,7 +1921,7 @@ impl Daemon {
             device_pub: public,
             standby_pub: standby,
             key_epoch,
-            cloud_device: mine.and_then(|o| o.cloud_device.clone()),
+            cloud_device: cloud,
             local_slots: mine.map_or_else(Vec::new, |o| o.local_slots.clone()),
             last_seen: today,
         };
@@ -1928,6 +1934,19 @@ impl Daemon {
             .set_setting(&setting, Some(&value))
             .map_err(e)?;
         self.save()
+    }
+
+    /// This device's id on the vault's own mailbox (16 hex), for its
+    /// registry record, so that revoking it can remove its server access
+    /// (device-management.md 3.3, 4.2 step 3). Only an access to the mailbox
+    /// in the vault's cloud settings counts.
+    fn my_cloud_id(&self) -> Option<String> {
+        let settings: CloudSettings =
+            postcard::from_bytes(self.vault.as_ref()?.setting(CLOUD_SETTING)?).ok()?;
+        let text =
+            Zeroizing::new(std::fs::read_to_string(self.cloud_dir().join(CLOUD_DEVICE_FILE)).ok()?);
+        let d = CloudDevice::from_text(&text)?;
+        (d.mailbox == settings.mailbox && d.server == settings.server).then(|| d.device.clone())
     }
 
     /// The highest key epoch this device has published (state file).
@@ -1953,6 +1972,12 @@ impl Daemon {
         let mut seen =
             registry::Seen::from_bytes(&self.store.read_state("registry-seen").unwrap_or_default());
         let before = seen.clone();
+        let (_, ledger) = self.revocation_records()?;
+        let notes: Vec<(u64, String)> = self
+            .progress_target()
+            .and_then(|t| Some((t, self.revoke_note(t)?)))
+            .into_iter()
+            .collect();
         let v = self.vault()?;
         let mut out: Vec<DeviceInfo> = v
             .settings_with_prefix(registry::SETTING_PREFIX)
@@ -1982,6 +2007,11 @@ impl Daemon {
                     last_seen: r.last_seen,
                     key_epoch: r.key_epoch,
                     warning,
+                    state: devrevoke::state_word(ledger.state(r.device_id)).into(),
+                    revoke_note: notes
+                        .iter()
+                        .find(|(t, _)| *t == r.device_id)
+                        .map(|(_, n)| n.clone()),
                 }
             })
             .collect();
@@ -2614,7 +2644,13 @@ impl Daemon {
         if let Some(f) = file {
             crate::store::write_atomic(&copy, &f).map_err(|e| e.to_string())?;
         }
-        self.set_sync(Some(copy.display().to_string()))
+        let r = self.set_sync(Some(copy.display().to_string()));
+        if self.vault.is_some()
+            && let Err(err) = self.publish_device_record(None)
+        {
+            eprintln!("vaultd: could not update this device's registry entry: {err}");
+        }
+        r
     }
 
     fn me(&self) -> R<(Identity, String)> {
@@ -3674,6 +3710,19 @@ impl Daemon {
                 Ok(Response::Ok)
             }
             Request::Devices => Ok(Response::Devices(self.devices()?)),
+            Request::DeviceRevoke {
+                device,
+                keep,
+                reason,
+            } => self.device_revoke(device, &keep, reason),
+            Request::DeviceRevokeServer {
+                device,
+                own_removed,
+                collections,
+            } => self.device_revoke_server(device, own_removed, collections),
+            Request::DeviceRevokeFinish { device, keep } => {
+                self.device_revoke_finish(device, &keep)
+            }
             Request::DeviceRename { name } => {
                 let name = name.trim();
                 if !registry::name_ok(name) {
@@ -4001,6 +4050,9 @@ fn activity_event(r: &Request) -> Option<(&'static str, bool)> {
         | Request::AddRecoverySlot { .. } => ("add-slot", true),
         Request::RemoveSlot { .. } => ("remove-slot", true),
         Request::Revoke { .. } => ("revoke", true),
+        Request::DeviceRevoke { .. } | Request::DeviceRevokeFinish { .. } => {
+            ("revoke-device", true)
+        }
         Request::GetItem { .. } => ("read-item", false),
         Request::GetForFill { .. } => ("autofill", false),
         Request::ExportKey { .. } => ("export-key", true),

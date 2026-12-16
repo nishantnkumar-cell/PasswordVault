@@ -535,6 +535,38 @@ pub enum Request {
     /// Check the logins for reused, weak and old passwords and missing
     /// one-time codes (docs/design/vault-health.md). Full clients only.
     Health,
+    /// Revoke another device (docs/design/device-management.md 4.2, steps
+    /// 1 and 2). `keep` lists the slots to keep through the vault key
+    /// rotation with their credentials, as for [`Request::Revoke`]; it must
+    /// prove the password and a second factor (a FIDO2 key or phone
+    /// passkey, a TPM slot with its PIN, or the recovery code). Writes the
+    /// revocation and decision, or only a dispute record when this device is
+    /// itself named by a revocation. `reason`: 1 lost or stolen, 2 retired,
+    /// 3 other. Answered with [`Response::RevokePlan`]; the client then
+    /// removes server access and sends [`Request::DeviceRevokeServer`] and
+    /// [`Request::DeviceRevokeFinish`]. Sending it again for a device whose
+    /// revoke did not finish resumes it. Full clients only.
+    DeviceRevoke {
+        device: u64,
+        keep: Vec<(SlotId, UnlockMethod)>,
+        reason: u8,
+    },
+    /// What the client did on the sync server for the revoke in progress
+    /// (step 3): whether the device's access to the vault's own mailbox is
+    /// gone (or there was none), and the fresh accesses that replace this
+    /// person's access to shared collections (the old ones deleted).
+    DeviceRevokeServer {
+        device: u64,
+        own_removed: bool,
+        collections: Vec<([u8; 16], CloudDevice)>,
+    },
+    /// The rest of the revoke in progress (steps 4 to 11): the vault key
+    /// rotation with `keep` (proved again), owned collections re-keyed,
+    /// items marked as exposed. Answered with [`Response::DeviceRevoked`].
+    DeviceRevokeFinish {
+        device: u64,
+        keep: Vec<(SlotId, UnlockMethod)>,
+    },
 }
 
 /// What a website asked about checking who the user is.
@@ -802,6 +834,12 @@ pub struct DeviceInfo {
     /// Set when the record looks put back or swapped (an older epoch than
     /// seen before, or another key at the same epoch).
     pub warning: Option<String>,
+    /// From the revocation records (device-management.md 4.5): "active",
+    /// "kept", "revoked, not settled", "revoked" or "disputed".
+    pub state: String,
+    /// A revoke of this device that this device started and did not finish
+    /// (for example "server access not yet removed").
+    pub revoke_note: Option<String>,
 }
 
 /// A login named in a health report: its id and title, never its password.
@@ -855,6 +893,9 @@ pub struct HealthReport {
     pub twofa: Vec<HealthItem>,
     /// State of the breach list.
     pub breach: BreachState,
+    /// Was in the vault when a device was revoked, and its password not
+    /// changed since (device-management.md 4.2 step 10).
+    pub exposed: Vec<HealthItem>,
 }
 
 /// An item in the trash (`Request::ListTrash`).
@@ -1165,6 +1206,77 @@ pub enum Response {
     Devices(Vec<DeviceInfo>),
     /// What [`Request::Health`] found.
     Health(HealthReport),
+    /// What [`Request::DeviceRevoke`] did and what is left for the client.
+    RevokePlan(RevokePlan),
+    /// What [`Request::DeviceRevokeFinish`] did.
+    DeviceRevoked(RevokeReport),
+}
+
+/// The name a person's access to a shared collection's mailbox has on the
+/// server: `member-` and the first 8 bytes of their sharing identity's
+/// fingerprint in hex. The owner removes every access whose name is not a
+/// current member's.
+pub fn member_access_name(fingerprint: &[u8; 32]) -> String {
+    format!(
+        "member-{}",
+        data_encoding::HEXLOWER.encode(&fingerprint[..8])
+    )
+}
+
+/// The server part of a device revoke, for the client to do
+/// (device-management.md 4.2 step 3).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct RevokePlan {
+    pub device: u64,
+    pub name: String,
+    /// This device is itself named by a revocation, or the target revoked
+    /// it: a dispute record was written and nothing else happens. Resolve
+    /// the dispute first.
+    pub disputed: bool,
+    /// The target's id on the vault's own mailbox, when its registry record
+    /// names one that no other record also claims. `None`: not known (an
+    /// older record); the client lists the server's devices instead.
+    pub cloud_device: Option<String>,
+    /// The target's server access was already removed by an earlier try.
+    pub own_removed: bool,
+    /// Shared collections whose access (one per person, shared by all of
+    /// their devices, so the target knows it) must be replaced.
+    pub collections: Vec<RevokeAccess>,
+}
+
+/// One shared collection access to replace.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct RevokeAccess {
+    pub id: [u8; 16],
+    pub name: String,
+    /// This person owns the collection.
+    pub owner: bool,
+    /// The access to replace.
+    pub access: CloudDevice,
+    /// The name this person's accesses have on the server (`member-` and
+    /// 16 hex digits of their identity's fingerprint).
+    pub access_name: String,
+    /// For an owned collection: the access names of every current member;
+    /// any other access on its mailbox is removed too.
+    pub members: Vec<String>,
+}
+
+/// What a device revoke did (device-management.md 4.2).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RevokeReport {
+    pub device: u64,
+    pub name: String,
+    /// Slots removed by the vault key rotation, to enrol again.
+    pub removed: Vec<SlotId>,
+    /// Shared collections whose key was rotated.
+    pub collections_rotated: Vec<String>,
+    /// Items marked "exposed to a revoked device".
+    pub items_marked: u32,
+    /// Steps not done, each with why: the user must know.
+    pub not_done: Vec<String>,
+    /// Kept in progress: the server part is not finished; send
+    /// [`Request::DeviceRevoke`] again later to finish it.
+    pub unfinished: bool,
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).
