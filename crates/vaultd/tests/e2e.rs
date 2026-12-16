@@ -1030,6 +1030,23 @@ fn sync_now(c: &mut C) -> vault_ipc::SyncInfo {
     }
 }
 
+/// Sync `writer` and then `reader` until `done` holds for `reader`.
+///
+/// Each daemon also syncs in the background, and two can write the folder's
+/// copy at once: the later write drops what the other just put there. The
+/// writer still has it and puts it back at its next sync.
+fn converge(writer: &mut C, reader: &mut C, mut done: impl FnMut(&mut C) -> bool) {
+    for _ in 0..10 {
+        sync_now(writer);
+        assert_eq!(sync_now(reader).error, None);
+        if done(reader) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the two devices did not converge");
+}
+
 fn put(c: &mut C, id: Option<vault_ipc::ItemId>, title: &str) -> vault_ipc::ItemId {
     match c.ok(Request::PutItem {
         id,
@@ -1427,8 +1444,7 @@ fn two_devices_sync_through_a_folder() {
 
     // Edits flow both ways.
     put(&mut b, None, "From B");
-    assert_eq!(sync_now(&mut a).error, None);
-    assert_eq!(titles(&mut a), ["From B", "Wifi"]);
+    converge(&mut b, &mut a, |a| titles(a) == ["From B", "Wifi"]);
 
     // Edits made while B was offline conflict; both are kept.
     set_sync(&mut b, None);
@@ -3140,9 +3156,8 @@ fn devices_publish_signed_registry_records() {
     b.token = Some(token);
     b.ok(Request::Lock);
     b.ok(Request::Unlock { method: pw() });
-    sync_now(&mut a);
+    converge(&mut b, &mut a, |a| devices(a).len() == 2);
     let seen_by_a = devices(&mut a);
-    assert_eq!(seen_by_a.len(), 2, "{seen_by_a:?}");
     assert_eq!(seen_by_a.iter().filter(|d| d.this_device).count(), 1);
     assert!(
         seen_by_a
@@ -3158,7 +3173,9 @@ fn devices_publish_signed_registry_records() {
     );
 
     // Someone with the vault key edits A's record by hand: it no longer
-    // verifies and is not listed.
+    // verifies and is not listed. A is locked first, so that it cannot write
+    // over the edit.
+    a.ok(Request::Lock);
     let mut v = open_file(&synced);
     let a_id = seen_by_a.iter().find(|d| d.this_device).unwrap().id;
     let name = vault_core::registry::setting_name(a_id);
@@ -3166,8 +3183,15 @@ fn devices_publish_signed_registry_records() {
     let at = value.len() / 3;
     value[at] ^= 1;
     v.set_setting(&name, Some(&value)).unwrap();
-    std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
-    sync_now(&mut b);
+    let edited = v.to_bytes(&mut vault_core::OsRandom).unwrap();
+    // B's own background sync may still write over it: put it back if so.
+    for _ in 0..10 {
+        std::fs::write(&synced, &edited).unwrap();
+        sync_now(&mut b);
+        if devices(&mut b).len() == 1 {
+            break;
+        }
+    }
     assert_eq!(devices(&mut b).len(), 1);
 }
 
