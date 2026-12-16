@@ -553,12 +553,16 @@ pub enum Request {
     },
     /// What the client did on the sync server for the revoke in progress
     /// (step 3): whether the device's access to the vault's own mailbox is
-    /// gone (or there was none), and the fresh accesses that replace this
-    /// person's access to shared collections (the old ones deleted).
+    /// gone (or there was none); fresh accesses to shared collections to
+    /// keep in place of this person's old ones (`stored`, sent before the
+    /// old ones are deleted, so a failure never leaves the person without
+    /// one); and the collections whose old accesses are now deleted
+    /// (`replaced`).
     DeviceRevokeServer {
         device: u64,
         own_removed: bool,
-        collections: Vec<([u8; 16], CloudDevice)>,
+        stored: Vec<([u8; 16], CloudDevice)>,
+        replaced: Vec<[u8; 16]>,
     },
     /// The rest of the revoke in progress (steps 4 to 11): the vault key
     /// rotation with `keep` (proved again), owned collections re-keyed,

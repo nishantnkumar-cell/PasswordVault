@@ -3658,7 +3658,8 @@ fn revoking_a_device_cuts_it_off_and_refuses_its_copies() {
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
         own_removed: true,
-        collections: Vec::new(),
+        stored: Vec::new(),
+        replaced: Vec::new(),
     });
     let r = finish(&mut a, d_id, keep());
     assert!(!r.unfinished);
@@ -3821,7 +3822,8 @@ fn an_interrupted_revoke_resumes() {
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
         own_removed: false,
-        collections: Vec::new(),
+        stored: Vec::new(),
+        replaced: Vec::new(),
     });
     let r = finish(&mut a, d_id, keep());
     assert!(r.unfinished);
@@ -3839,7 +3841,8 @@ fn an_interrupted_revoke_resumes() {
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
         own_removed: true,
-        collections: Vec::new(),
+        stored: Vec::new(),
+        replaced: Vec::new(),
     });
     let r = finish(&mut a, d_id, keep());
     assert!(!r.unfinished);
@@ -3911,17 +3914,30 @@ fn a_revoke_replaces_collection_access_and_rotates_owned_collections() {
     a.err(Request::DeviceRevokeServer {
         device: d_id,
         own_removed: true,
-        collections: vec![(cid, elsewhere)],
+        stored: vec![(cid, elsewhere)],
+        replaced: Vec::new(),
     });
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
         own_removed: true,
-        collections: vec![(cid, mailbox_access("00000000000000cc"))],
+        stored: vec![(cid, mailbox_access("00000000000000cc"))],
+        replaced: Vec::new(),
     });
     assert_eq!(
         collections(&mut a)[0].device.as_ref().unwrap().device,
         "00000000000000cc"
     );
+    // Stored but the old access not yet deleted: still listed as to do.
+    let p = plan(&mut a, d_id, keep());
+    assert_eq!(p.collections.len(), 1);
+    assert!(p.collections[0].access == mailbox_access("00000000000000cc"));
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        own_removed: false,
+        stored: Vec::new(),
+        replaced: vec![cid],
+    });
+    assert!(plan(&mut a, d_id, keep()).collections.is_empty());
     let r = finish(&mut a, d_id, keep());
     assert!(!r.unfinished);
     assert_eq!(r.collections_rotated, ["Family"]);

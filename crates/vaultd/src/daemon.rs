@@ -3718,8 +3718,9 @@ impl Daemon {
             Request::DeviceRevokeServer {
                 device,
                 own_removed,
-                collections,
-            } => self.device_revoke_server(device, own_removed, collections),
+                stored,
+                replaced,
+            } => self.device_revoke_server(device, own_removed, stored, &replaced),
             Request::DeviceRevokeFinish { device, keep } => {
                 self.device_revoke_finish(device, &keep)
             }

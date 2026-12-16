@@ -30,6 +30,7 @@ use vault_core::{OsRandom, SecureRandom};
 use vault_ipc::Secret;
 
 pub mod flows;
+pub mod revoke;
 pub mod share;
 pub mod tls;
 

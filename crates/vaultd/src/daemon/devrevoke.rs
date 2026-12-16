@@ -412,7 +412,8 @@ impl Daemon {
         &mut self,
         target: u64,
         own_removed: bool,
-        collections: Vec<([u8; 16], CloudDevice)>,
+        stored: Vec<([u8; 16], CloudDevice)>,
+        replaced: &[[u8; 16]],
     ) -> R<Response> {
         self.vault()?;
         let mut p = self
@@ -420,7 +421,7 @@ impl Daemon {
             .filter(|p| p.target == target)
             .ok_or("no revoke of that device is in progress")?;
         let mut list = self.joined();
-        for (id, access) in &collections {
+        for (id, access) in &stored {
             check_device(access)?;
             let j = list
                 .iter_mut()
@@ -433,16 +434,19 @@ impl Daemon {
             }
             j.device = access.clone();
         }
-        if !collections.is_empty() {
+        if !stored.is_empty() {
             self.set_joined(&list)?;
             if let Some((me, _)) = self.identity() {
-                self.shared.load(list, &me);
+                self.shared.load(list.clone(), &me);
             }
         }
         p.own_removed |= own_removed;
-        for (id, _) in collections {
-            if !p.replaced.contains(&id) {
-                p.replaced.push(id);
+        for id in replaced {
+            if !list.iter().any(|j| &j.id == id) {
+                return Err("no such shared collection".into());
+            }
+            if !p.replaced.contains(id) {
+                p.replaced.push(*id);
             }
         }
         self.put_progress(&p)?;

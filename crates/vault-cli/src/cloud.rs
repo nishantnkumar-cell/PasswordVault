@@ -91,6 +91,15 @@ pub fn cloud(rest: &[String]) {
                 "`vault cloud update` will ask for one. You can also delete the token in the Cloudflare dashboard."
             );
         }
+        "admin-key" => {
+            let mut c = Client::connect();
+            let token = flag(rest, "--token").map(Zeroizing::new);
+            ok(vault_cloud::revoke::rotate_admin_key(
+                &mut call(&mut c),
+                token,
+            ));
+            println!("The server has a new admin key, kept in the vault.");
+        }
         "off" => off(rest.iter().any(|a| a == "--everywhere")),
         other => die(format!("unknown cloud command {other}; see `vault help`")),
     }
@@ -185,7 +194,7 @@ fn status() {
     }
 }
 
-fn call(c: &mut Client) -> impl FnMut(Request) -> vault_cloud::Result<Response> + '_ {
+pub(crate) fn call(c: &mut Client) -> impl FnMut(Request) -> vault_cloud::Result<Response> + '_ {
     |r| Ok(c.try_call(r))
 }
 

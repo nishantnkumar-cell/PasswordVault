@@ -19,8 +19,8 @@ use vault_core::totp::TotpConfig;
 use vault_hw::phone::{self, PasskeyCred, PhoneEvent};
 use vault_ipc::{
     ClientScope, ClientToken, Envelope, GenerateOptions, ImportFormat, ItemSummary, KeyKind,
-    PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SecretBytes, SlotInfo, SyncInfo,
-    UnlockMethod, hex, local, parse_id, read_frame, write_frame,
+    PasswordStyle, QuickUnlockInfo, Request, Response, Secret, SecretBytes, SlotId, SlotInfo,
+    SyncInfo, UnlockMethod, hex, local, parse_id, read_frame, write_frame,
 };
 use zeroize::Zeroizing;
 
@@ -121,6 +121,9 @@ BACKUPS
   snapshots                    list the copies vaultd keeps before merges, imports and revokes
   devices                      this vault's devices: name, system, last seen, safety code
   devices rename NAME          rename this device
+  devices revoke ID --keep SLOT[,SLOT..] [--reason lost|retired|other]
+                               cut a lost device off: server access, vault key, shared
+                               collection keys, admin key; needs a second factor in --keep
   activity [--last N]          what unlocked, read, exported or signed lately (no secrets)
   activity --all-devices       the synced, signed log of every device, with its chain status
   activity --export FILE       the signed log as JSON, for an investigation
@@ -152,6 +155,7 @@ CLOUD SYNC                     ways 2 and 3 above (user guide, chapters 15 and 1
   cloud devices                list devices; `cloud remove ID` cuts one off (a lost phone)
   cloud update                 upload this program's newer sync server code
   cloud forget-token           stop keeping the Cloudflare API token in the vault
+  cloud admin-key [--token T]  give the server a new admin key (after revoking a device)
   cloud off [--everywhere]     stop on this device; --everywhere also deletes the server copy
   share card [--name NAME]     your sharing card, to send to whoever makes a shared collection
   share list                   shared collections you belong to, with members and safety codes
@@ -406,7 +410,7 @@ fn day(t: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// `vault devices` and `vault devices rename NAME`.
+/// `vault devices`, `vault devices rename NAME` and `vault devices revoke ID`.
 fn devices(rest: &[String]) {
     let mut c = Client::connect();
     match rest.first().map(String::as_str) {
@@ -420,8 +424,9 @@ fn devices(rest: &[String]) {
             println!("Renamed this device.");
             return;
         }
+        Some("revoke") => return devices_revoke(&mut c, &rest[1..]),
         Some(other) => die(format!(
-            "unknown option {other}; usage: vault devices [rename NAME]"
+            "unknown option {other}; usage: vault devices [rename NAME | revoke ID]"
         )),
     }
     let Response::Devices(list) = c.call(Request::Devices) else {
@@ -433,13 +438,140 @@ fn devices(rest: &[String]) {
     for d in list {
         let day = d.last_seen / 86_400;
         println!(
-            "{}{}  ({}, keys {})\n    last seen {}  safety code {}",
+            "{}{}  ({}, keys {})\n    id {:016x}  last seen {}  safety code {}",
             d.name,
             if d.this_device { "  [this device]" } else { "" },
             d.platform,
             d.key_epoch + 1,
+            d.id,
             date_of_day(day),
             d.safety_code
+        );
+        if d.state != "active" {
+            println!("    {}", d.state.to_uppercase());
+        }
+        if d.state == "disputed" {
+            println!(
+                "    Revocations conflict: devices revoked each other. Nothing is applied \
+                 automatically. If you no longer hold one of them, change your password and \
+                 revoke factors (`vault revoke`) from a device you hold."
+            );
+        }
+        if let Some(n) = &d.revoke_note {
+            println!("    {n}");
+        }
+        if let Some(w) = &d.warning {
+            println!("    warning: {w}");
+        }
+    }
+}
+
+/// `vault devices revoke ID --keep SLOT[,SLOT..] [--reason lost|retired|other]
+/// [--server-id ID] [--token TOKEN]` (docs/design/device-management.md 4.2).
+fn devices_revoke(c: &mut Client, rest: &[String]) {
+    let usage = "usage: vault devices revoke ID --keep SLOT[,SLOT..] [--reason lost|retired|other] \
+                 [--server-id ID] [--token CLOUDFLARE-TOKEN]";
+    let want = rest
+        .iter()
+        .take_while(|a| !a.starts_with("--"))
+        .next()
+        .unwrap_or_else(|| die(usage))
+        .to_ascii_lowercase();
+    let Response::Devices(list) = c.call(Request::Devices) else {
+        die("unexpected response")
+    };
+    let hits: Vec<_> = list
+        .iter()
+        .filter(|d| format!("{:016x}", d.id).starts_with(&want))
+        .collect();
+    let d = match hits.as_slice() {
+        [d] => (*d).clone(),
+        [] => die("no device with that id; `vault devices` lists them"),
+        _ => die("that id prefix is ambiguous"),
+    };
+    if d.this_device {
+        die("that is this device: revoke it from another device, or turn cloud sync off here");
+    }
+    let reason = match flag_value(rest, "--reason").as_deref() {
+        None | Some("lost") => 1,
+        Some("retired") => 2,
+        Some("other") => 3,
+        Some(r) => die(format!("unknown reason {r}; use lost, retired or other")),
+    };
+    let list = flag_value(rest, "--keep").unwrap_or_else(|| {
+        die(
+            "--keep SLOT[,SLOT..] is required: the slots to keep, with your password slot and \
+             a second factor (a security key or phone passkey, a TPM slot with a PIN, or the \
+             recovery code); see `vault slots`",
+        )
+    });
+    println!(
+        "Revoking {} ({:016x}) will:\n\
+         \x20 1. remove its access to the sync server and your shared collections;\n\
+         \x20 2. rotate the vault key and re-key every item; slots not kept are removed;\n\
+         \x20 3. give your shared collections a new key;\n\
+         \x20 4. replace the server's admin key (when the Cloudflare token is kept);\n\
+         \x20 5. mark every item as exposed: change the passwords, one-time code seeds,\n\
+         \x20    passkeys, SSH and OpenPGP keys it held.\n\
+         If whoever has it may know your password, add a new password slot first\n\
+         (`vault add-slot password`) and keep that one instead.",
+        d.name, d.id
+    );
+    if !ask("Revoke it? [y/N]: ").trim().eq_ignore_ascii_case("y") {
+        die("nothing was changed");
+    }
+    let keep = prompt_keep(c, &list);
+    let make = || {
+        keep.iter()
+            .map(|(id, m)| (*id, copy_method(m)))
+            .collect::<Vec<_>>()
+    };
+    let server_id = flag_value(rest, "--server-id");
+    let token = flag_value(rest, "--token").map(Zeroizing::new);
+    let out = vault_cloud::revoke::device_revoke(
+        &mut cloud::call(c),
+        d.id,
+        reason,
+        &make,
+        server_id.as_deref(),
+        token,
+        &|p| eprintln!("{p}"),
+    )
+    .unwrap_or_else(|e| die(e));
+    if out.disputed {
+        println!(
+            "{} has revoked this device, or this device is itself named by a revocation: a \
+             dispute was recorded instead, and nothing was rotated. Every device shows the \
+             conflict until you resolve it.",
+            out.name
+        );
+        return;
+    }
+    let Some(r) = out.report else { return };
+    println!("Revoked {}.", r.name);
+    for l in &out.server {
+        println!("  server: {l}");
+    }
+    if !r.removed.is_empty() {
+        println!("  Removed {} slot(s); enrol them again:", r.removed.len());
+        for id in &r.removed {
+            println!("    {}", short(id));
+        }
+    }
+    for n in &r.collections_rotated {
+        println!("  New key for shared collection {n}.");
+    }
+    println!(
+        "  {} item(s) marked as exposed; `vault health` lists the logins to change.",
+        r.items_marked
+    );
+    for n in &r.not_done {
+        println!("  not done: {n}");
+    }
+    if r.unfinished {
+        println!(
+            "Run `vault devices revoke {:016x}` again to finish.",
+            r.device
         );
     }
 }
@@ -714,6 +846,65 @@ fn add_phone_slot(c: &mut Client, label: String) -> Request {
         prf_input,
         prf_output: Zeroizing::new(out.expose().to_vec()),
         label,
+    }
+}
+
+/// The slots to keep through a vault key rotation (`--keep` list), each
+/// proved now: their credentials are asked for in turn.
+fn prompt_keep(c: &mut Client, list: &str) -> Vec<(SlotId, UnlockMethod)> {
+    let all = slots(c);
+    let mut keep = Vec::new();
+    for s in list.split(',') {
+        let (id, info) = resolve(all.iter().map(|i| (i.id, i.clone())), s.trim());
+        if info.warning.as_deref() == Some(vault_core::OLD_WIN_TPM_SLOT) {
+            die(format!(
+                "slot {}: {}",
+                short(&id),
+                vault_hw::OLD_WIN_TPM_NOT_KEPT
+            ));
+        }
+        eprintln!("Prove slot {} ({}, {}):", short(&id), info.kind, info.label);
+        let m = match info.kind.as_str() {
+            "recovery" => vec!["--recovery".to_string()],
+            // Phone passkeys are FIDO2 slots too.
+            "fido2" if ask("Security key or phone? [K/p]: ").trim() == "p" => {
+                vec!["--phone".to_string()]
+            }
+            "fido2" => vec!["--fido2".to_string()],
+            "tpm" => vec!["--tpm".to_string()],
+            _ => vec![],
+        };
+        keep.push((id, method(&m)));
+    }
+    keep
+}
+
+/// The same credential again, for a request sent twice (a device revoke
+/// proves the factors before anything changes and again for the rotation).
+fn copy_method(m: &UnlockMethod) -> UnlockMethod {
+    match m {
+        UnlockMethod::Password { password } => UnlockMethod::Password {
+            password: password.clone(),
+        },
+        UnlockMethod::Fido2 { password, pin } => UnlockMethod::Fido2 {
+            password: password.clone(),
+            pin: pin.clone(),
+        },
+        UnlockMethod::Tpm { password, pin } => UnlockMethod::Tpm {
+            password: password.clone(),
+            pin: pin.clone(),
+        },
+        UnlockMethod::Recovery { code } => UnlockMethod::Recovery { code: code.clone() },
+        UnlockMethod::Hello => UnlockMethod::Hello,
+        UnlockMethod::Passkey {
+            password,
+            credential_id,
+            prf_output,
+        } => UnlockMethod::Passkey {
+            password: password.clone(),
+            credential_id: credential_id.clone(),
+            prf_output: prf_output.clone(),
+        },
     }
 }
 
@@ -1649,32 +1840,9 @@ fn main() {
         }
         "revoke" => {
             let mut c = Client::connect();
-            let all = slots(&mut c);
             let list = flag_value(rest, "--keep")
                 .unwrap_or_else(|| die("--keep SLOT[,SLOT..] is required"));
-            let mut keep = Vec::new();
-            for s in list.split(',') {
-                let (id, info) = resolve(all.iter().map(|i| (i.id, i.clone())), s.trim());
-                if info.warning.as_deref() == Some(vault_core::OLD_WIN_TPM_SLOT) {
-                    die(format!(
-                        "slot {}: {}",
-                        short(&id),
-                        vault_hw::OLD_WIN_TPM_NOT_KEPT
-                    ));
-                }
-                eprintln!("Prove slot {} ({}, {}):", short(&id), info.kind, info.label);
-                let m = match info.kind.as_str() {
-                    "recovery" => vec!["--recovery".to_string()],
-                    // Phone passkeys are FIDO2 slots too.
-                    "fido2" if ask("Security key or phone? [K/p]: ").trim() == "p" => {
-                        vec!["--phone".to_string()]
-                    }
-                    "fido2" => vec!["--fido2".to_string()],
-                    "tpm" => vec!["--tpm".to_string()],
-                    _ => vec![],
-                };
-                keep.push((id, method(&m)));
-            }
+            let keep = prompt_keep(&mut c, &list);
             let Response::Revoked {
                 removed,
                 old_windows_removed,
