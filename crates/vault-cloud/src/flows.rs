@@ -438,9 +438,15 @@ pub fn send_new(call: &mut Call<'_>, new: NewSend<'_>) -> Result<MadeSend> {
         .map_err(|e| err(format!("could not seal the send: {e}")))?;
     let now = unix_now();
     let expires = now + new.seconds;
-    mailbox.create_send(&created, new.views, expires)?;
+    let send_id = data_encoding::BASE64URL_NOPAD.encode(&created.link.send_id);
+    if let Err(e) = mailbox.create_send(&created, new.views, expires) {
+        // The server may have stored it and only the answer got lost; nobody
+        // has the link, so it must not stay there (section 8).
+        let _ = mailbox.delete_send(&send_id);
+        return Err(e);
+    }
     let record = SentSend {
-        send_id: data_encoding::BASE64URL_NOPAD.encode(&created.link.send_id),
+        send_id,
         created: now,
         expires,
         views: new.views,
@@ -457,8 +463,8 @@ pub fn send_new(call: &mut Call<'_>, new: NewSend<'_>) -> Result<MadeSend> {
     .err()
     .map(|e| format!("The send was made, but the vault could not note it: {e}"));
     Ok(MadeSend {
-        link: Secret::new(created.link.to_url()),
-        passphrase: created.passphrase.map(|p| Secret::new(p.to_string())),
+        link: created.link.to_url(),
+        passphrase: created.passphrase,
         warning,
     })
 }
@@ -497,10 +503,11 @@ pub fn sent(call: &mut Call<'_>) -> Result<SentList> {
     let noted = records(call);
     let listed = device(&i).and_then(|d| Mailbox::from_device(d)?.sends());
     let now = unix_now();
-    let mut noted = match noted {
-        Ok(n) => n,
-        Err(e) if listed.is_err() => return Err(e),
-        Err(_) => Vec::new(),
+    let mut noted = match (noted, &listed) {
+        (Ok(n), _) => n,
+        // Nothing to show at all: say why the server could not be asked.
+        (Err(_), Err(e)) => return Err(err(e.0.clone())),
+        (Err(_), Ok(_)) => Vec::new(),
     };
     noted.retain(|r| r.expires > now);
     let mut out = SentList::default();
@@ -569,4 +576,28 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_without_a_server_says_why() {
+        // vaultd with no notes of sends and no cloud sync.
+        let mut daemon = |r: Request| {
+            Ok(match r {
+                Request::CloudGet => Response::Cloud(CloudInfo {
+                    settings: None,
+                    device: None,
+                    helper: None,
+                }),
+                Request::Sends => Response::Sends(Vec::new()),
+                _ => Response::Ok,
+            })
+        };
+        let list = sent(&mut daemon).unwrap();
+        assert!(list.entries.is_empty());
+        assert!(list.error.unwrap().contains("not set up"));
+    }
 }

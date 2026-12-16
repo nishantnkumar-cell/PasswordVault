@@ -1,13 +1,14 @@
 //! Secure send (docs/design/secure-send.md): the Send dialog of an item and
-//! the Sent page. The steps are vault_cloud::flows, run on the worker thread;
-//! this file only draws and collects the form.
+//! the Sent page. The steps are vault_cloud::flows, run on a thread of their
+//! own; this file only draws and collects the form.
 
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Stroke, TextEdit, Ui};
 use vault_cloud::flows::{self, MadeSend, NewSend, Sent, SentList};
-use vault_core::item::ItemData;
+use vault_core::item::{FieldKind, ItemData, ItemKind};
 use vault_core::send::{Content, Kind, MAX_BODY, Passphrase};
 use vault_ipc::{ItemId, Response, Secret, SentField};
 use zeroize::Zeroizing;
@@ -30,14 +31,52 @@ pub struct SendsPage {
     list: Option<SentList>,
     /// The send being asked about before it is deleted.
     confirm: Option<String>,
+    /// What a job still running is doing. Apart from `App::busy`, which other
+    /// answers clear.
+    waiting: Option<&'static str>,
+    /// Goes up on every lock.
+    epoch: u32,
+    /// The text boxes' undo history is to be dropped.
+    forget: bool,
 }
 
 impl SendsPage {
     /// Forgets the typed secrets, the link and the list (on lock). A late
-    /// answer from the worker goes to the old, dropped, `out`.
+    /// answer from a job goes to the old, dropped, `out` and is ignored.
     pub fn wipe(&mut self) {
-        *self = SendsPage::default();
+        *self = SendsPage {
+            epoch: self.epoch.wrapping_add(1),
+            forget: true,
+            ..SendsPage::default()
+        };
     }
+
+    /// An answer to a job of `epoch` came. False when it is from before a
+    /// lock.
+    pub(super) fn answered(&mut self, epoch: u32) -> bool {
+        let current = epoch == self.epoch;
+        if current {
+            self.waiting = None;
+        }
+        current
+    }
+}
+
+/// The dialog's text boxes: text, file path, own passphrase, note.
+const INPUTS: [&str; 4] = ["send-text", "send-path", "send-own", "send-note"];
+
+fn input_id(name: &str) -> egui::Id {
+    egui::Id::unique(name)
+}
+
+/// egui keeps each text box's undo history by its id, so Ctrl+Z would bring
+/// back what was typed into an earlier dialog.
+fn forget_inputs(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        for name in INPUTS {
+            d.remove::<TextEditState>(input_id(name));
+        }
+    });
 }
 
 /// What the dialog sends.
@@ -70,32 +109,35 @@ struct Part {
     name: String,
     label: String,
     value: Zeroizing<String>,
+    /// Hidden on the item's page until shown.
+    secret: bool,
 }
 
 /// The item's non-empty fields. The one-time code's setup key and private
 /// keys are not among them.
 fn item_fields(item: &ItemData) -> Vec<Part> {
     let mut out = Vec::new();
-    let mut add = |name: &str, label: &str, value: &str| {
+    let mut add = |name: &str, label: &str, value: &str, secret: bool| {
         if !value.is_empty() {
             out.push(Part {
                 name: name.to_owned(),
                 label: label.to_owned(),
                 value: Zeroizing::new(value.to_owned()),
+                secret,
             });
         }
     };
-    add("password", "Password", &item.password);
-    add("username", "Username", &item.username);
+    add("password", "Password", &item.password, true);
+    add("username", "Username", &item.username, false);
     for u in &item.urls {
-        add("website", "Website", &u.url);
+        add("website", "Website", &u.url, false);
     }
     if let Some(c) = &item.card {
-        add("Name on card", "Name on card", &c.holder);
-        add("Number", "Number", &c.number);
-        add("Expires", "Expires", &c.expiry());
-        add("Security code", "Security code", &c.cvv);
-        add("PIN", "PIN", &c.pin);
+        add("Name on card", "Name on card", &c.holder, false);
+        add("Number", "Number", &c.number, true);
+        add("Expires", "Expires", &c.expiry(), false);
+        add("Security code", "Security code", &c.cvv, true);
+        add("PIN", "PIN", &c.pin, true);
     }
     if let Some(i) = &item.identity {
         for (label, value) in [
@@ -111,13 +153,14 @@ fn item_fields(item: &ItemData) -> Vec<Part> {
             ("Postcode", &i.postcode),
             ("Country", &i.country),
         ] {
-            add(label, label, value);
+            add(label, label, value, false);
         }
     }
     for f in &item.fields {
-        add(&f.name, &f.name, &f.value);
+        add(&f.name, &f.name, &f.value, f.kind == FieldKind::Hidden);
     }
-    add("notes", "Notes", &item.notes);
+    // A secure note's text is its secret.
+    add("notes", "Notes", &item.notes, item.kind == ItemKind::Note);
     out
 }
 
@@ -143,13 +186,12 @@ fn whole_text(item: &ItemData) -> Zeroizing<String> {
     out
 }
 
-/// A passphrase is on by default when a password goes (design section 1).
-fn holds_password(item: &ItemData, source: Source) -> bool {
+/// A passphrase is on by default when anything hidden goes (design section
+/// 1): a password, card number or code, PIN, hidden field or secure note.
+fn holds_secret(item: &ItemData, source: Source) -> bool {
     match source {
-        Source::Field(n) => item_fields(item)
-            .get(n)
-            .is_some_and(|p| p.name == "password"),
-        Source::Whole => !item.password.is_empty(),
+        Source::Field(n) => item_fields(item).get(n).is_some_and(|p| p.secret),
+        Source::Whole => item_fields(item).iter().any(|p| p.secret),
         Source::Text | Source::File => false,
     }
 }
@@ -219,7 +261,7 @@ impl App {
             path: String::new(),
             views: 1,
             hours: 24,
-            passphrase: holds_password(item, source),
+            passphrase: holds_secret(item, source),
             own: Secret::default(),
             note: String::new(),
             made: None,
@@ -230,7 +272,7 @@ impl App {
 
     /// Asks for the sends again (when the Sent page opens and on Refresh).
     pub(super) fn sends_refresh(&mut self) {
-        self.sends_job("Reading the list…", Op::SentList, {
+        self.sends_job("Reading the list…", Op::SentList(self.sends.epoch), {
             let out = self.sends.out.clone();
             Box::new(move |call| {
                 let list = flows::sent(call)?;
@@ -243,7 +285,8 @@ impl App {
     }
 
     fn sends_job(&mut self, busy: &'static str, op: Op, job: CloudJob) {
-        self.act_work(busy, op, Work::Cloud(job));
+        self.sends.waiting = Some(busy);
+        self.act_work(busy, op, Work::Detached(job));
     }
 
     pub(super) fn on_sends_result(&mut self, op: Op) {
@@ -255,14 +298,15 @@ impl App {
             self.sends.list = list;
         }
         match op {
-            Op::SendCreate => {
+            Op::SendCreate(_) => {
                 if let (Some(f), Some(m)) = (self.sends.form.as_mut(), made) {
                     f.made = Some(m);
                     f.text = Secret::default();
                     f.own = Secret::default();
+                    self.sends.forget = true;
                 }
             }
-            Op::SentDelete => {
+            Op::SentDelete(_) => {
                 self.notice = Some("Deleted. The link no longer works.".into());
                 // Keep the notice over the refresh.
                 let notice = self.notice.clone();
@@ -314,7 +358,7 @@ impl App {
         let out = self.sends.out.clone();
         self.sends_job(
             "Making the link…",
-            Op::SendCreate,
+            Op::SendCreate(self.sends.epoch),
             Box::new(move |call| {
                 let (kind, name, mime, body) = match body {
                     Ok(text) => {
@@ -352,10 +396,17 @@ impl App {
         );
     }
 
+    /// Drops the dialog's undo history after it closed or the vault locked.
+    pub(super) fn forget_send_inputs(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.sends.forget) {
+            forget_inputs(ctx);
+        }
+    }
+
     /// The Send dialog, over the window.
     pub(super) fn send_dialog(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let busy = self.busy;
+        let busy = self.sends.waiting;
         let error = self.error.clone();
         let notice = self.notice.clone();
         let item = self.open.as_ref().map(|(id, i)| (*id, i));
@@ -404,11 +455,13 @@ impl App {
             Ask::Nothing => {}
             Ask::Close => {
                 self.sends.form = None;
+                self.sends.forget = true;
                 self.error = None;
             }
             Ask::Create => self.create_send(),
             Ask::Copy(text, what) => self.copy(&text, what),
         }
+        self.forget_send_inputs(&ctx);
     }
 
     /// The Sent page: every live send, with Delete now.
@@ -418,7 +471,7 @@ impl App {
             "Sent",
             "One-time links you made with Send… on an item. Deleting one stops its link at once.",
         );
-        let ok = self.busy.is_none();
+        let ok = self.busy.is_none() && self.sends.waiting.is_none();
         let mut refresh = false;
         let mut delete = None;
         ui.add_enabled_ui(ok, |ui| {
@@ -470,7 +523,7 @@ impl App {
                     self.sends.confirm = None;
                     self.sends_job(
                         "Deleting…",
-                        Op::SentDelete,
+                        Op::SentDelete(self.sends.epoch),
                         Box::new(move |call| {
                             flows::send_delete(call, &id)?;
                             Ok(Response::Ok)
@@ -614,7 +667,7 @@ fn form_view(
             .labelled_by(l.id);
     });
     if f.source != before {
-        f.passphrase = holds_password(item, f.source);
+        f.passphrase = holds_secret(item, f.source);
     }
     match f.source {
         Source::Whole => muted(
@@ -626,6 +679,7 @@ fn form_view(
             let l = ui.label("Text to send");
             ui.add(
                 TextEdit::multiline(&mut *f.text)
+                    .id(input_id(INPUTS[0]))
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             )
@@ -634,8 +688,12 @@ fn form_view(
         Source::File => {
             ui.horizontal(|ui| {
                 let l = ui.label("File (up to 1 MiB)");
-                ui.add(TextEdit::singleline(&mut f.path).desired_width(220.0))
-                    .labelled_by(l.id);
+                ui.add(
+                    TextEdit::singleline(&mut f.path)
+                        .id(input_id(INPUTS[1]))
+                        .desired_width(220.0),
+                )
+                .labelled_by(l.id);
                 if theme::soft_icon(ui, Icon::Folder, "Browse…").clicked()
                     && let Some(p) = pick_file(ui.ctx(), "File to send", &[], &f.path)
                 {
@@ -664,6 +722,7 @@ fn form_view(
         let l = ui.label("Your own passphrase (empty: four words are made)");
         ui.add(
             TextEdit::singleline(&mut *f.own)
+                .id(input_id(INPUTS[2]))
                 .password(true)
                 .desired_width(f32::INFINITY),
         )
@@ -672,6 +731,7 @@ fn form_view(
     let l = ui.label("Note for yourself, such as who it is for");
     ui.add(
         TextEdit::singleline(&mut f.note)
+            .id(input_id(INPUTS[3]))
             .char_limit(64)
             .desired_width(f32::INFINITY),
     )
@@ -714,10 +774,80 @@ mod tests {
             whole_text(&item).as_str(),
             "Mail\nPassword: example-pw\nUsername: sam\n"
         );
-        assert!(holds_password(&item, Source::Field(0)));
-        assert!(holds_password(&item, Source::Whole));
-        assert!(!holds_password(&item, Source::Field(1)));
-        assert!(!holds_password(&item, Source::Text));
+        assert!(holds_secret(&item, Source::Field(0)));
+        assert!(holds_secret(&item, Source::Whole));
+        assert!(!holds_secret(&item, Source::Field(1)));
+        assert!(!holds_secret(&item, Source::Text));
+    }
+
+    #[test]
+    fn hidden_fields_default_to_a_passphrase() {
+        let mut item = ItemData::default();
+        item.username = "sam".into();
+        assert!(!holds_secret(&item, Source::Whole));
+        item.fields.push(vault_core::item::CustomField {
+            name: "Door".into(),
+            value: "x".repeat(4),
+            kind: FieldKind::Hidden,
+        });
+        assert!(holds_secret(&item, Source::Field(1)));
+        assert!(holds_secret(&item, Source::Whole));
+    }
+
+    #[test]
+    fn forgetting_the_inputs_drops_their_undo_history() {
+        use eframe::egui::accesskit::Role;
+        use eframe::egui::{Key, Modifiers};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let form = SendForm {
+            item: Default::default(),
+            source: Source::Text,
+            text: Secret::default(),
+            path: String::new(),
+            views: 1,
+            hours: 24,
+            passphrase: false,
+            own: Secret::default(),
+            note: String::new(),
+            made: None,
+        };
+        let item = ItemData::default();
+        let mut styled = false;
+        let mut h = Harness::new_ui_state(
+            move |ui, f: &mut SendForm| {
+                // The theme's fonts are there from the frame after.
+                if std::mem::replace(&mut styled, true) {
+                    form_view(ui, f, &item, None, &mut Ask::Nothing);
+                } else {
+                    theme::apply(ui.ctx());
+                }
+            },
+            form,
+        );
+        h.run_steps(2);
+        let undo = |h: &mut Harness<'_, SendForm>| {
+            h.get_by_role(Role::MultilineTextInput).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(2);
+        };
+        h.get_by_role(Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.get_by_role(Role::MultilineTextInput).type_text("abc");
+        // Long enough for an undo point.
+        h.run_steps(20);
+        h.state_mut().text = Secret::default();
+        h.run_steps(2);
+        undo(&mut h);
+        assert_eq!(h.state().text.as_str(), "abc", "undo should work here");
+
+        h.state_mut().text = Secret::default();
+        h.run_steps(2);
+        forget_inputs(&h.ctx);
+        undo(&mut h);
+        assert_eq!(h.state().text.as_str(), "");
     }
 
     #[test]

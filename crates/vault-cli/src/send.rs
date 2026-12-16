@@ -204,8 +204,9 @@ fn until(secs: u64) -> String {
 fn list() {
     let mut c = Client::connect();
     let list = flows::sent(&mut call(&mut c)).unwrap_or_else(|e| die(e));
-    if let Some(e) = &list.error {
-        eprintln!("The server could not be asked ({e}); this is what the vault noted.");
+    // As before the vault kept notes: no server, no list, and it fails.
+    if let Some(e) = list.error {
+        die(e);
     }
     if list.entries.is_empty() {
         println!("No live sends.");
@@ -217,18 +218,13 @@ fn list() {
     );
     let now = unix_now();
     for s in list.entries {
-        let (views, fails, expires) = match (&s.server, &s.record) {
-            (Some(i), _) => (
-                if i.opened {
-                    "opened".into()
-                } else {
-                    i.views_left.to_string()
-                },
-                i.fails.to_string(),
-                i.expires,
-            ),
-            (None, r) => ("?".into(), "?".into(), r.as_ref().map_or(0, |r| r.expires)),
+        let Some(i) = &s.server else { continue };
+        let views = if i.opened {
+            "opened".into()
+        } else {
+            i.views_left.to_string()
         };
+        let (fails, expires) = (i.fails, i.expires);
         println!(
             "{:<24} {:<8} {:<7} {:<11} {}{}",
             s.id,
@@ -236,7 +232,7 @@ fn list() {
             fails,
             format!("{}h", expires.saturating_sub(now) / 3600),
             s.record.as_ref().map_or("", |r| r.note.as_str()),
-            if s.server.as_ref().is_some_and(|i| i.fails > 0) {
+            if fails > 0 {
                 "   (wrong passphrase tries: consider deleting)"
             } else {
                 ""

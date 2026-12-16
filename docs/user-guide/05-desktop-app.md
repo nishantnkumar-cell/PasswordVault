@@ -589,7 +589,8 @@ waits on your own sync server, and the key is only in the link.
 3. Choose how many times the link works (1 to 10) and after how many hours it
    expires (1 to 168; 24 to start with).
 4. Leave **Ask for a passphrase** ticked for anything secret (it starts ticked
-   for passwords). Type your own, or leave the box empty to get four words.
+   for passwords, card numbers and codes, PINs, hidden fields and secure
+   notes). Type your own, or leave the box empty to get four words.
 5. Add a note for yourself, such as who it is for, and press **Create link**.
 6. Copy the link and send it. Give the passphrase another way, for example by
    phone. Both are shown only now.

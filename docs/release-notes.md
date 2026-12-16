@@ -19,7 +19,7 @@ to work yet.
 - An item now has **Send…**: a one-time encrypted link for one field, the
   whole item as text, text you type, or a file up to 1 MiB, with 1 to 10
   views, an expiry of 1 hour to 7 days and a passphrase (on by default for
-  passwords). The link is shown once. The **Sent** page lists live sends and
+  passwords and other hidden values). The link is shown once. The **Sent** page lists live sends and
   deletes them. It needs cloud sync. See
   [Send a secret](user-guide/05-desktop-app.md#send-a-secret).
 - The vault now remembers each send (your note, what it held, never the

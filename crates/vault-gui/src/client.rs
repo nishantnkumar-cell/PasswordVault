@@ -130,6 +130,9 @@ pub enum Work {
     /// A cloud sync step (vault_cloud::flows): network calls to the sync
     /// server here, off the window's thread, plus calls to vaultd.
     Cloud(CloudJob),
+    /// Like `Cloud`, but on its own thread and connection, so a slow server
+    /// does not hold up what is queued behind it, such as Lock.
+    Detached(CloudJob),
 }
 
 /// What [`Work::Cloud`] runs. Results other than vaultd's answer (a join
@@ -144,12 +147,44 @@ pub struct Job<Op> {
     pub work: Work,
 }
 
+/// An answer, and whether its job was detached.
+type Answer<Op> = (Op, Result<Response, Failure>, bool);
+
+/// Repaints the window; shared with the threads that answer.
+type Wake = Arc<Mutex<Box<dyn Fn() + Send>>>;
+
+fn repaint(wake: &Wake) {
+    if let Ok(w) = wake.lock() {
+        w();
+    }
+}
+
+/// Run a cloud job, with its calls to the daemon on `stream`.
+fn cloud(
+    socket: &std::path::Path,
+    stream: &mut Option<local::Stream>,
+    token: Option<ClientToken>,
+    run: CloudJob,
+) -> Result<Response, Failure> {
+    let mut daemon = |request: Request| match call(socket, stream, token.clone(), request) {
+        Ok(r) => Ok(r),
+        Err(Failure::Daemon(m)) => Ok(Response::Error(m)),
+        Err(Failure::Unreachable(m)) => Err(vault_cloud::Error(m)),
+    };
+    run(&mut daemon).map_err(|e| Failure::Daemon(e.0))
+}
+
 /// A worker thread that owns the connection, so slow calls (Argon2, a
 /// security key waiting for a touch) never freeze the window.
 pub struct Backend<Op> {
     jobs: Sender<Job<Op>>,
-    results: Receiver<(Op, Result<Response, Failure>)>,
+    results: Receiver<Answer<Op>>,
+    result_tx: Sender<Answer<Op>>,
+    socket: PathBuf,
+    wake: Wake,
     in_flight: usize,
+    /// How many of those are [`Work::Detached`].
+    detached: usize,
     /// What a running phone ceremony wants shown.
     pub phone: Arc<Mutex<PhoneView>>,
 }
@@ -165,24 +200,17 @@ impl<Op: Send + 'static> Backend<Op> {
         let (result_tx, results) = channel();
         let view = Arc::new(Mutex::new(PhoneView::default()));
         let shown = view.clone();
+        let wake: Wake = Arc::new(Mutex::new(Box::new(wake)));
+        let (worker_wake, worker_tx) = (wake.clone(), result_tx.clone());
+        let worker_socket = socket.clone();
         std::thread::spawn(move || {
+            let (wake, result_tx, socket) = (worker_wake, worker_tx, worker_socket);
             let mut stream: Option<local::Stream> = None;
             for job in job_rx {
                 let r = match job.work {
                     Work::Call(request) => call(&socket, &mut stream, job.token, request),
-                    Work::Cloud(run) => {
-                        let token = job.token;
-                        let mut daemon = |request: Request| match call(
-                            &socket,
-                            &mut stream,
-                            token.clone(),
-                            request,
-                        ) {
-                            Ok(r) => Ok(r),
-                            Err(Failure::Daemon(m)) => Ok(Response::Error(m)),
-                            Err(Failure::Unreachable(m)) => Err(vault_cloud::Error(m)),
-                        };
-                        run(&mut daemon).map_err(|e| Failure::Daemon(e.0))
+                    Work::Cloud(run) | Work::Detached(run) => {
+                        cloud(&socket, &mut stream, job.token, run)
                     }
                     work => {
                         let w = &wake;
@@ -193,7 +221,7 @@ impl<Op: Send + 'static> Backend<Op> {
                                     PhoneEvent::Status(s) => v.status = Some(s),
                                 }
                             }
-                            w();
+                            repaint(w);
                         };
                         let r = with_phone(&socket, &mut stream, job.token, work, &*phone, &events);
                         if let Ok(mut v) = shown.lock() {
@@ -205,16 +233,20 @@ impl<Op: Send + 'static> Backend<Op> {
                 if r.is_err() {
                     stream = None;
                 }
-                if result_tx.send((job.op, r)).is_err() {
+                if result_tx.send((job.op, r, false)).is_err() {
                     return;
                 }
-                wake();
+                repaint(&wake);
             }
         });
         Backend {
             jobs,
             results,
+            result_tx,
+            socket,
+            wake,
             in_flight: 0,
+            detached: 0,
             phone: view,
         }
     }
@@ -226,16 +258,39 @@ impl<Op: Send + 'static> Backend<Op> {
 
     /// Queue a call or a phone ceremony.
     pub fn send_work(&mut self, op: Op, token: Option<ClientToken>, work: Work) {
-        if self.jobs.send(Job { op, token, work }).is_ok() {
+        if let Work::Detached(run) = work {
+            let (tx, wake) = (self.result_tx.clone(), self.wake.clone());
+            let socket = self.socket.clone();
+            self.in_flight += 1;
+            self.detached += 1;
+            std::thread::spawn(move || {
+                let r = cloud(&socket, &mut None, token, run);
+                if tx.send((op, r, true)).is_ok() {
+                    repaint(&wake);
+                }
+            });
+        } else if self.jobs.send(Job { op, token, work }).is_ok() {
             self.in_flight += 1;
         }
     }
 
     /// Answers that have arrived.
     pub fn poll(&mut self) -> Vec<(Op, Result<Response, Failure>)> {
-        let out: Vec<_> = self.results.try_iter().collect();
-        self.in_flight -= out.len();
+        let out: Vec<_> = self
+            .results
+            .try_iter()
+            .map(|(op, r, detached)| {
+                self.in_flight -= 1;
+                self.detached -= usize::from(detached);
+                (op, r)
+            })
+            .collect();
         out
+    }
+
+    /// Calls the worker has not answered yet, detached jobs not counted.
+    pub fn queued(&self) -> usize {
+        self.in_flight - self.detached
     }
 
     /// Calls still waiting for an answer.
@@ -284,7 +339,7 @@ fn with_phone(
     let out = |k: HwKey| Zeroizing::new(k.expose().to_vec());
     let request = match work {
         Work::Call(r) => r,
-        Work::Cloud(_) => unreachable!("cloud jobs run in the worker loop"),
+        Work::Cloud(_) | Work::Detached(_) => unreachable!("cloud jobs do not use the phone"),
         Work::PhoneUnlock { password, pair } => {
             let Response::PasskeySlots(slots) = call(socket, stream, None, Request::PasskeySlots)?
             else {
@@ -349,4 +404,44 @@ fn with_phone(
         }
     };
     call(socket, stream, token, request)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn answers(b: &mut Backend<u8>) -> Vec<u8> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let got = b.poll();
+            if !got.is_empty() {
+                return got.into_iter().map(|(op, _)| op).collect();
+            }
+            assert!(Instant::now() < until, "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_hung_detached_job_does_not_hold_up_the_queue() {
+        let nowhere = PathBuf::from("no-such-socket");
+        let mut b: Backend<u8> = Backend::start(nowhere, || {}, Arc::new(SystemPhone));
+        let (release, hung) = channel::<()>();
+        b.send_work(
+            1,
+            None,
+            Work::Detached(Box::new(move |_| {
+                let _ = hung.recv();
+                Ok(Response::Ok)
+            })),
+        );
+        b.send(2, None, Request::Lock);
+        assert_eq!(answers(&mut b), [2]);
+        assert_eq!((b.queued(), b.in_flight()), (0, 1));
+        release.send(()).unwrap();
+        assert_eq!(answers(&mut b), [1]);
+        assert_eq!((b.queued(), b.in_flight()), (0, 0));
+    }
 }

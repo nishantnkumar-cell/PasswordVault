@@ -230,10 +230,12 @@ enum Op {
     /// Restore, delete for good, or empty (the notice says which).
     TrashAction(&'static str),
     /// Make a secure send; the link comes back beside the answer.
-    SendCreate,
+    /// The number is the Sent page's epoch: an answer from before a lock is
+    /// ignored.
+    SendCreate(u32),
     /// Read the sends for the Sent page.
-    SentList,
-    SentDelete,
+    SentList(u32),
+    SentDelete(u32),
 }
 
 /// Which screen is showing.
@@ -1040,6 +1042,11 @@ impl App {
     }
 
     fn on_result(&mut self, op: Op, r: Result<Response, Failure>) {
+        if let Op::SendCreate(n) | Op::SentList(n) | Op::SentDelete(n) = op
+            && !self.sends.answered(n)
+        {
+            return;
+        }
         if !matches!(op, Op::Status | Op::Totp(_)) {
             self.busy = None;
         }
@@ -1245,7 +1252,7 @@ impl App {
                 self.on_sharing_result(op, r)
             }
             (Op::AppApprovals, Response::AppApprovals(list)) => self.app_approvals = list,
-            (op @ (Op::SendCreate | Op::SentList | Op::SentDelete), Response::Ok) => {
+            (op @ (Op::SendCreate(_) | Op::SentList(_) | Op::SentDelete(_)), Response::Ok) => {
                 self.on_sends_result(op)
             }
             (Op::ListTrash, Response::Trash(list)) => self.trash = list,
@@ -1304,7 +1311,7 @@ impl App {
             Screen::Unreachable(_) => STATUS_EVERY * 2,
             _ => STATUS_EVERY,
         };
-        if self.backend.in_flight() == 0 && self.status_sent.is_none_or(|t| t.elapsed() >= every) {
+        if self.backend.queued() == 0 && self.status_sent.is_none_or(|t| t.elapsed() >= every) {
             self.refresh();
         }
         if let Some((_, at)) = &self.copied
@@ -1347,6 +1354,7 @@ impl App {
             self.error = Some(m);
         }
         self.tick(ui.ctx());
+        self.forget_send_inputs(ui.ctx());
         if self.screen == Screen::Unlocked {
             self.unlocked(ui);
             return;
