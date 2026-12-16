@@ -524,6 +524,12 @@ pub enum Request {
         allow: Vec<Vec<u8>>,
         verification: UserVerification,
     },
+    /// The device registry (docs/design/device-management.md 3.3): every
+    /// device with a valid signed record. Full clients only.
+    Devices,
+    /// Rename this device in the registry (at most 64 bytes, no control
+    /// characters). Only a device can write its own record.
+    DeviceRename { name: String },
     /// Check the logins for reused, weak and old passwords and missing
     /// one-time codes (docs/design/vault-health.md). Full clients only.
     Health,
@@ -744,6 +750,27 @@ pub struct ActivityEntry {
     pub who: String,
     /// Whether it worked.
     pub ok: bool,
+}
+
+/// A device in the registry (`Request::Devices`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub id: u64,
+    pub name: String,
+    /// "Linux", "Windows", "macOS", "iPhone or iPad" or "Android".
+    pub platform: String,
+    /// When it enrolled, seconds since the Unix epoch.
+    pub created: u64,
+    /// The day it was last unlocked (00:00 UTC), seconds since the Unix epoch.
+    pub last_seen: u64,
+    /// Six groups of four digits from its device key's fingerprint.
+    pub safety_code: String,
+    pub key_epoch: u64,
+    /// This is the device answering.
+    pub this_device: bool,
+    /// Set when the record looks put back or swapped (an older epoch than
+    /// seen before, or another key at the same epoch).
+    pub warning: Option<String>,
 }
 
 /// A login named in a health report: its id and title, never its password.
@@ -1068,6 +1095,8 @@ pub enum Response {
     /// What [`Request::CheckReuse`] found: the site the password is saved
     /// for, if it is another one.
     Reused(Option<String>),
+    /// What [`Request::Devices`] found.
+    Devices(Vec<DeviceInfo>),
     /// What [`Request::Health`] found.
     Health(HealthReport),
 }

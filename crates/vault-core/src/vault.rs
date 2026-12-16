@@ -648,6 +648,19 @@ impl Vault {
             .filter(|v| !v.is_empty())
     }
 
+    /// Every set (not removed) setting whose name starts with `prefix`,
+    /// sorted by name.
+    pub fn settings_with_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a [u8])> + 'a {
+        self.settings
+            .range(prefix.to_owned()..)
+            .take_while(move |(n, _)| n.starts_with(prefix))
+            .filter(|(_, s)| !s.value.is_empty())
+            .map(|(n, s)| (n.as_str(), s.value.as_slice()))
+    }
+
     /// Set a vault-wide setting, or remove it with `None`. Merged like an
     /// item: the latest change wins on every device (section 5.2).
     pub fn set_setting(&mut self, name: &str, value: Option<&[u8]>) -> Result<(), Error> {
@@ -671,6 +684,13 @@ impl Vault {
     /// Write counter, for rollback detection by the caller (section 6.6).
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The vault key's epoch: +1 on every revoke, and taken from the other
+    /// copy when a merge takes its newer key. A caller that sealed something
+    /// under the vault key (a device key file) re-seals it when this changes.
+    pub fn key_epoch(&self) -> u64 {
+        self.key_epoch
     }
 
     /// Public metadata of every keyslot.

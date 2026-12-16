@@ -280,6 +280,25 @@ impl Store {
         Ok(u64::from_le_bytes(b))
     }
 
+    /// A raw state file (device and standby key files), if it exists.
+    pub fn read_state(&self, name: &str) -> Option<Vec<u8>> {
+        fs::read(self.state_dir.join(name)).ok()
+    }
+
+    /// Remove a raw state file (a missing one is fine).
+    pub fn remove_state(&self, name: &str) {
+        let _ = fs::remove_file(self.state_dir.join(name));
+    }
+
+    /// Write a raw state file atomically, readable only by this user.
+    pub fn write_state(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.state_dir.join(name);
+        // A leftover temporary file (or something planted in its place) is
+        // removed, so the new one is created with this user's mode only.
+        let _ = fs::remove_file(path.with_extension("tmp"));
+        write_atomic(&path, bytes)
+    }
+
     /// The synced copy's path, if sync is on.
     pub fn sync_path(&self) -> Option<PathBuf> {
         self.load::<SyncPath>("sync").0.map(PathBuf::from)
