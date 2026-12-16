@@ -82,6 +82,10 @@ jobs:
         working-directory: server/sync
       - run: npm test
         working-directory: server/sync
+      # The page's WASM under Node against the shared vector, and the pinned
+      # CSP/SRI hashes against the embedded assets (docs/design/secure-send.md 9).
+      - run: npm run test:page
+        working-directory: server/sync
       - name: Wrangler accepts the Worker (no upload)
         run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker"
         working-directory: server/sync

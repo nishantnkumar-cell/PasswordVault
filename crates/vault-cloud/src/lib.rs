@@ -515,6 +515,25 @@ pub struct DeviceInfo {
     pub current: bool,
 }
 
+/// One of this mailbox's secure sends (docs/design/secure-send.md), as the
+/// server reports it.
+#[derive(Deserialize, Debug, Clone)]
+pub struct SendInfo {
+    /// The send id (22 base64url characters).
+    pub id: String,
+    /// Created, Unix seconds.
+    pub created: u64,
+    /// Expires, Unix seconds.
+    pub expires: u64,
+    /// Views left (0 once opened).
+    #[serde(rename = "viewsLeft")]
+    pub views_left: u32,
+    /// Wrong proofs so far: a sign someone is guessing the passphrase.
+    pub fails: u32,
+    /// All views used.
+    pub opened: bool,
+}
+
 /// A ticket for [`JoinLink`], with when it expires (Unix seconds).
 pub struct Ticket {
     pub ticket: Secret,
@@ -610,6 +629,76 @@ impl Mailbox {
             412 => Ok(Saved::Conflict(version_of(&r)?)),
             _ => Err(refused("saving the vault", &mut r)),
         }
+    }
+
+    /// The server's address (what a secure-send link starts with).
+    pub fn server(&self) -> &str {
+        self.url.split("/v1/m/").next().unwrap_or(&self.url)
+    }
+
+    /// Uploads a secure send made by `vault_core::send::create`.
+    pub fn create_send(
+        &self,
+        created: &vault_core::send::Created,
+        views: u32,
+        expires: u64,
+    ) -> Result<()> {
+        let body = zeroize::Zeroizing::new(
+            serde_json::json!({
+                "send_id": data_encoding::BASE64URL_NOPAD.encode(&created.link.send_id),
+                "expires": expires,
+                "views": views,
+                "open_hash": created.open_hash,
+                "blob": data_encoding::BASE64URL_NOPAD.encode(&created.blob),
+            })
+            .to_string(),
+        );
+        let mut r = self
+            .agent
+            .post(&format!("{}/sends", self.url))
+            .header("authorization", &self.auth())
+            .content_type("application/json")
+            .send(body.as_bytes())
+            .map_err(net)?;
+        if r.status() != 201 {
+            return Err(refused("sending", &mut r));
+        }
+        Ok(())
+    }
+
+    /// This mailbox's live sends.
+    pub fn sends(&self) -> Result<Vec<SendInfo>> {
+        let mut r = self
+            .agent
+            .get(&format!("{}/sends", self.url))
+            .header("authorization", &self.auth())
+            .call()
+            .map_err(net)?;
+        if r.status() != 200 {
+            return Err(refused("listing sends", &mut r));
+        }
+        read_json(&mut r)
+    }
+
+    /// Deletes a send now.
+    pub fn delete_send(&self, id: &str) -> Result<()> {
+        if id.len() != 22
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(err("a send id is 22 characters; see `vault send --list`"));
+        }
+        let mut r = self
+            .agent
+            .delete(&format!("{}/sends/{id}", self.url))
+            .header("authorization", &self.auth())
+            .call()
+            .map_err(net)?;
+        if r.status() != 204 {
+            return Err(refused("deleting the send", &mut r));
+        }
+        Ok(())
     }
 
     /// A one-time ticket for a join link, valid ten minutes.
@@ -906,11 +995,19 @@ impl Cloudflare {
             "compatibility_date": COMPATIBILITY_DATE,
             "bindings": [
                 { "type": "durable_object_namespace", "name": "MAILBOX", "class_name": "Mailbox" },
+                { "type": "durable_object_namespace", "name": "SEND", "class_name": "Send" },
                 { "type": "secret_text", "name": "ADMIN_KEY", "text": admin_key },
             ],
         });
         match self.existing(worker)? {
-            Some(Some(tag)) if tag == "v1" => {}
+            // v1 had only the mailbox; v2 adds the secure send object
+            // (docs/design/secure-send.md).
+            Some(Some(tag)) if tag == "v1" => {
+                meta["migrations"] = serde_json::json!({
+                    "old_tag": "v1", "new_tag": "v2", "new_sqlite_classes": ["Send"]
+                });
+            }
+            Some(Some(tag)) if tag == "v2" => {}
             Some(Some(tag)) => {
                 return Err(err(format!(
                     "a Worker named {worker} already exists and is something else (migration {tag}); choose another name"
@@ -922,8 +1019,13 @@ impl Cloudflare {
                 )));
             }
             None => {
-                meta["migrations"] =
-                    serde_json::json!({ "new_tag": "v1", "new_sqlite_classes": ["Mailbox"] });
+                meta["migrations"] = serde_json::json!({
+                    "new_tag": "v2",
+                    "steps": [
+                        { "new_sqlite_classes": ["Mailbox"] },
+                        { "new_sqlite_classes": ["Send"] },
+                    ],
+                });
             }
         }
         let boundary = format!("secret-vault-{}", random_mailbox()?);

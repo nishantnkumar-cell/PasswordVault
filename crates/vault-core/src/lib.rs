@@ -11,6 +11,7 @@
 /// Locked, wiped-on-drop bytes: decrypted items come back in one.
 pub use vault_secmem::SecretVec;
 
+pub mod actlog;
 pub mod breach;
 mod clock;
 pub mod collection;
@@ -31,8 +32,10 @@ pub mod registry;
 pub mod release;
 mod rng;
 mod secret;
+pub mod send;
 pub mod signal;
 pub mod totp;
+pub mod travel;
 pub mod twofa;
 mod vault;
 pub mod xbox;

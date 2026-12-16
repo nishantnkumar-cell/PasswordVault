@@ -398,9 +398,18 @@ vault/conflict-id/v1   vault/key-order/v1     vault/kek-recipient/v1
 vault/identity/v1/     vault/identity-fp/v1   vault/signed/v1
 secret-vault/collection/v1 (signature context)
 
+Secure send (docs/design/secure-send.md 3; payload layout in 2.3):
+vault/send-key/v1      vault/send-open/v1
+
 Device keys (8.2):
 vault/device/v1/ (prefix)  vault/standby/v1/ (prefix)  vault/device-fp/v1
 vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1
+
+Travel collections (8.5):
+vault/travel-recovery/v1/kem  vault/travel-recovery-fp/v1
+
+Activity log (8.6):
+vault/log-entry/v1  vault/log-genesis/v1  vault/log-segment-id/v1
 
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
@@ -506,6 +515,79 @@ none), local_slots (at most 16), last_seen (a multiple of 86,400))` and
 reader refuses a record filed under another device's name, with bad fields,
 or not signed by the device key it names (`vault-core::registry`). Every
 release since 0.2.0-beta.2 opens a body with settings; earlier ones cannot.
+
+### 8.5 Travel collections
+
+Design travel-mode.md 3, `vault-core::travel`. A travel collection is a
+vault file (sections 2 to 5) whose slots are all `RecipientHybrid`: one per
+device key (member = `device_fp`, KEK as in 4.3) and exactly one recovery
+slot. Its settings:
+
+```
+travel-collection   = postcard({ signed: TravelList, signature })
+  TravelList = (vault_id[16], key[32] (5.1 retired-key hash), epoch u64,
+                name (1..=64 bytes), owner[32] (sharing identity fp, no slot),
+                devices Vec<(device_fp[32], device_id u64)>,
+                slots Vec<(slot id[16], device_fp[32])> (exactly the device slots),
+                recovery_slot[16])
+  signature: the person's sharing identity, context secret-vault/travel-collection/v1
+device/<16 hex id>  = postcard(DevicePublic), one per listed device, no others
+```
+
+A reader refuses a file that also has a `collection` setting, any other slot
+kind, a slot or device key not in the signed list, or a list not signed by
+the person's own identity. The recovery secret `T` is 32 random bytes shown
+once as `T-` followed by a recovery code (section 7), and never stored:
+
+```
+recovery_kem_seed = HKDF-SHA256(T, salt = none, info = "vault/travel-recovery/v1/kem")
+recovery_pk       = X-Wing public key from recovery_kem_seed (1216 bytes)
+recovery_fp       = SHA-256("vault/travel-recovery-fp/v1" || recovery_pk)
+```
+
+The recovery slot's member is `recovery_fp`. Hiding a device removes its
+slot and rotates the collection key (as 6.4); restoring adds a slot for the
+device's new key without a rotation.
+
+Own-vault settings (5.2), each `postcard(Signed { record, sig })` signed by
+a device key, filed under the device it is about:
+
+```
+travel-collections            postcard(version 1, Vec<(id[16], server, mailbox 32 hex,
+                              ca_cert?)> (<= 16), recovery_pk)
+travel-approval/<16 hex id>   (version 1, device_id, device_fp, approved_by, at)
+                              signed by approved_by, context secret-vault/travel-approval/v1
+travel/<16 hex id>            (version 1, device_id, epoch, hidden ids (<= 16), since, by,
+                              device_key_epoch) signed by by, context secret-vault/travel/v1
+travel-restore/<16 hex id>    (version 1, device_id, clears_epoch, device_fp, by != device_id,
+                              at) signed by by, context secret-vault/travel-restore/v1
+```
+
+The restore message is an X-Wing box (8.1), purpose `vault/travel-restore/v1`,
+`bind = device_fp || [u64 LE device_id]`, body `postcard(version 1,
+device_id, device_fp, Vec<(id[16], join ticket)>)`.
+
+### 8.6 Activity log segments
+
+A system record (schema byte 4) holding `postcard(SystemRecord::LogSegment {
+version 1, device_id, device_fp, segment_no, first_seq, entries (1..=256),
+head, sig })`, stored under item id
+`SHA-256("vault/log-segment-id/v1" || vault_id || u64 LE device_id || u64 LE
+segment_no)[0..16]`. Each entry is `postcard(LogEntry { seq, time, event,
+ok, item, vault, client (<= 64 bytes), extra (<= 128 bytes), prev })`, at
+most 512 bytes, with `prev` the previous entry's
+`SHA-256("vault/log-entry/v1" || vault_id || u64 LE device_id ||
+postcard(entry))`, and for the first entry
+`SHA-256("vault/log-genesis/v1" || vault_id || u64 LE device_id ||
+device_fp)`. `sig` is the device key's signature (context
+`secret-vault/log/v1`) over `postcard(vault_id, version, device_id,
+device_fp, segment_no, first_seq, entry count, head)`; the head commits to
+the entries. A reader refuses trailing bytes and non-canonical encodings.
+Notes made while locked are `postcard((PendingNote { time, event, ok, extra
+(<= 24 bytes) }, sig))`, signed with the standby key (context
+`secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
+they cannot carry an item or collection id. Built in
+`vault-core::actlog`. `vaultd` writes the segments (not the notes made while locked yet): entries go into the open segment, which is signed and put into the vault with the next write and at lock. The checkpoint `log-head` in the state directory is `postcard(segment_no, next_seq, head)`.
 
 ## 9. Test vectors
 

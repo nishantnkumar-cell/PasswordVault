@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_TICKETS = 5;
 const MAX_WRITES_PER_MINUTE = 60;
-const REVISION = 4;
+const REVISION = 5;
 
 const ORIGIN = "https://sync.example.com";
 const BASE = `${ORIGIN}/v1/m/`;
@@ -61,7 +61,7 @@ async function join(id: string, token: string, name = "Phone"): Promise<{ token:
 describe("the server", () => {
   it("exports only what the Workers runtime accepts", async () => {
     const mod = await import("../src/index.js");
-    expect(Object.keys(mod).sort()).toEqual(["Mailbox", "default"]);
+    expect(Object.keys(mod).sort()).toEqual(["Mailbox", "Send", "default"]);
   });
 
   it("says what it is to the owner only", async () => {

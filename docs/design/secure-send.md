@@ -1,6 +1,16 @@
 # Secure send (one-time encrypted links)
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **First slice built** (2026-12-15): `crates/vault-send` (format, keys, link),
+`vault_core::send`, `crates/vault-send-wasm`, the Worker `Send` object and page
+(`server/sync`), `vault-cloud` create/list/delete, `vault send` in the CLI.
+Not yet built: the GUI Send dialog and Sent list (Settings), the `sends`
+vault setting (the list comes from the server for now), per-item re-auth
+before reading a field, `vault-server` routes and the Docker front's handling
+of unauthenticated recipients, reproducible-build and release-note hashes,
+a real-browser test of the page (tested: the same WASM under Node against the
+shared vector, header and hash checks in the Worker tests). Design details
+fixed while building: the server derives `argon` from the payload header; a
+right proof is also refused during a rate-limit wait; Worker revision 5. Index and shared building blocks: [README.md](README.md).
 
 Send a password, a note or a small file to someone who does not use Secret
 Vault, as a link that works once (or a few times) and expires. The

@@ -20,5 +20,8 @@
     "src",
     "test",
     "vitest.config.ts"
+  ],
+  "exclude": [
+    "test/page.test.mjs"
   ]
 }

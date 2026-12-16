@@ -9,10 +9,16 @@
   "workers_dev": true,
   "preview_urls": false,
   "durable_objects": {
-    "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }]
+    "bindings": [
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      { "name": "SEND", "class_name": "Send" }
+    ]
   },
   // SQLite-backed Durable Objects are the kind the Workers Free plan offers.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Mailbox"] },
+    { "tag": "v2", "new_sqlite_classes": ["Send"] }
+  ],
   // Nothing about requests is logged by this code; Cloudflare's own request
   // logs stay off unless you turn them on in the dashboard.
   "observability": { "enabled": false }

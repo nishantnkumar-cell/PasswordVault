@@ -1030,6 +1030,23 @@ fn sync_now(c: &mut C) -> vault_ipc::SyncInfo {
     }
 }
 
+/// Sync `writer` and then `reader` until `done` holds for `reader`.
+///
+/// Each daemon also syncs in the background, and two can write the folder's
+/// copy at once: the later write drops what the other just put there. The
+/// writer still has it and puts it back at its next sync.
+fn converge(writer: &mut C, reader: &mut C, mut done: impl FnMut(&mut C) -> bool) {
+    for _ in 0..10 {
+        sync_now(writer);
+        assert_eq!(sync_now(reader).error, None);
+        if done(reader) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the two devices did not converge");
+}
+
 fn put(c: &mut C, id: Option<vault_ipc::ItemId>, title: &str) -> vault_ipc::ItemId {
     match c.ok(Request::PutItem {
         id,
@@ -1427,8 +1444,7 @@ fn two_devices_sync_through_a_folder() {
 
     // Edits flow both ways.
     put(&mut b, None, "From B");
-    assert_eq!(sync_now(&mut a).error, None);
-    assert_eq!(titles(&mut a), ["From B", "Wifi"]);
+    converge(&mut b, &mut a, |a| titles(a) == ["From B", "Wifi"]);
 
     // Edits made while B was offline conflict; both are kept.
     set_sync(&mut b, None);
@@ -3118,13 +3134,14 @@ fn devices_publish_signed_registry_records() {
         name: "evil\u{202e}potpal".into(),
     });
     // The name stays across a lock, and the same day's unlock does not
-    // write the record again.
-    let before = std::fs::read(&synced).unwrap();
+    // change the record (the file itself does change: the activity log is
+    // written with it).
+    let before = devices(&mut a);
     a.ok(Request::Lock);
     a.ok(Request::Unlock { method: pw() });
     assert_eq!(devices(&mut a)[0].name, "Work laptop");
     assert_eq!(devices(&mut a)[0].key_epoch, 0);
-    assert_eq!(std::fs::read(&synced).unwrap(), before);
+    assert_eq!(devices(&mut a), before);
 
     // A second device joins through the folder and publishes its own.
     let mut b = C::new(&start(dir_b.path(), server::current_user(), long));
@@ -3139,9 +3156,8 @@ fn devices_publish_signed_registry_records() {
     b.token = Some(token);
     b.ok(Request::Lock);
     b.ok(Request::Unlock { method: pw() });
-    sync_now(&mut a);
+    converge(&mut b, &mut a, |a| devices(a).len() == 2);
     let seen_by_a = devices(&mut a);
-    assert_eq!(seen_by_a.len(), 2, "{seen_by_a:?}");
     assert_eq!(seen_by_a.iter().filter(|d| d.this_device).count(), 1);
     assert!(
         seen_by_a
@@ -3157,7 +3173,9 @@ fn devices_publish_signed_registry_records() {
     );
 
     // Someone with the vault key edits A's record by hand: it no longer
-    // verifies and is not listed.
+    // verifies and is not listed. A is locked first, so that it cannot write
+    // over the edit.
+    a.ok(Request::Lock);
     let mut v = open_file(&synced);
     let a_id = seen_by_a.iter().find(|d| d.this_device).unwrap().id;
     let name = vault_core::registry::setting_name(a_id);
@@ -3165,8 +3183,15 @@ fn devices_publish_signed_registry_records() {
     let at = value.len() / 3;
     value[at] ^= 1;
     v.set_setting(&name, Some(&value)).unwrap();
-    std::fs::write(&synced, v.to_bytes(&mut vault_core::OsRandom).unwrap()).unwrap();
-    sync_now(&mut b);
+    let edited = v.to_bytes(&mut vault_core::OsRandom).unwrap();
+    // B's own background sync may still write over it: put it back if so.
+    for _ in 0..10 {
+        std::fs::write(&synced, &edited).unwrap();
+        sync_now(&mut b);
+        if devices(&mut b).len() == 1 {
+            break;
+        }
+    }
     assert_eq!(devices(&mut b).len(), 1);
 }
 
@@ -3356,4 +3381,72 @@ fn registry_limits_epochs_and_junk() {
     std::fs::write(state.join("registry-seen"), seen).unwrap();
     let warned = devices(&mut a);
     assert!(warned[0].warning.is_some(), "{warned:?}");
+}
+
+/// activity-log.md 5: unlocks, item reads and locks become signed, chained
+/// entries; they reach the vault with the write at lock; the viewer shows
+/// them as intact with the item's title; an export verifies, and an edited
+/// segment does not.
+#[test]
+fn activity_log_is_chained_signed_and_survives_a_lock() {
+    use vault_core::actlog::LogSegment;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    // Device keys, and so the log, start at the first unlock.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::GetItem { id });
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let Response::ActivityAll { vault_id, devices } = c.ok(Request::ActivityAll) else {
+        panic!("expected ActivityAll")
+    };
+    assert_eq!(devices.len(), 1);
+    let d = &devices[0];
+    assert!(d.own);
+    assert_eq!(d.status, "intact");
+    let words: Vec<&str> = d.entries.iter().map(|e| e.event.as_str()).collect();
+    assert_eq!(words, ["unlock", "item opened", "lock", "unlock"]);
+    let seqs: Vec<u64> = d.entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [0, 1, 2, 3]);
+    assert_eq!(d.entries[1].title.as_deref(), Some("Bank"));
+
+    // The same chain verifies from the stored records alone.
+    let key = vault_core::device::DevicePublic::from_bytes(d.key.as_ref().unwrap()).unwrap();
+    let segs: Vec<LogSegment> = d
+        .segments
+        .iter()
+        .map(|b| LogSegment::from_record(b).unwrap())
+        .collect();
+    let ok = vault_core::actlog::verify_device_log(
+        &vault_id,
+        d.device_id,
+        segs,
+        std::slice::from_ref(&key),
+    );
+    assert!(ok.bad.is_empty() && ok.gaps.is_empty());
+
+    // A changed entry breaks the signature.
+    let mut seg = LogSegment::from_record(&d.segments[0]).unwrap();
+    seg.entries[0].ok = !seg.entries[0].ok;
+    let bad = vault_core::actlog::verify_device_log(&vault_id, d.device_id, vec![seg], &[key]);
+    assert_eq!(bad.bad.len(), 1);
+
+    // The log survives a restart of the chain: the next entry carries on.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let Response::ActivityAll { devices, .. } = c.ok(Request::ActivityAll) else {
+        panic!("expected ActivityAll")
+    };
+    assert_eq!(devices[0].status, "intact");
+    assert_eq!(devices[0].entries.last().unwrap().seq, 5);
 }

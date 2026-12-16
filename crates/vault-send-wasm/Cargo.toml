@@ -1,0 +1,17 @@
+[package]
+name = "vault-send-wasm"
+version.workspace = true
+description = "The secure send recipient page's crypto: vault-send compiled to WebAssembly with a plain C ABI (no wasm-bindgen, no JS glue crates)."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vault-send = { path = "../vault-send" }
+zeroize = "1.9.1"
+
+[dev-dependencies]
+sha2 = { version = "=0.11.3" }

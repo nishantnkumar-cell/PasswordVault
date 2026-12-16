@@ -14,6 +14,18 @@ to work yet.
 
 ## Unreleased
 
+### Travel mode (groundwork)
+
+- Nothing changes for you yet. The core library can now make **travel
+  collections**: collections opened by your devices' own keys rather than
+  your sharing identity, so one device can be cut off from them before a
+  trip (its slot removed and the collection key replaced) and given them back
+  later by another device. A separate **travel recovery code** (shown as
+  `T-...`) opens them if every device is lost. Family collections cannot be
+  travel collections. The format is in
+  [format.md section 8.5](format.md#85-travel-collections); the apps do not
+  use it yet.
+
 ### See your devices
 
 - **`vault devices`** lists every computer that unlocked the vault with this
@@ -32,6 +44,15 @@ to work yet.
 - Nothing changes for you yet. The signed message format that panic lock
   will use to lock your other devices is in the core library
   ([format.md section 8.3](format.md#83-signals)).
+
+### Tamper-evident activity log (first part)
+
+- This device now keeps a signed, hash-chained log of unlocks, locks,
+  item reads, fills and exports inside the vault, written with the vault's
+  next save. `vault activity --all-devices` shows it with its status,
+  `--export FILE` saves it and `--verify FILE` checks it
+  ([format.md section 8.5](format.md#85-activity-log-segments)).
+  Other devices' logs show as unverified until the device registry exists.
 
 ### Device keys (groundwork)
 
