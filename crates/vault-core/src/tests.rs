@@ -436,6 +436,58 @@ fn revoke_requires_valid_credentials_and_a_daily_slot() {
 }
 
 #[test]
+fn check_slot_proves_a_factor_without_changing_anything() {
+    let mut rng = TestRng(0);
+    let f = fixture(&mut rng);
+    let v = unlock_pw(&f.bytes, &f.pw_slot).unwrap();
+    let gen_before = v.generation();
+    v.check_slot(&f.pw_slot, &pw(PW)).unwrap();
+    v.check_slot(&f.rec_slot, &Unlock::Recovery { code: &f.code })
+        .unwrap();
+    assert_eq!(
+        v.check_slot(&f.pw_slot, &pw("nope")).err(),
+        Some(Error::WrongFactor)
+    );
+    // The FIDO2 slot needs the key's secret, not the password alone.
+    assert!(v.check_slot(&f.fido_slot, &pw(PW)).is_err());
+    assert_eq!(v.check_slot(&[7; 16], &pw(PW)).err(), Some(Error::NotFound));
+    assert_eq!(v.generation(), gen_before);
+}
+
+/// device-management.md 9: a device's registry update and a revocation of
+/// it, made at the same time on two devices, merge in either order to a
+/// vault that holds both: they are separate settings.
+#[test]
+fn a_revocation_survives_a_concurrent_registry_update_in_either_order() {
+    for order in [false, true] {
+        let mut rng = TestRng(0);
+        let (_, mut a, mut b) = two_devices(&mut rng);
+        a.set_setting("device/0000000000000004", Some(b"seen today"))
+            .unwrap();
+        b.set_setting(
+            "device-revoked/0000000000000004/0000000000000002",
+            Some(b"revoked"),
+        )
+        .unwrap();
+        if order {
+            sync(&mut rng, &mut a, &mut b);
+        } else {
+            sync(&mut rng, &mut b, &mut a);
+        }
+        for v in [&a, &b] {
+            assert_eq!(
+                v.setting("device-revoked/0000000000000004/0000000000000002"),
+                Some(&b"revoked"[..])
+            );
+            assert_eq!(
+                v.setting("device/0000000000000004"),
+                Some(&b"seen today"[..])
+            );
+        }
+    }
+}
+
+#[test]
 fn cannot_remove_last_daily_slot() {
     let mut rng = TestRng(0);
     let f = fixture(&mut rng);
@@ -1297,6 +1349,42 @@ mod collections {
             v.remove_member(&mut rng, &alex, &alex.public().fingerprint())
                 .err(),
             Some(Error::LastSlot)
+        );
+    }
+
+    /// device-management.md 4.2 step 6: after one of the owner's devices is
+    /// revoked, the key changes, every member keeps access, and copies under
+    /// the old key are refused.
+    #[test]
+    fn rotating_keeps_every_member_and_retires_the_old_key() {
+        let mut rng = TestRng(301);
+        let (alex, sam, _) = people();
+        let mut v = Vault::new_collection(&mut rng, &alex, "Alex", "Family").unwrap();
+        v.add_member(&mut rng, &alex, "Sam", &sam.public()).unwrap();
+        let id = v.new_item_id(&mut rng).unwrap();
+        v.put_item(&mut rng, &id, b"door code").unwrap();
+        let before = v.to_bytes(&mut rng).unwrap();
+        let old = reopen(&before, &alex).unwrap();
+        let epoch = v.collection().unwrap().epoch;
+
+        v.rotate_collection_key(&mut rng, &alex).unwrap();
+        let after = v.to_bytes(&mut rng).unwrap();
+        for who in [&alex, &sam] {
+            let r = reopen(&after, who).unwrap();
+            assert_eq!(&*r.get_item(&id).unwrap(), b"door code");
+            assert_eq!(r.collection().unwrap().members.len(), 2);
+            assert_eq!(r.collection().unwrap().epoch, epoch + 1);
+        }
+        assert!(ParsedVault::parse(&after).unwrap().open_with(&old).is_err());
+        let mut s = reopen(&after, &sam).unwrap();
+        assert_eq!(
+            s.merge(&mut rng, &old, &ByLength).err(),
+            Some(Error::RetiredKey)
+        );
+        // Only the owner rotates.
+        assert_eq!(
+            s.rotate_collection_key(&mut rng, &sam).err(),
+            Some(Error::NotOwner)
         );
     }
 

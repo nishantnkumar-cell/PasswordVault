@@ -322,6 +322,35 @@ impl Vault {
         if members.len() == before {
             return Err(Error::NotFound);
         }
+        self.rekey_for(rng, &c, Some(fp))?;
+        self.set_setting(&member_setting(fp), None)?;
+        self.sign_members(owner, &c.name, c.epoch + 1, members)
+    }
+
+    /// Rotate the collection's key without removing anyone, and sign the
+    /// member list again (device-management.md 4.2 step 6: one of the
+    /// owner's devices was revoked). Every member gets a fresh slot for the
+    /// new key; items are re-keyed; the old key is retired so copies under
+    /// it are refused. Only the owner can.
+    pub fn rotate_collection_key(
+        &mut self,
+        rng: &mut dyn SecureRandom,
+        owner: &Identity,
+    ) -> Result<(), Error> {
+        let c = self.owner_check(owner)?;
+        let members = self.signed_members()?;
+        self.rekey_for(rng, &c, None)?;
+        self.sign_members(owner, &c.name, c.epoch + 1, members)
+    }
+
+    /// A new collection key with a slot for every member of `c` except
+    /// `without`.
+    fn rekey_for(
+        &mut self,
+        rng: &mut dyn SecureRandom,
+        c: &Collection,
+        without: Option<&[u8; 32]>,
+    ) -> Result<(), Error> {
         let new_key = Key::from_bytes(rng::array(rng)?);
         let items = self.rewrap_items(rng, &new_key)?;
         let old_slots: Vec<SlotId> = self.slots.iter().map(|s| s.meta.id).collect();
@@ -330,14 +359,13 @@ impl Vault {
         self.items = items;
         self.slots.clear();
         for m in &c.members {
-            if &m.identity.fingerprint() != fp {
+            if Some(&m.identity.fingerprint()) != without {
                 self.push_member_slot(rng, &m.identity)?;
             }
         }
         self.note_removed(&old_slots);
         self.key_epoch = self.key_epoch.saturating_add(1);
-        self.set_setting(&member_setting(fp), None)?;
-        self.sign_members(owner, &c.name, c.epoch + 1, members)
+        Ok(())
     }
 
     /// Rename the collection. Only the owner can.

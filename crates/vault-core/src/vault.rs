@@ -827,6 +827,19 @@ impl Vault {
         Ok(())
     }
 
+    /// Check that `cred` opens slot `id` of this vault, changing nothing: the
+    /// proof of a factor before a step that must come before the key
+    /// rotation (device-management.md 4.2 step 1).
+    pub fn check_slot(&self, id: &SlotId, cred: &Unlock<'_>) -> Result<(), Error> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| &s.meta.id == id)
+            .ok_or(Error::NotFound)?;
+        let kek = derive_kek(&slot.meta, cred)?;
+        unwrap_slot(&self.vault_id, &kek, slot).map(|_| ())
+    }
+
     /// Revoke factors by rotating the vault key (section 6.4). Every slot in
     /// `keep` is re-wrapped under the new key, after proving its credential
     /// still unwraps the current key; every other slot is removed. Returns the

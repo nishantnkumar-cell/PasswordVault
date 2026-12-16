@@ -30,6 +30,7 @@ pub mod passkey;
 mod recovery;
 pub mod registry;
 pub mod release;
+pub mod revocation;
 mod rng;
 mod secret;
 pub mod send;
