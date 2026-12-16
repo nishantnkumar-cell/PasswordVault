@@ -401,6 +401,10 @@ secret-vault/collection/v1 (signature context)
 Secure send (docs/design/secure-send.md 3; payload layout in 2.3):
 vault/send-key/v1      vault/send-open/v1
 
+Device keys (8.2):
+vault/device/v1/ (prefix)  vault/standby/v1/ (prefix)  vault/device-fp/v1
+vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1
+
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
 vault/travel-restore/v1
@@ -443,6 +447,68 @@ key and refused for every other purpose. An identity only opens a box whose
 Opening refuses a box of another version, or whose length field does not match, checks the
 commitment in constant time (a mismatch means another recipient, purpose,
 binding or `extra`), then the AEAD tag. Plaintexts are at most 1 MiB + 4 KiB.
+
+### 8.2 Device keys
+
+Each installation has a device key and a standby key (design
+device-management.md 3.1, `vault-core::device`), each a 32-byte seed
+expanded like a sharing identity (3.2) with its own prefix:
+
+```
+part(seed, prefix, name) = HKDF-SHA256(seed, salt = none, info = prefix || name)
+device:  prefix "vault/device/v1/"   names "kem", "mldsa", "ed25519"
+standby: prefix "vault/standby/v1/"  names "mldsa", "ed25519"
+device_fp  = SHA-256("vault/device-fp/v1"  || postcard(DevicePublic {kem, mldsa, ed25519}))
+standby_fp = SHA-256("vault/standby-fp/v1" || postcard(StandbyPublic {mldsa, ed25519}))
+```
+
+A device key signs only the device, device-revoke, device-decision, log
+and travel contexts, and signals of kind 2 or 3 naming the device key. A
+standby key signs only `secret-vault/log-pending/v1` and signals of kind 1
+naming the standby key (the frame's bytes 48 and 49, panic-lock.md 3.1).
+Verifiers apply the same rules. Seeds are stored sealed (commitment AEAD,
+section 4.4); the opener passes the hardware kind it expects from its own
+configuration and refuses a file that claims another:
+
+```
+device-key  = "VDKEY\0\0\x01" || vault_id[16] || u64 LE device_id || hw_kind u8 ||
+              u16 LE len || hw_blob || nonce[24] || commit[32] || ciphertext[32+16]
+  key = HKDF(ikm = vault_key || hw_secret, salt = vault_id,
+             info = "vault/device-seed-wrap/v1" || u64 LE device_id)
+standby-key = "VSKEY\0\0\x01" || u64 LE device_id || hw_kind u8 || u16 LE len || hw_blob ||
+              nonce[24] || commit[32] || ciphertext[32+16]
+  key = HKDF(ikm = hw_secret, salt = u64 LE device_id, info = "vault/standby-seal/v1")
+aad = every byte before the nonce; hw_secret = 32 zero bytes when hw_kind = 0
+hw_kind: 0 none (hw_blob empty), 1 TPM, 2 Secure Enclave, 3 Android Keystore,
+         4 iOS Keychain (hw_blob non-empty, at most 4096 bytes); others refused
+```
+
+A revoke changes the vault key, so the device key file is re-sealed with
+the new key while both are at hand.
+
+### 8.3 Signals
+
+Signals (panic lock, travel restore, revocation notice) live outside the
+vault file; their layout is in design panic-lock.md 3.1 and
+`vault-core::signal`. Signed with context `secret-vault/signal/v1` over every
+byte before the signature. Kind 1 (panic) must name and be signed by the
+standby key, kinds 2 and 3 by the device key; parsing refuses any other
+pairing, unknown kinds, a zero counter, a body over 4,096 bytes and trailing
+bytes. A receiver accepts a counter only if `last < counter <= last + 1024`
+per series (issuer, key, key epoch, kind).
+
+### 8.4 Device registry
+
+Setting `device/<16 hex device_id>` (section 5.2), written only by that
+device: `postcard(Signed { record, sig })` where `record` is
+`postcard(version 1, device_id, name (1..=64 bytes, no control characters),
+platform (1 Linux, 2 Windows, 3 macOS, 4 iOS, 5 Android), created,
+DevicePublic bytes, StandbyPublic bytes, key_epoch, cloud_device (16 hex or
+none), local_slots (at most 16), last_seen (a multiple of 86,400))` and
+`sig` is the device key's signature (context `secret-vault/device/v1`). A
+reader refuses a record filed under another device's name, with bad fields,
+or not signed by the device key it names (`vault-core::registry`). Every
+release since 0.2.0-beta.2 opens a body with settings; earlier ones cannot.
 
 ## 9. Test vectors
 

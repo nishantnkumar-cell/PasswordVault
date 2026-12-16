@@ -20,6 +20,16 @@ impl ProtectedKey {
         p
     }
 
+    /// Protect a copy of `key`, taken straight from where it is, so no other
+    /// plain copy is made on the stack. The caller still wipes `key`.
+    pub fn from_ref(key: &[u8; 32]) -> ProtectedKey {
+        let mut v = SecretVec::hidden(32);
+        v.extend_from_slice(key);
+        let mut p = ProtectedKey(v);
+        p.protect();
+        p
+    }
+
     /// Run `f` with the plain key, protecting it again afterwards.
     pub fn with<T>(&mut self, f: impl FnOnce(&HwKey) -> T) -> T {
         self.unprotect();

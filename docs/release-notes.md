@@ -14,6 +14,43 @@ to work yet.
 
 ## Unreleased
 
+### See your devices
+
+- **`vault devices`** lists every computer that unlocked the vault with this
+  version: name, system, the day it was last unlocked and a safety code for
+  its device key. **`vault devices rename NAME`** renames the one you are
+  on. Each device signs its own entry with its post-quantum device key; an
+  entry changed by anyone else is not shown. See
+  [Your devices](user-guide/10-sync.md#your-devices). The desktop and phone
+  apps do not show the list yet.
+- The list is kept in the vault file, so after the first unlock with this
+  version the file can no longer be opened by versions before
+  0.2.0-beta.2. Upgrade every device before syncing.
+
+### Panic lock signals (groundwork)
+
+- Nothing changes for you yet. The signed message format that panic lock
+  will use to lock your other devices is in the core library
+  ([format.md section 8.3](format.md#83-signals)).
+
+### Device keys (groundwork)
+
+- `vaultd` now makes this device's keys at the first unlock after the
+  upgrade: a device key, sealed under the vault key and, where there is one,
+  the TPM (Linux, Windows; not yet the Mac's Secure Enclave), and a
+  standby key in `vaultd`'s private state folder (`device-key`,
+  `standby-key`). After a revoke, or a sync that takes a newer vault key,
+  the device key is sealed again under the new vault key. A key file that
+  no longer opens, or claims less protection than this device chose, is
+  replaced; when the TPM just fails to answer, nothing is replaced and the
+  next unlock tries again. Nothing else uses these keys yet.
+
+- Nothing changes for you yet. The core library can now make the per-device
+  keys that device management, panic lock and the activity log will use:
+  a device key (post-quantum, only while the vault is unlocked) and a
+  standby key that can only ask for a lock or note a failed unlock. Their
+  sealed file format is in [format.md section 8.2](format.md#82-device-keys).
+
 ### The sync server tells strangers nothing
 
 - Without a valid device token (or, to create a mailbox or read the version,
@@ -36,6 +73,7 @@ to work yet.
   a post-quantum sealed box (X-Wing) and signatures limited to a fixed list
   of purposes, both halves (ML-DSA-65 and Ed25519) required. Their formats
   are in [format.md section 8.1](format.md#81-x-wing-box).
+
 
 ### Password health stays on your computer
 
@@ -147,6 +185,11 @@ to work yet.
   listing, and the iPhone and iPad app comes through TestFlight, not this page.
 - If you installed an Android build from a CI run before, uninstall it first:
   it is signed with a different key, so the release APK cannot update it.
+- **Long release pages:** GitHub limits a release description to 125,000
+  characters. When a beta's notes are longer, the Releases page now shows
+  the first part and ends with a link to the full notes in
+  `docs/release-notes.md` for that version, instead of the release failing
+  to publish. The downloads are the same on every platform.
 
 ### Cloud sync is post-quantum only
 
