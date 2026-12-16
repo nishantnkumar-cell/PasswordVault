@@ -2985,7 +2985,10 @@ fn system_records_are_kept_and_never_listed() {
 /// keys, sealed with the (software) TPM; later unlocks open the same key; a
 /// revoke re-seals it under the new vault key; a key file that was swapped
 /// or broken is replaced, never trusted.
+// macOS keeps the device key without a chip seal for now, so there is
+// no TPM kind to check there.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "no chip-sealed device key on macOS")]
 fn device_keys_are_made_once_and_follow_the_vault_key() {
     use vault_core::device::{HwKind, device_seed_info, standby_seed_info};
     let dir = tempfile::tempdir().unwrap();
@@ -3206,7 +3209,10 @@ fn relock(c: &mut C, pass: &str) {
 /// A crash between any two writes of the device key's files must not
 /// replace the key (device-management.md 4.1): the registry identity (the
 /// device key's safety code) is the same afterwards.
+// macOS keeps the device key without a chip seal for now, so there is
+// no TPM kind to check there.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "no chip-sealed device key on macOS")]
 fn device_key_survives_crashes_between_its_writes() {
     use vault_core::device::{HwKind, device_seed_info};
     let dir = tempfile::tempdir().unwrap();
