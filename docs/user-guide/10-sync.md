@@ -129,8 +129,52 @@ listed. A device that has not been unlocked with this version yet is not in
 the list. Because the list is kept in the vault file, versions before
 0.2.0-beta.2 cannot open the file after that first unlock.
 
-Removing a lost device ("Revoke device") comes in a later version; for now
-use `vault revoke` as described below.
+### Revoke a lost device
+
+```sh
+vault devices                      # find its id
+vault slots                        # find the slots to keep
+vault devices revoke 3f2a --keep PASSWORD-SLOT,RECOVERY-SLOT
+```
+
+Run it on another device you hold; a device cannot revoke itself. It needs
+your password **and a second factor**: list in `--keep` your password slot
+and a security key or phone passkey slot, a TPM slot with a PIN, or the
+recovery slot (you type the code). With the password alone it is refused.
+If whoever has the device may know your password, first add a new password
+slot (`vault add-slot password`) and keep that one instead of the old one,
+especially with folder sync: revoke cannot take a shared folder away from
+the lost device, so with the old password it could still open new copies.
+
+Revoking:
+
+1. removes the device's access to the sync server, and replaces your access
+   to each shared collection (the device knew it);
+2. rotates the vault key and re-keys every item; slots you did not keep are
+   removed (enrol them again);
+3. gives every shared collection you own a new key;
+4. gives the server a new admin key, when the Cloudflare API token is kept
+   in the vault (otherwise run `vault cloud admin-key --token TOKEN`);
+5. marks every item as exposed: `vault health` lists the logins until you
+   change their passwords. Change one-time code seeds, passkeys, SSH and
+   OpenPGP keys too.
+
+A copy of the vault from the revoked device is refused from then on. If the
+server cannot be reached, the keys still change and `vault devices` says
+"server access not yet removed": run the same command again later. A device
+whose entry is from an older version has no server id in it: find it with
+`vault cloud devices` and add `--server-id ID`.
+
+If the device you revoke has revoked yours (or it revokes yours in answer),
+nothing is rotated: both are shown as **disputed** on every device. Resolving
+a dispute is not built yet; if you no longer hold one of the devices, change
+your password and use `vault revoke` from a device you hold.
+
+Not done yet: your sharing identity is not replaced (the revoked device
+still knows it, so it can open shared collection copies it gets hold of; its
+server access to them is gone), revoking with a safety-code check instead of
+a second factor, and the revocation notice to other devices (they see it
+when they sync). The desktop and phone apps do not have the button yet.
 
 ## When two devices change the same item
 

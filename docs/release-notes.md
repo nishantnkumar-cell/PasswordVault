@@ -14,6 +14,33 @@ to work yet.
 
 ## Unreleased
 
+### Revoke a lost device
+
+- **`vault devices revoke ID --keep SLOT,...`** cuts a lost or stolen
+  device off: its access to the sync server and your shared collections
+  goes, the vault key is rotated, the shared collections you own get a new
+  key, the server gets a new admin key (when the Cloudflare token is kept in
+  the vault; else `vault cloud admin-key`), and every item is marked as
+  exposed so `vault health` lists the logins to change. Copies of the vault
+  from the revoked device are refused from then on. It needs your password
+  and a second factor (security key or phone passkey, TPM with a PIN, or the
+  recovery code); a device cannot revoke itself. See
+  [Revoke a lost device](user-guide/10-sync.md#revoke-a-lost-device).
+- `vault devices` now shows each device's id and whether it is revoked or
+  disputed. Two devices that revoke each other are both shown as disputed and
+  nothing is rotated; resolving a dispute is not built yet.
+- If the server cannot be reached, the keys still change and the revoke is
+  listed as unfinished until you run it again. An interrupted revoke resumes.
+- Not yet: replacing your sharing identity (the revoked device still knows
+  it), the safety-code check for vaults with no second factor, the notice that
+  makes other devices sync at once, and the button in the desktop and phone
+  apps. With folder sync, revoke cannot take the folder away from the lost
+  device: if it may know your password, keep a new password slot instead of
+  the old one.
+- The vault file gains the revocation records and the `Vault exposed` field
+  ([format.md 8.4](format.md#84-device-registry)); versions since
+  0.2.0-beta.2 keep them without reading them.
+
 ### Travel mode (groundwork)
 
 - Nothing changes for you yet. The core library can now make **travel

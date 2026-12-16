@@ -516,6 +516,41 @@ reader refuses a record filed under another device's name, with bad fields,
 or not signed by the device key it names (`vault-core::registry`). Every
 release since 0.2.0-beta.2 opens a body with settings; earlier ones cannot.
 
+Revocations and decisions (design device-management.md 3.3, 4.5,
+`vault-core::revocation`), each its own setting so that no settings merge
+can drop one:
+
+```
+device-revoked/<16 hex target>/<16 hex revoker>   written only by the revoker
+  = postcard(Signed { record, sig }), record = postcard(version 1, target u64,
+    target_fp[32], target_standby_fp[32], revoker u64, epoch u64, at u64,
+    reason u8 (1 lost, 2 retired, 3 other, 4 dispute),
+    auth u8 (1 password + hardware factor, 2 password + recovery code,
+             3 password + safety code with a third device))
+  sig: the revoker's device key, context secret-vault/device-revoke/v1
+device-decision/<16 hex target>/<16 hex decider>  written only by the decider
+  = postcard(Signed { record, sig }), record = postcard(version 1, target u64,
+    state u8 (1 keep, 2 revoke), epoch u64, settles Vec<(revoker u64, epoch u64)>
+    (at most 64), decider u64, at u64, auth u8)
+  sig: the decider's device key, context secret-vault/device-decision/v1
+```
+
+Names are lower-case hex only. A reader verifies each record with the device
+key in the signer's own registry record and ignores what does not verify (a
+signer with no registry record included); a revocation of oneself is
+malformed. A new record's epoch is one more than every record's; an epoch
+that cannot grow is refused. A device's state is computed the same way on
+every device (design 4.5, with one reading made explicit: a decision is
+undermined by a revocation of or by its target at the same or a higher
+epoch that it does not list in `settles`). Up to 4 records per target are
+kept; an older one is deleted only if deleting it changes no device's state.
+
+An item marked as exposed to a revoked device carries a hidden custom field
+`Vault exposed <16 hex device id>` whose value is the revocation time
+(design 4.2 step 10); like the trash mark and the password history it is
+the vault's own (`docs/items.md`), and older versions show it as a hidden
+field.
+
 ### 8.5 Travel collections
 
 Design travel-mode.md 3, `vault-core::travel`. A travel collection is a

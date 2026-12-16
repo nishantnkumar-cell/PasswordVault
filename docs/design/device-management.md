@@ -2,8 +2,18 @@
 
 Status: **Partly built** (device keys, sealed key files, registry records
 and list; crash-safe key files: the key file is sealed under a new vault key
-and the old file kept as `device-key-prev` until the vault is saved). Not
-built: revoke device, identity succession, the standby-keys cache and the
+and the old file kept as `device-key-prev` until the vault is saved; revoke
+device (4.2) in `vaultd` and `vault devices revoke`: password plus a
+hardware factor or the recovery code, the contest check and dispute
+records, revocation and decision records and the 4.5 state on every device,
+server access and collection access replaced, vault key rotated, owned
+collections re-keyed, items marked exposed, a `revoke-in-progress` record
+that resumes; the registry record now carries `cloud_device`). Not built:
+the safety-code path of strong authentication, resolving a dispute, step 7
+(identity succession), steps 5 and 8 (no travel collections, split
+recovery or emergency access exist yet), the revocation notice of step 11,
+resume at unlock (a revoke resumes when run again, because steps 3 and 4
+need the client and the credentials), the standby-keys cache and the
 signal replay-counter store. Original status: **Designed**. Index and shared building blocks: [README.md](README.md).
 
 One list of the devices that hold the vault, when each was last seen, and a
