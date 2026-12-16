@@ -80,12 +80,12 @@ impl Installed {
     /// Ask the system to drop the file's cached pages, so a run leaves
     /// nothing to probe later.
     pub fn drop_cache(&self) {
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             use nix::fcntl::{PosixFadviseAdvice, posix_fadvise};
             let _ = posix_fadvise(&self.file, 0, 0, PosixFadviseAdvice::POSIX_FADV_DONTNEED);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(target_os = "linux"))]
         let _ = &self.file;
     }
 }

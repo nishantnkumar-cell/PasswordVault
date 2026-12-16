@@ -6,6 +6,8 @@
 !.cargo/
 !crates/
 !vendor/
+# A workspace member: cargo needs its manifest to load the workspace.
+!tools/breach-filter/
 !server/sync/src/index.js
 !server/sync/docker/package.json
 !server/sync/docker/package-lock.json
