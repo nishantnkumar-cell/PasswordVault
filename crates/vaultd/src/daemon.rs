@@ -20,8 +20,8 @@ use vault_ipc::{
     AppApproval, CLOUD_COPY_FILE, CLOUD_DEVICE_FILE, CLOUD_HELPER_FILE, CLOUD_SETTING, ClientScope,
     ClientToken, CloudDevice, CloudInfo, CloudSettings, DeviceInfo, Envelope, HelperStatus,
     ImportFormat, ItemSummary, PageWarning, PasskeyRefusal, PasskeySlot, PasswordStyle,
-    QuickUnlockInfo, Request, Response, Secret, SlotInfo, StatusInfo, SyncInfo, UnlockMethod,
-    UserVerification,
+    QuickUnlockInfo, Request, Response, SENDS_SETTING, Secret, SentSend, SlotInfo, StatusInfo,
+    SyncInfo, UnlockMethod, UserVerification,
 };
 use zeroize::Zeroizing;
 
@@ -175,6 +175,21 @@ fn now() -> u64 {
 
 fn e(err: vault_core::Error) -> String {
     err.to_string()
+}
+
+/// Limits of the `sends` setting: with these it stays under
+/// `vault_core::MAX_SETTING_VALUE`.
+const MAX_SEND_RECORDS: usize = 50;
+const MAX_SEND_NOTE: usize = 128;
+const MAX_SEND_FIELD: usize = 64;
+
+/// Cut `s` to at most `max` bytes, on a character boundary.
+fn truncate(s: &mut String, max: usize) {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    s.truncate(n);
 }
 
 /// Check a mailbox access before writing it where `vault-sync` reads it.
@@ -2552,6 +2567,51 @@ impl Daemon {
             .join("cloud")
     }
 
+    /// The secure sends the vault remembers (format.md 5.2, `sends`).
+    fn sends(&mut self) -> R<Vec<SentSend>> {
+        match self.vault()?.setting(SENDS_SETTING) {
+            Some(b) => postcard::from_bytes(b)
+                .map_err(|_| "the vault's list of sends is unreadable".into()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn sends_update(&mut self, add: Vec<SentSend>, remove: &[String]) -> R<Response> {
+        let before = self.sends()?;
+        let t = now();
+        let mut list = before.clone();
+        list.retain(|s| {
+            s.expires > t
+                && !remove.contains(&s.send_id)
+                && !add.iter().any(|a| a.send_id == s.send_id)
+        });
+        for mut s in add {
+            if s.send_id.len() != 22 {
+                return Err("a send id is 22 characters".into());
+            }
+            truncate(&mut s.note, MAX_SEND_NOTE);
+            if let Some(w) = &mut s.what {
+                truncate(&mut w.field, MAX_SEND_FIELD);
+            }
+            list.push(s);
+        }
+        // The server keeps at most 50 live sends; the oldest go first.
+        let extra = list.len().saturating_sub(MAX_SEND_RECORDS);
+        list.drain(..extra);
+        if list != before {
+            let bytes = if list.is_empty() {
+                None
+            } else {
+                Some(vault_ipc::to_secret_vec(&list).map_err(|e| e.to_string())?)
+            };
+            self.vault()?
+                .set_setting(SENDS_SETTING, bytes.as_ref().map(|b| b.as_slice()))
+                .map_err(e)?;
+            self.save()?;
+        }
+        Ok(Response::Ok)
+    }
+
     fn cloud_get(&mut self) -> R<Response> {
         let settings = match self.vault.as_ref().and_then(|v| v.setting(CLOUD_SETTING)) {
             Some(b) => Some(
@@ -3689,6 +3749,8 @@ impl Daemon {
                 Ok(Response::Ok)
             }
             Request::Health => Ok(Response::Health(self.begin_health()?.run())),
+            Request::Sends => Ok(Response::Sends(self.sends()?)),
+            Request::SendsUpdate { add, remove } => self.sends_update(add, &remove),
             Request::PasswordHistory { id } => {
                 let item = self.item(&id)?;
                 Ok(Response::History(

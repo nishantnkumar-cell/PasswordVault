@@ -6,10 +6,16 @@
 
 use std::time::{Duration, Instant};
 
-use vault_ipc::{CloudDevice, CloudInfo, CloudSettings, Request, Response, Secret, StatusInfo};
+use vault_core::OsRandom;
+use vault_core::send::{self, Content, Passphrase};
+use vault_ipc::{
+    CloudDevice, CloudInfo, CloudSettings, Request, Response, Secret, SentField, SentSend,
+    StatusInfo,
+};
 
 use crate::{
-    Cloudflare, DEFAULT_WORKER, DeviceInfo, Fetched, JoinLink, Mailbox, OwnCa, Result, Server, err,
+    Cloudflare, DEFAULT_WORKER, DeviceInfo, Fetched, JoinLink, Mailbox, OwnCa, Result, SendInfo,
+    Server, err,
 };
 
 /// Sends one request to `vaultd`.
@@ -402,27 +408,165 @@ pub fn helper_line(i: &CloudInfo) -> (String, bool) {
     }
 }
 
-/// Uploads a secure send (docs/design/secure-send.md 4.1).
-pub fn send_create(
-    i: &CloudInfo,
-    created: &vault_core::send::Created,
-    views: u32,
-    expires: u64,
-) -> Result<()> {
-    Mailbox::from_device(device(i)?)?.create_send(created, views, expires)
+/// A secure send to make (docs/design/secure-send.md 1).
+pub struct NewSend<'a> {
+    pub content: Content<'a>,
+    pub passphrase: Passphrase,
+    /// 1 to 10.
+    pub views: u32,
+    /// From now: one hour to seven days.
+    pub seconds: u64,
+    /// The sender's note, such as who it is for.
+    pub note: String,
+    /// The item it is made from, if any.
+    pub what: Option<SentField>,
 }
 
-/// The server's address, for the link.
-pub fn send_server(i: &CloudInfo) -> Result<String> {
-    Ok(Mailbox::from_device(device(i)?)?.server().to_owned())
+/// What to show once after [`send_new`]; none of it is kept.
+pub struct MadeSend {
+    pub link: Secret,
+    pub passphrase: Option<Secret>,
+    /// The send works, but the vault could not note it down.
+    pub warning: Option<String>,
 }
 
-/// This mailbox's live sends.
-pub fn sends(i: &CloudInfo) -> Result<Vec<crate::SendInfo>> {
-    Mailbox::from_device(device(i)?)?.sends()
+/// Seals a send, uploads it, then notes it in the vault (section 4.1).
+pub fn send_new(call: &mut Call<'_>, new: NewSend<'_>) -> Result<MadeSend> {
+    let i = info(call)?;
+    let mailbox = Mailbox::from_device(device(&i)?)?;
+    let created = send::create(&mut OsRandom, mailbox.server(), new.content, new.passphrase)
+        .map_err(|e| err(format!("could not seal the send: {e}")))?;
+    let now = unix_now();
+    let expires = now + new.seconds;
+    mailbox.create_send(&created, new.views, expires)?;
+    let record = SentSend {
+        send_id: data_encoding::BASE64URL_NOPAD.encode(&created.link.send_id),
+        created: now,
+        expires,
+        views: new.views,
+        note: new.note,
+        what: new.what,
+    };
+    let warning = ask(
+        call,
+        Request::SendsUpdate {
+            add: vec![record],
+            remove: Vec::new(),
+        },
+    )
+    .err()
+    .map(|e| format!("The send was made, but the vault could not note it: {e}"));
+    Ok(MadeSend {
+        link: Secret::new(created.link.to_url()),
+        passphrase: created.passphrase.map(|p| Secret::new(p.to_string())),
+        warning,
+    })
 }
 
-/// Deletes a send now.
-pub fn send_delete(i: &CloudInfo, id: &str) -> Result<()> {
-    Mailbox::from_device(device(i)?)?.delete_send(id)
+/// One send: what the vault noted, what the server says, or both.
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub id: String,
+    /// `None` for a send the vault has no note of.
+    pub record: Option<SentSend>,
+    /// `None` when the server could not be asked.
+    pub server: Option<SendInfo>,
+}
+
+/// The sends, oldest first.
+#[derive(Clone, Debug, Default)]
+pub struct SentList {
+    pub entries: Vec<Sent>,
+    /// Why the server could not be asked; the entries are then the vault's.
+    pub error: Option<String>,
+}
+
+fn records(call: &mut Call<'_>) -> Result<Vec<SentSend>> {
+    match ask(call, Request::Sends)? {
+        Response::Sends(list) => Ok(list),
+        _ => Err(err("unexpected answer from vaultd")),
+    }
+}
+
+/// The vault's notes of sends, refreshed from the server (section 8). Notes
+/// of sends the server no longer has are dropped.
+pub fn sent(call: &mut Call<'_>) -> Result<SentList> {
+    let i = info(call)?;
+    // Read before asking the server, so a send made meanwhile is not
+    // mistaken for a deleted one. A locked vault has no notes to show.
+    let noted = records(call);
+    let listed = device(&i).and_then(|d| Mailbox::from_device(d)?.sends());
+    let now = unix_now();
+    let mut noted = match noted {
+        Ok(n) => n,
+        Err(e) if listed.is_err() => return Err(e),
+        Err(_) => Vec::new(),
+    };
+    noted.retain(|r| r.expires > now);
+    let mut out = SentList::default();
+    match listed {
+        Ok(listed) => {
+            let gone: Vec<String> = noted
+                .iter()
+                .filter(|r| !listed.iter().any(|s| s.id == r.send_id))
+                .map(|r| r.send_id.clone())
+                .collect();
+            for s in listed {
+                out.entries.push(Sent {
+                    id: s.id.clone(),
+                    record: noted.iter().find(|r| r.send_id == s.id).cloned(),
+                    server: Some(s),
+                });
+            }
+            if !gone.is_empty() {
+                // Only tidying: the next listing tries again.
+                let _ = ask(
+                    call,
+                    Request::SendsUpdate {
+                        add: Vec::new(),
+                        remove: gone,
+                    },
+                );
+            }
+        }
+        Err(e) => {
+            out.error = Some(e.0);
+            out.entries = noted
+                .into_iter()
+                .map(|r| Sent {
+                    id: r.send_id.clone(),
+                    record: Some(r),
+                    server: None,
+                })
+                .collect();
+        }
+    }
+    out.entries.sort_by_key(|s| {
+        s.server
+            .as_ref()
+            .map(|i| i.created)
+            .or(s.record.as_ref().map(|r| r.created))
+    });
+    Ok(out)
+}
+
+/// Deletes a send now, on the server and then from the vault's notes.
+pub fn send_delete(call: &mut Call<'_>, id: &str) -> Result<()> {
+    let i = info(call)?;
+    Mailbox::from_device(device(&i)?)?.delete_send(id)?;
+    // A locked vault keeps the note until the next listing drops it.
+    let _ = ask(
+        call,
+        Request::SendsUpdate {
+            add: Vec::new(),
+            remove: vec![id.to_owned()],
+        },
+    );
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }

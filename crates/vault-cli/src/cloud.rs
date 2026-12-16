@@ -185,7 +185,7 @@ fn status() {
     }
 }
 
-fn call(c: &mut Client) -> impl FnMut(Request) -> vault_cloud::Result<Response> + '_ {
+pub(crate) fn call(c: &mut Client) -> impl FnMut(Request) -> vault_cloud::Result<Response> + '_ {
     |r| Ok(c.try_call(r))
 }
 

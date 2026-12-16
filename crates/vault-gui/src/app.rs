@@ -23,6 +23,7 @@ use crate::theme::{self, Icon};
 mod cloud;
 mod codes;
 mod keys;
+mod sends;
 mod setup;
 mod sharing;
 
@@ -228,6 +229,11 @@ enum Op {
     ListTrash,
     /// Restore, delete for good, or empty (the notice says which).
     TrashAction(&'static str),
+    /// Make a secure send; the link comes back beside the answer.
+    SendCreate,
+    /// Read the sends for the Sent page.
+    SentList,
+    SentDelete,
 }
 
 /// Which screen is showing.
@@ -260,6 +266,8 @@ pub enum View {
     Apps,
     /// Deleted items, kept 30 days.
     Trash,
+    /// Secure sends made from this vault.
+    Sent,
 }
 
 /// Which items the list shows.
@@ -811,6 +819,7 @@ pub struct App {
     sync_path: String,
     cloud: cloud::CloudPage,
     sharing: sharing::SharingPage,
+    sends: sends::SendsPage,
     /// Programs allowed to use app passwords, from the last listing.
     app_approvals: Vec<vault_ipc::AppApproval>,
     /// Items in the trash, from the last listing.
@@ -885,6 +894,7 @@ impl App {
             sync_path: String::new(),
             cloud: cloud::CloudPage::default(),
             sharing: sharing::SharingPage::default(),
+            sends: sends::SendsPage::default(),
             app_approvals: Vec::new(),
             trash: Vec::new(),
             quick_hours: None,
@@ -965,6 +975,7 @@ impl App {
         self.pending_copy = None;
         self.cloud.wipe();
         self.sharing.wipe();
+        self.sends.wipe();
         self.clear_clipboard();
     }
 
@@ -1234,6 +1245,9 @@ impl App {
                 self.on_sharing_result(op, r)
             }
             (Op::AppApprovals, Response::AppApprovals(list)) => self.app_approvals = list,
+            (op @ (Op::SendCreate | Op::SentList | Op::SentDelete), Response::Ok) => {
+                self.on_sends_result(op)
+            }
             (Op::ListTrash, Response::Trash(list)) => self.trash = list,
             (Op::TrashAction(what), Response::Ok) => {
                 self.notice = Some(what.into());
@@ -2170,6 +2184,14 @@ impl App {
                     });
                 });
             }
+            View::Sent => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.sent_page(ui);
+                    });
+                });
+            }
             View::Pgp => {
                 egui::CentralPanel::default().frame(page).show(ui, |ui| {
                     self.messages(ui);
@@ -2198,6 +2220,7 @@ impl App {
         if self.palette.is_some() {
             self.palette(ui);
         }
+        self.send_dialog(ui);
     }
 
     /// Switch pages, dropping the last page's messages.
@@ -2219,6 +2242,9 @@ impl App {
         }
         if v == View::Sync {
             self.cloud_refresh();
+        }
+        if v == View::Sent {
+            self.sends_refresh();
         }
         if v == View::Sharing {
             self.cloud_refresh();
@@ -2530,6 +2556,7 @@ impl App {
                     (View::Slots, Icon::Shield, "Unlock methods"),
                     (View::Sync, Icon::Sync, "Sync"),
                     (View::Sharing, Icon::Identity, "Sharing"),
+                    (View::Sent, Icon::ArrowRight, "Sent"),
                     (View::Pgp, Icon::Mail, "Encrypt and sign"),
                     (View::Apps, Icon::Key, "App passwords"),
                     (View::Trash, Icon::Trash, "Trash"),
@@ -2748,6 +2775,9 @@ impl App {
         let mut delete = false;
         let mut set_confirm = None;
         let mut export_pgp = None;
+        let mut send = false;
+        // Keys have their own export; passkeys cannot leave the vault.
+        let sendable = key.is_none() && item.kind != ItemKind::Passkey;
 
         // Edit and Delete sit right of the title when there is room, and
         // under it in a narrow window, so a long title wraps in readable lines.
@@ -2759,6 +2789,9 @@ impl App {
             }
             if theme::button(ui, Icon::Pencil, "Edit").clicked() {
                 edit = true;
+            }
+            if sendable && theme::button(ui, Icon::Export, "Send…").clicked() {
+                send = true;
             }
         };
         let w = ui.available_width();
@@ -3164,6 +3197,9 @@ impl App {
                 Request::SetKeyConfirm { id, confirm },
             );
         }
+        if send {
+            self.start_send();
+        }
         if edit {
             self.edit = self.open.as_ref().map(|(id, i)| Edit::from_item(*id, i));
         }
@@ -3268,6 +3304,7 @@ impl App {
             ("Import items", Action::Go(View::Import)),
             ("Unlock methods", Action::Go(View::Slots)),
             ("Sync devices", Action::Go(View::Sync)),
+            ("Sent links", Action::Go(View::Sent)),
             ("App passwords", Action::Go(View::Apps)),
             ("Lock now", Action::Lock),
         ] {
@@ -4673,6 +4710,13 @@ fn sync_example() -> &'static str {
     } else {
         "For example /home/you/Dropbox/vault.svault"
     }
+}
+
+/// Seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// "12 seconds ago", "5 minutes ago", "3 hours ago".

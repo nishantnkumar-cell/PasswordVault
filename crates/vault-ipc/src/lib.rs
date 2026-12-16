@@ -535,6 +535,15 @@ pub enum Request {
     /// Check the logins for reused, weak and old passwords and missing
     /// one-time codes (docs/design/vault-health.md). Full clients only.
     Health,
+    /// The records of this vault's secure sends (the `sends` setting,
+    /// docs/format.md 5.2). Answers with `Sends`. Full clients only.
+    Sends,
+    /// Add records of new secure sends and drop those with these send ids.
+    /// Records past their expiry are dropped too. Full clients only.
+    SendsUpdate {
+        add: Vec<SentSend>,
+        remove: Vec<String>,
+    },
 }
 
 /// What a website asked about checking who the user is.
@@ -1165,6 +1174,38 @@ pub enum Response {
     Devices(Vec<DeviceInfo>),
     /// What [`Request::Health`] found.
     Health(HealthReport),
+    /// What [`Request::Sends`] found.
+    Sends(Vec<SentSend>),
+}
+
+/// Name of the vault setting that lists the secure sends: postcard of
+/// `Vec<SentSend>` (docs/design/secure-send.md 4.1).
+pub const SENDS_SETTING: &str = "sends";
+
+/// What the vault keeps about one secure send. Never the link key or the
+/// passphrase.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SentSend {
+    /// The server's id for the send (22 base64url characters).
+    pub send_id: String,
+    /// Created, Unix seconds.
+    pub created: u64,
+    /// Expires, Unix seconds.
+    pub expires: u64,
+    /// Views allowed when it was made.
+    pub views: u32,
+    /// The sender's note, such as who it is for.
+    pub note: String,
+    /// The item it was made from; `None` for typed text or a file.
+    pub what: Option<SentField>,
+}
+
+/// Which part of an item a send holds.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SentField {
+    pub item: ItemId,
+    /// The field's name; empty for the whole item as text.
+    pub field: String,
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).

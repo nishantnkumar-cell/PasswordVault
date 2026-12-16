@@ -577,6 +577,28 @@ with.
 
 On Linux and macOS the app can be captured like any other window for now.
 
+## Send a secret
+
+**Send…** on an item makes a one-time link for someone who does not use
+Secret Vault. It needs [cloud sync](15-cloud-sync.md): the encrypted text
+waits on your own sync server, and the key is only in the link.
+
+1. Open the item and press **Send…**.
+2. Choose **What**: one field, the whole item as text, text you type, or a
+   file up to 1 MiB. The whole item leaves out the one-time code's setup key.
+3. Choose how many times the link works (1 to 10) and after how many hours it
+   expires (1 to 168; 24 to start with).
+4. Leave **Ask for a passphrase** ticked for anything secret (it starts ticked
+   for passwords). Type your own, or leave the box empty to get four words.
+5. Add a note for yourself, such as who it is for, and press **Create link**.
+6. Copy the link and send it. Give the passphrase another way, for example by
+   phone. Both are shown only now.
+
+The **Sent** page on the left lists your live links with your note, the views
+left and when they expire. **Delete now** stops a link at once. If the list
+says someone has tried wrong passphrases, delete it and make a new one. SSH
+and OpenPGP keys and passkeys have no **Send…** button.
+
 ## Generator
 
 ![The Generator page with three random words picked](images/desktop-generator-styles.png)

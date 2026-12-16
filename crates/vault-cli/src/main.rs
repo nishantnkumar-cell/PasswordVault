@@ -156,6 +156,7 @@ CLOUD SYNC                     ways 2 and 3 above (user guide, chapters 15 and 1
   share card [--name NAME]     your sharing card, to send to whoever makes a shared collection
   share list                   shared collections you belong to, with members and safety codes
   send ITEM [--field NAME] [--views N] [--expires 24h] [--passphrase|--no-passphrase|--own-passphrase]
+       [--note WHO]
   send --text - | --file PATH [same options]
                                a one-time encrypted link for someone without Secret Vault (needs
                                cloud sync; the key stays in the link, a passphrase is on by default

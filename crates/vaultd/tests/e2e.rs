@@ -358,6 +358,33 @@ fn full_lifecycle() {
     );
     // Health is for full clients only: it names every login.
     assert!(a.err(Request::Health).contains("autofill"));
+    // So is the list of secure sends.
+    assert!(a.err(Request::Sends).contains("autofill"));
+    // Full clients keep it in the vault: long notes are cut, expired records
+    // are not kept, and a removed one is gone.
+    let far = u64::MAX;
+    let sent = |send_id: &str, expires: u64| vault_ipc::SentSend {
+        send_id: send_id.repeat(22),
+        created: 1,
+        expires,
+        views: 1,
+        note: "n".repeat(500),
+        what: None,
+    };
+    c.ok(Request::SendsUpdate {
+        add: vec![sent("a", far), sent("b", 2), sent("c", far)],
+        remove: Vec::new(),
+    });
+    c.ok(Request::SendsUpdate {
+        add: Vec::new(),
+        remove: vec!["a".repeat(22)],
+    });
+    let Response::Sends(list) = c.ok(Request::Sends) else {
+        panic!("expected Sends")
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].send_id, "c".repeat(22));
+    assert_eq!(list[0].note.len(), 128);
     assert!(
         a.err(Request::GetForFill {
             id,

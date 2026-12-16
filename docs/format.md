@@ -318,6 +318,22 @@ Two copies of one vault (same `vault_id`), edited on different devices, merge in
 
 Vault-wide settings that every device should have, such as cloud sync's server and keys (docs/cloud-sync.md), live in the encrypted body as named `Setting` records. The value is opaque to `vault-core`; callers encode it (vaultd: postcard of `vault_ipc::CloudSettings` under the name `cloud-sync`). Values are inside the body's encryption and are not wrapped per item.
 
+The setting `sends` lists the secure sends this vault made (docs/design/secure-send.md 4.1): `postcard(Vec<SentSend>)`, at most 50, never the link key or the passphrase.
+
+```
+SentSend {
+    send_id: String,           // 22 base64url characters
+    created: u64,              // Unix seconds
+    expires: u64,              // Unix seconds
+    views: u32,                // views allowed when made
+    note: String,              // the sender's, at most 128 bytes
+    what: Option<SentField>,   // None: typed text or a file
+}
+SentField { item: [u8; 16], field: String }   // field at most 64 bytes; empty: the whole item
+```
+
+The server's list is the authority on which sends are live: records it no longer has, and expired ones, are dropped. The setting merges as one value like any other, so of two devices' changes made without syncing only one is kept; a send whose record was lost is still listed and can be deleted, without its note.
+
 - **Changes.** Setting a value stores `stamp` = the previous stamp of that name + 1 and the writer's device ID. Removing it stores an empty value the same way, so the removal is kept.
 - **Merging.** For each name, the record with the higher `(stamp, device, value)` wins (compared in that order, value bytewise). Merging is commutative and idempotent; a removal beats an older value, and two changes at once settle on the same record on every device.
 - **Reading.** A reader drops duplicate names (keeping the winner) and refuses a body with an empty or over-long name or an over-long value.
