@@ -20,7 +20,7 @@ sha2 = "=0.11.3"
 # no TLS 1.2 (src/tls.rs). ureq has no TLS feature of its own: its rustls
 # feature always compiles rustls's TLS 1.2 code in, so src/tls.rs gives ureq
 # our rustls client through its transport API instead.
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = { version = "=3.6.0", default-features = false }
@@ -31,5 +31,5 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 # Only so the tests can stand up a TLS 1.2 server to check it is refused.
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
