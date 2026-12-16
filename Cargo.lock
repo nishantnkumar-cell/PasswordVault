@@ -7648,6 +7648,7 @@ dependencies = [
  "data-encoding",
  "qrcode",
  "rpassword",
+ "serde_json",
  "vault-cloud",
  "vault-core",
  "vault-hw",

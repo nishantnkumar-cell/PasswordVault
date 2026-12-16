@@ -260,6 +260,11 @@ Nothing relies on classical public-key cryptography alone.
 
 ## 11. Implementation plan
 
+> **Built:** slice 1 (system records, PR #177) and slice 2, the log core
+> (`crates/vault-core/src/actlog.rs`, format.md 8.5, fuzz target
+> `signed_records`). Slice 3 in part: `vaultd` appends unlock, lock, read, fill, export and unlock-method events, writes the open segment with the next write and at lock, keeps `log-head` and checks it for rollback; `vault activity --all-devices/--export/--verify`. **Not built yet:** encrypted `log-mirror`, signed `log-pending` notes, failed-unlock entries, 6-hour write, prune, detail/keep settings, travel-collection handling, other devices' keys (needs the device registry), desktop page.
+
+
 1. **System record schema** — `crates/vault-core/src/item.rs`: schema byte
    `0x04` with `enum SystemRecord { LogSegment(..) }`, never returned as an
    `ItemData`; `vaultd` listings skip it; older-binary compatibility test

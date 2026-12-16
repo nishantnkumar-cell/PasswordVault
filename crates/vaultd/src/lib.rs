@@ -2,6 +2,7 @@
 //! hardware factors and serves paired clients over a Unix socket or a
 //! Windows named pipe.
 
+pub mod actlog;
 pub mod approve;
 pub mod breach;
 pub mod daemon;

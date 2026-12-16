@@ -405,6 +405,9 @@ vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1
 Travel collections (8.5):
 vault/travel-recovery/v1/kem  vault/travel-recovery-fp/v1
 
+Activity log (8.6):
+vault/log-entry/v1  vault/log-genesis/v1  vault/log-segment-id/v1
+
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
 vault/travel-restore/v1
@@ -560,6 +563,28 @@ travel-restore/<16 hex id>    (version 1, device_id, clears_epoch, device_fp, by
 The restore message is an X-Wing box (8.1), purpose `vault/travel-restore/v1`,
 `bind = device_fp || [u64 LE device_id]`, body `postcard(version 1,
 device_id, device_fp, Vec<(id[16], join ticket)>)`.
+
+### 8.6 Activity log segments
+
+A system record (schema byte 4) holding `postcard(SystemRecord::LogSegment {
+version 1, device_id, device_fp, segment_no, first_seq, entries (1..=256),
+head, sig })`, stored under item id
+`SHA-256("vault/log-segment-id/v1" || vault_id || u64 LE device_id || u64 LE
+segment_no)[0..16]`. Each entry is `postcard(LogEntry { seq, time, event,
+ok, item, vault, client (<= 64 bytes), extra (<= 128 bytes), prev })`, at
+most 512 bytes, with `prev` the previous entry's
+`SHA-256("vault/log-entry/v1" || vault_id || u64 LE device_id ||
+postcard(entry))`, and for the first entry
+`SHA-256("vault/log-genesis/v1" || vault_id || u64 LE device_id ||
+device_fp)`. `sig` is the device key's signature (context
+`secret-vault/log/v1`) over `postcard(vault_id, version, device_id,
+device_fp, segment_no, first_seq, entry count, head)`; the head commits to
+the entries. A reader refuses trailing bytes and non-canonical encodings.
+Notes made while locked are `postcard((PendingNote { time, event, ok, extra
+(<= 24 bytes) }, sig))`, signed with the standby key (context
+`secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
+they cannot carry an item or collection id. Built in
+`vault-core::actlog`. `vaultd` writes the segments (not the notes made while locked yet): entries go into the open segment, which is signed and put into the vault with the next write and at lock. The checkpoint `log-head` in the state directory is `postcard(segment_no, next_seq, head)`.
 
 ## 9. Test vectors
 
