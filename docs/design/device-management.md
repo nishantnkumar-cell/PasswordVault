@@ -1,6 +1,10 @@
 # Device management
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **Partly built** (device keys, sealed key files, registry records
+and list; crash-safe key files: the key file is sealed under a new vault key
+and the old file kept as `device-key-prev` until the vault is saved). Not
+built: revoke device, identity succession, the standby-keys cache and the
+signal replay-counter store. Original status: **Designed**. Index and shared building blocks: [README.md](README.md).
 
 One list of the devices that hold the vault, when each was last seen, and a
 **Revoke** that cuts a lost device off and rotates every key it knew. This
@@ -184,6 +188,17 @@ Records are never deleted by the app (a pruning rule keeps only the newest
 recorded for display; other devices cannot check a password proof, so it is
 a policy on honest devices, not a proof (section 6 says what follows). How
 records combine into a device's state is in 4.5.
+
+**Known gap (trust on first use).** A record carries no vault id and no
+link to the one before it, and a reader checks only the self-signature. So
+someone who holds the vault key can file an old record again, or a new one
+under a fresh id. Readers (built) keep the highest `key_epoch` seen per
+device id with its key fingerprint, and warn about an older record or another
+key at the same epoch; `key_epoch` above 2^32-1 (the signal frame's `u32`) is
+refused; and revoke (4.2 steps 3 and 4) deletes only the `local_slots` and
+`cloud_device` that no other record also lists. A real fix needs the vault id
+and a hash of the previous record inside the signed record: a format
+decision, not taken here.
 
 ### 3.4 Identity succession (sharing identity rotation)
 

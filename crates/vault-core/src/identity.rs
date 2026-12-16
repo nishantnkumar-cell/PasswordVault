@@ -16,7 +16,7 @@ use crate::rng::{self, SecureRandom};
 use crate::xwing::{self, XWingSecret};
 
 /// ML-DSA-65 verifying key length.
-const MLDSA_VK_LEN: usize = 1952;
+pub(crate) const MLDSA_VK_LEN: usize = 1952;
 /// ML-DSA-65 signature length.
 const MLDSA_SIG_LEN: usize = 3309;
 /// Length of a hybrid signature: ML-DSA-65 then Ed25519.
