@@ -451,7 +451,9 @@ New labels (added to format.md 8 by the slice that builds them):
 Slices 1 to 3 can ship before revoke; until slice 6, nothing acts on labels
 except the display.
 
-## 12. Open questions (with recommendations)
+## 12. Decisions
+
+Decided 2026-12-17: the owner accepted every recommendation below.
 
 1. **Root factors besides the recovery code?** A FIDO2 key's hmac-secret
    could derive a second root. *Recommend:* recovery code only now; a
