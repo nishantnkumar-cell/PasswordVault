@@ -69,6 +69,8 @@ ITEMS                          ID may be any unique prefix of an item ID
   import bitwarden|csv|apple|zoho FILE    import an unencrypted export (delete the file afterwards)
   health                       reused, weak and old passwords and logins without a one-time
                                code; checked inside vaultd, nothing sent over the network
+  health install DIR           install a downloaded breach list (pwned.svf and its
+                               SHA256SUMS.txt and .sig)
 
 ONE-TIME CODES                 two-step sign-in codes, like an authenticator app
   code add [--qr IMAGE] [--to ID] [--title T] [--account A] [--replace]
@@ -305,8 +307,8 @@ fn health_report(args: &[String]) {
     if args.iter().any(|a| a == "--online") {
         die(
             "--online was removed: the vault never sends passwords, hashes or hash prefixes \
-             over the network. `vault health` checks everything offline; an offline breach \
-             list is coming (docs/user-guide/03-items.md#password-health)",
+             over the network. `vault health` checks everything offline, with a breach list \
+             you can install (docs/user-guide/03-items.md#password-health)",
         );
     }
     match args {

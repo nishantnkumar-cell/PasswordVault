@@ -14,6 +14,21 @@ to work yet.
 
 ## Unreleased
 
+### Password health pages and breach list install
+
+- The desktop, Android and iPhone/iPad apps have a **Health** page: reused,
+  weak and old passwords and sites where you can turn on two-step sign-in,
+  with **Change password** and **Dismiss** for each. The desktop page also
+  shows likely breached passwords. See
+  [Password health](user-guide/03-items.md#password-health).
+- **`vault health install FOLDER`** installs a downloaded breach list after
+  checking its signature; an older or altered list is refused.
+- A quarterly workflow to build, sign and publish the list is in place but has
+  not run, so **no list is published yet**.
+- Not yet: downloading the list from inside the apps, breach checks on phones,
+  and shared collections on the phone page. The pages have not been tried by
+  hand on Windows, macOS, an Android device or an iPhone.
+
 ### Travel mode (groundwork)
 
 - Nothing changes for you yet. The core library can now make **travel
