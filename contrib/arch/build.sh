@@ -13,6 +13,13 @@ ver=${1:?usage: build.sh VERSION}
 # vercmp sorts before 0.2.0, as a beta should.
 export VAULT_PKGVER=${ver//-/}
 export VAULT_VERSION=$ver
+# Same bytes from the same source (docs/design/reproducible-builds.md):
+# makepkg takes every time in the package from this.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+    SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+fi
+export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C.UTF-8
+umask 022
 
 # The install hooks: the shared ones, called the way pacman calls them.
 {

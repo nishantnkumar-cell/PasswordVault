@@ -1,0 +1,10 @@
+# The environment the Arch Linux package is built in
+# (docs/design/reproducible-builds.md): the pinned image, with every package as
+# the Arch Linux Archive had it on ARCHIVE_DATE. Arch is a rolling release, so
+# without the date the compiler would change from one day to the next.
+FROM docker.io/library/archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
+
+ARG ARCHIVE_DATE=2026/12/07
+RUN echo "Server=https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
+ && pacman -Syyuu --noconfirm \
+ && pacman -S --noconfirm --needed rust python pkgconf hidapi tpm2-tss dbus systemd libxkbcommon wayland libglvnd polkit

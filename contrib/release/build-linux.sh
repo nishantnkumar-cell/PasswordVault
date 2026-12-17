@@ -49,6 +49,13 @@ rm -rf target/packages
 contrib/linux/package.sh "$ver"
 
 out=target/packages
+# The secure send page and WebAssembly, as the sync server at this source
+# serves them, after checking the source still builds them.
+contrib/send/build-wasm.sh --check
+node server/sync/build/send-release.mjs "$out" "$ver"
+
+# The pinned container, when built in it (build-in-container.sh).
+dockerfile=contrib/release/Dockerfile.release
 {
     echo "version: $ver"
     echo "commit: $commit"
@@ -64,7 +71,9 @@ out=target/packages
     echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null || uname -s)${ImageVersion:+ (runner image $ImageVersion)}"
     echo "Cargo.lock sha256: $(sha256sum Cargo.lock | cut -d' ' -f1)"
     echo "build script sha256: $(sha256sum contrib/release/build-linux.sh | cut -d' ' -f1)"
+    echo "base image: $(sed -n 's/^FROM //p' $dockerfile)"
+    echo "Dockerfile.release sha256: $(sha256sum $dockerfile | cut -d' ' -f1)"
     echo "files:"
-    (cd "$out" && sha256sum -- *.deb *.tar.gz | sed 's/^/  /')
+    (cd "$out" && sha256sum -- *.deb *.tar.gz *.html *.wasm | sed 's/^/  /')
 } >"$out/BUILDINFO.txt"
 cat "$out/BUILDINFO.txt"

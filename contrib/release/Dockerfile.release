@@ -1,0 +1,26 @@
+# The one environment Linux releases are built in
+# (docs/design/reproducible-builds.md), used by CI and by
+# contrib/release/verify-reproducible.sh through build-in-container.sh.
+# The compiler comes from the pinned image; the C libraries and tools come from
+# Debian as it was at SNAPSHOT. Bump the image together with
+# rust-toolchain.toml (contrib/ci/check-pins.sh checks they agree), and
+# SNAPSHOT with it.
+FROM docker.io/library/rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+
+ARG SNAPSHOT=20261207T000000Z
+RUN rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/%s/%s %s main\n' \
+        debian "$SNAPSHOT" bookworm \
+        debian "$SNAPSHOT" bookworm-updates \
+        debian-security "$SNAPSHOT" bookworm-security >/etc/apt/sources.list \
+ && apt-get -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+        gcc libc6-dev pkg-config dpkg-dev python3 nodejs \
+        libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev \
+ && rm -rf /var/lib/apt/lists/*
+# For the secure send page's WebAssembly.
+RUN rustup target add wasm32-unknown-unknown
+
+# The image's toolchain, whatever rust-toolchain.toml lists on top of it: the
+# build has no network to fetch components from.
+ENV RUSTUP_TOOLCHAIN=1.100.1

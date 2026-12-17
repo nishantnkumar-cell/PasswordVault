@@ -30,6 +30,13 @@ _tree=$(cd "$startdir/../.." && pwd)
 
 build() {
     cd "$_tree"
+    # Where the build ran must not reach the programs
+    # (docs/design/reproducible-builds.md); added to makepkg.conf's flags.
+    local cargo_home=${CARGO_HOME:-$HOME/.cargo}
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$_tree=/build -C link-arg=-Wl,--build-id=sha1"
+    export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$_tree=/build -ffile-prefix-map=$cargo_home=/cargo"
+    export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$_tree=/build -ffile-prefix-map=$cargo_home=/cargo"
+    export CARGO_INCREMENTAL=0
     cargo build --release --locked
 }
 
