@@ -1,6 +1,9 @@
 # Emergency sheet
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **In progress** — the renderer (page model, PDF writer, QR), the
+`RecoverySheetBegin`/`RecoverySheetConfirm` lifecycle, and
+`vault recovery sheet` are built; the desktop-app flow is not yet. Index and
+shared building blocks: [README.md](README.md).
 
 A one-page printable sheet with a recovery code and the steps to get back
 into the vault, made in memory, printed or copied by hand, and never written

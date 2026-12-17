@@ -31,6 +31,16 @@ to work yet.
   `vault list`.
 - Not built yet: sealed items (an extra key per item, the next slice).
 
+### Emergency sheet: a printable recovery sheet
+
+- `vault recovery sheet` makes a new recovery slot and prints the sheet to
+  the terminal: the code (with QR payload for scanning apps), the steps to
+  get back in, and a warning that the code now sits in the terminal's
+  scrollback. Type two groups of the new code back; only then is the previous
+  sheet's slot removed, so both codes work until you confirm. The code is
+  generated in memory and never written to disk or into a log. See
+  [Emergency sheet](design/emergency-sheet.md).
+
 ### Send from the desktop app
 
 - An item now has **Send…**: a one-time encrypted link for one field, the

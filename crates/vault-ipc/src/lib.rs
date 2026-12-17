@@ -263,6 +263,15 @@ pub enum Request {
     },
     /// Enroll a new recovery slot; returns its code.
     AddRecoverySlot { label: String },
+    /// Start an emergency sheet (emergency-sheet.md 4): enroll a new
+    /// recovery slot and return its code. The slot the sheet replaces is
+    /// removed only by [`Request::RecoverySheetConfirm`], so until then
+    /// both codes open the vault. Fails when a sheet already waits for
+    /// confirmation, or when there is no room for a slot.
+    RecoverySheetBegin { label: String },
+    /// Confirm the waiting emergency sheet: remove the slot it replaced
+    /// (emergency-sheet.md 4). Fails when no sheet waits.
+    RecoverySheetConfirm,
     /// Remove a slot without rotating keys.
     RemoveSlot { slot: SlotId },
     /// Rotate the vault key, keeping only the listed slots (each re-proved).

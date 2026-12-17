@@ -116,6 +116,20 @@ pub struct Daemon {
     /// lock is skipped if the file changed behind its back, so a swapped-in
     /// older copy is left for the rollback check to find.
     file_digest: Option<[u8; 32]>,
+    /// The new slot of an emergency sheet waiting for confirmation
+    /// (emergency-sheet.md 4). Kept across locks, so a
+    /// sheet made before a lock can still be confirmed after an unlock;
+    /// not kept across a vaultd restart.
+    pending_sheet: Option<SlotId>,
+}
+
+/// The start of the label of a recovery slot made for an emergency sheet.
+const SHEET_LABEL: &str = "Emergency sheet";
+
+fn is_sheet_label(label: &str) -> bool {
+    label
+        .strip_prefix(SHEET_LABEL)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
 /// The unlocked device key, with what is needed to seal it again under a
@@ -435,6 +449,7 @@ impl Daemon {
             file_digest: None,
             reauth_grants: HashMap::new(),
             reauth_secs: DEFAULT_REAUTH_SECS,
+            pending_sheet: None,
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -3888,6 +3903,58 @@ impl Daemon {
                     recovery_code: Some(Zeroizing::new(code.as_str().to_owned())),
                 })
             }
+            Request::RecoverySheetBegin { label } => {
+                if self.pending_sheet.is_some() {
+                    return Err("an emergency sheet already waits for confirmation".into());
+                }
+                // The label marks the slot as a sheet's, so that confirming
+                // a later sheet removes it and nothing else.
+                let label = if label.is_empty() {
+                    SHEET_LABEL.to_owned()
+                } else {
+                    format!("{SHEET_LABEL}: {label}")
+                };
+                let (id, code) = self.vault()?.add_recovery_slot(rng, &label).map_err(e)?;
+                self.save()?;
+                self.test_unlock(
+                    &id,
+                    &Unlock::Recovery {
+                        code: code.as_str(),
+                    },
+                )?;
+                self.pending_sheet = Some(id);
+                Ok(Response::SlotAdded {
+                    id,
+                    recovery_code: Some(Zeroizing::new(code.as_str().to_owned())),
+                })
+            }
+            Request::RecoverySheetConfirm => {
+                let Some(new) = self.pending_sheet else {
+                    return Err("no emergency sheet waits for confirmation".into());
+                };
+                // Locked: the sheet keeps waiting for an unlock.
+                // Only earlier sheets go. Other recovery codes (the one from
+                // when the vault was made, any added by hand) stay.
+                let v = self.vault()?;
+                let old: Vec<SlotId> = v
+                    .slots()
+                    .filter(|m| {
+                        m.id != new
+                            && matches!(m.factor, Factor::Recovery)
+                            && v.slot_label(&m.id).is_some_and(is_sheet_label)
+                    })
+                    .map(|m| m.id)
+                    .collect();
+                if !old.is_empty() {
+                    let _ = self.store.snapshot("remove-slot");
+                    for id in &old {
+                        self.vault()?.remove_slot(id).map_err(e)?;
+                    }
+                    self.save()?;
+                }
+                self.pending_sheet = None;
+                Ok(Response::Ok)
+            }
             Request::UpdatePgpPreferences { id } => {
                 let mut item = self.item(&id)?;
                 let Some(KeyData::OpenPgp { tsk, .. }) = item.key.as_mut() else {
@@ -3946,6 +4013,11 @@ impl Daemon {
             Request::RemoveSlot { slot } => {
                 let _ = self.store.snapshot("remove-slot");
                 self.vault()?.remove_slot(&slot).map_err(e)?;
+                if self.pending_sheet.is_some_and(|new| new == slot) {
+                    // Removing the sheet's slot abandons the sheet
+                    // (emergency-sheet.md 9).
+                    self.pending_sheet = None;
+                }
                 self.save()?;
                 Ok(Response::Ok)
             }
@@ -3965,6 +4037,10 @@ impl Daemon {
                 let v = self.vault.as_mut().ok_or("vault is locked")?;
                 let removed = v.revoke(rng, &pairs).map_err(e)?;
                 drop(pairs);
+                if self.pending_sheet.is_some_and(|new| removed.contains(&new)) {
+                    // Revoking the sheet's slot abandons the sheet.
+                    self.pending_sheet = None;
+                }
                 self.save()?;
                 let old_windows_removed = removed
                     .iter()
@@ -4453,6 +4529,8 @@ fn activity_event(r: &Request) -> Option<(&'static str, bool)> {
         | Request::AddPasskeySlot { .. }
         | Request::AddTpmSlot { .. }
         | Request::AddRecoverySlot { .. } => ("add-slot", true),
+        Request::RecoverySheetBegin { .. } => ("recovery-sheet", true),
+        Request::RecoverySheetConfirm => ("remove-slot", true),
         Request::RemoveSlot { .. } => ("remove-slot", true),
         Request::Revoke { .. } => ("revoke", true),
         Request::GetItem { .. } => ("read-item", false),

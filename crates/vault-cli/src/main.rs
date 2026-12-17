@@ -117,6 +117,10 @@ KEYSLOTS
   add-slot tpm [--pin] [--pcr7] [--label L]
                                on a Mac: this Mac's Secure Enclave (no --pin or --pcr7)
   add-slot recovery [--label L]
+  recovery sheet [--label L]  make an emergency sheet: a new recovery code
+                               with the steps to get back in; an earlier sheet's
+                               code is removed only after you type two groups
+                               of the new code back
   rm-slot SLOT                 remove a slot (no key rotation)
   revoke --keep SLOT[,SLOT..]  rotate the vault key, keeping only these slots
 
@@ -566,7 +570,7 @@ fn secret(prompt: &str) -> Secret {
     if io::stdin().is_terminal() {
         Zeroizing::new(rpassword::prompt_password(prompt).unwrap_or_else(|e| die(e)))
     } else {
-        line_from_stdin()
+        line_from_stdin().unwrap_or_default()
     }
 }
 
@@ -584,15 +588,16 @@ fn raw_stdin() -> std::fs::File {
 /// One line from standard input, read a byte at a time straight from the
 /// descriptor into locked memory, so nothing past the line is consumed and
 /// no unwiped copy is left: a longer line regrows the buffer by copying and
-/// wiping the old one ([`vault_core::SecretVec`]).
-fn line_from_stdin() -> Secret {
+/// wiping the old one ([`vault_core::SecretVec`]). `None` means standard
+/// input ended.
+fn line_from_stdin() -> Option<Secret> {
     use std::io::Read;
     let mut input = raw_stdin();
     let mut line = vault_core::SecretVec::with_capacity(256);
     let mut byte = Zeroizing::new([0u8; 1]);
     loop {
         match input.read(&mut byte[..]) {
-            Ok(0) => break,
+            Ok(0) => return None,
             Ok(_) if byte[0] == b'\n' => break,
             Ok(_) => line.push(byte[0]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -607,7 +612,7 @@ fn line_from_stdin() -> Secret {
     // One exactly sized allocation, wiped on drop.
     let mut out = Zeroizing::new(String::with_capacity(text.len()));
     out.push_str(text);
-    out
+    Some(out)
 }
 
 fn ask(prompt: &str) -> String {
@@ -619,7 +624,7 @@ fn ask(prompt: &str) -> String {
         s.truncate(s.trim_end_matches(['\n', '\r']).len());
         return s;
     }
-    line_from_stdin().to_string()
+    line_from_stdin().map_or_else(String::new, |s| s.to_string())
 }
 
 fn new_password(prompt: &str) -> Secret {
@@ -1831,6 +1836,7 @@ fn main() {
         // Hidden: for the release owner and the release workflow.
         "release-key" => release::release_key(rest),
         "code" | "codes" => code(rest),
+        "recovery" => recovery(rest),
         "ssh" => ssh(rest),
         "pgp" => pgp(rest),
         "item" => item(rest),
@@ -1842,6 +1848,109 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// `vault recovery ...`.
+fn recovery(args: &[String]) {
+    match args.first().map(String::as_str) {
+        None | Some("sheet") => recovery_sheet(args),
+        Some(other) => die(format!(
+            "unknown recovery command {other}; see `vault help`"
+        )),
+    }
+}
+
+/// `vault recovery sheet`: print the emergency sheet to the terminal only
+/// (no PDF), then type two groups of the new code back before the old
+/// sheet's slot is removed (emergency-sheet.md 1, 4, 11).
+fn recovery_sheet(args: &[String]) {
+    let label = flag_value(args, "--label").unwrap_or_default();
+    let mut c = Client::connect();
+    let Response::SlotAdded { recovery_code, .. } = c.call(Request::RecoverySheetBegin { label })
+    else {
+        die("unexpected response")
+    };
+    let code = recovery_code.unwrap_or_else(|| die("the sheet's slot carries no recovery code"));
+    println!("{}", vault_core::sheet::TITLE);
+    println!();
+    println!("RECOVERY CODE (shown once; write it down and store it offline):");
+    println!();
+    println!("    {}", code.as_str());
+    println!();
+    println!("Steps to get back into the vault:");
+    for step in vault_core::sheet::STEPS {
+        println!("  {step}");
+    }
+    println!();
+    println!("{}", vault_core::sheet::WARNING);
+    println!();
+    eprintln!(
+        "The code now sits in this terminal's scrollback: anyone who can see your \n\
+         screen, a recording, or the terminal's history can read it. Clear the \n\
+         scrollback or close this terminal once the code is safely stored."
+    );
+    // Type back two groups chosen at random (emergency-sheet.md 1, 4): an
+    // earlier sheet's slot is removed only after this check.
+    let groups = sheet_groups(code.as_str());
+    let (a, b) =
+        pick_two_groups(&mut vault_core::OsRandom, groups.len()).unwrap_or_else(|e| die(e));
+    for (n, idx) in [(1, a), (2, b)] {
+        let want = groups[idx];
+        loop {
+            print!(
+                "Type back group {n} of the code above (group {}): ",
+                idx + 1
+            );
+            io::stdout().flush().ok();
+            let got = line_from_stdin().unwrap_or_else(|| {
+                die("stdin ended before the sheet was confirmed; the new slot stays until you remove it or confirm it another way")
+            });
+            if normalize_group(&got) == want {
+                break;
+            }
+            eprintln!(
+                "That is not what group {} says; look again and type it once more.",
+                idx + 1
+            );
+        }
+    }
+    c.call(Request::RecoverySheetConfirm);
+    println!("Confirmed. An earlier emergency sheet's code no longer opens the vault.");
+}
+
+/// The groups of a recovery code as displayed: six characters, dash-separated.
+fn sheet_groups(code: &str) -> Vec<&str> {
+    code.split('-').collect()
+}
+
+/// Two different group indices, chosen at random.
+fn pick_two_groups(
+    rng: &mut dyn SecureRandom,
+    n: usize,
+) -> Result<(usize, usize), vault_core::Error> {
+    if n < 2 {
+        die("a recovery code has fewer than two groups");
+    }
+    loop {
+        let mut buf = [0u8; 2];
+        rng.fill(&mut buf)?;
+        // Rejection keeps the choice uniform.
+        let limit = 256 - (256 % n);
+        if usize::from(buf[0]) < limit && usize::from(buf[1]) < limit {
+            let (i, j) = ((buf[0] as usize) % n, (buf[1] as usize) % n);
+            if i != j {
+                return Ok((i, j));
+            }
+        }
+    }
+}
+
+/// Typed text as a group to compare against: capitals, nothing else.
+fn normalize_group(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 /// `vault code ...`.
@@ -2506,6 +2615,52 @@ fn utc(secs: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+#[cfg(test)]
+mod recovery_sheet_tests {
+    use super::{normalize_group, pick_two_groups, sheet_groups};
+    use vault_core::Error;
+    use vault_core::SecureRandom;
+
+    /// A deterministic source: the first byte counts up, the second counts
+    /// down, so `pick_two_groups` sees different values each call.
+    struct TestRng(std::sync::atomic::AtomicU8);
+
+    impl SecureRandom for TestRng {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), Error> {
+            for (i, b) in buf.iter_mut().enumerate() {
+                let v = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *b = if i == 0 { v } else { v.wrapping_sub(7) };
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn groups_split_on_dashes() {
+        assert_eq!(
+            sheet_groups("ABC123-DEF456-GHI789"),
+            ["ABC123", "DEF456", "GHI789"]
+        );
+    }
+
+    #[test]
+    fn typed_group_compares_ignoring_case_and_separators() {
+        assert_eq!(normalize_group("abc-123"), "ABC123");
+        assert_eq!(normalize_group(" a b c "), "ABC");
+        assert_eq!(normalize_group("abc123"), normalize_group("ABC-123"));
+    }
+
+    #[test]
+    fn picks_two_different_groups() {
+        let mut rng = TestRng(std::sync::atomic::AtomicU8::new(0));
+        for _ in 0..50 {
+            let (i, j) = pick_two_groups(&mut rng, 10).unwrap();
+            assert_ne!(i, j);
+            assert!(i < 10 && j < 10);
+        }
+    }
 }
 
 #[cfg(test)]

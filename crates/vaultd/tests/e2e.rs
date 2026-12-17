@@ -4865,3 +4865,262 @@ fn panic_on_one_device_locks_the_other() {
     assert!(sent_to.is_none());
     assert!(!status(&mut a).unlocked);
 }
+
+// --- Emergency sheet (docs/design/emergency-sheet.md sections 1, 4, 9) ---
+
+/// A password generated at run time, strong enough for a first slot. No
+/// literal passwords or recovery codes in these tests: the code comes from
+/// the daemon, the password from the wordlist.
+fn gen_pw() -> Secret {
+    let mut rng = vault_core::OsRandom;
+    vault_core::generator::generate_passphrase(&mut rng, vault_core::generator::wordlist(), 5, "-")
+        .unwrap()
+}
+
+/// Inits a vault with a run-time password; returns the password and the
+/// first recovery code.
+fn init_vault(c: &mut C) -> (Secret, Secret) {
+    let password = gen_pw();
+    let Response::Initialized {
+        recovery_code,
+        token,
+    } = c.ok(Request::Init {
+        password: s(password.as_ref()),
+        client_name: "sheet-test".into(),
+    })
+    else {
+        panic!("expected Initialized")
+    };
+    c.token = Some(token);
+    (password, recovery_code)
+}
+
+fn recovery_slots(c: &mut C) -> Vec<SlotId> {
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        panic!("expected Slots")
+    };
+    slots
+        .iter()
+        .filter(|s| s.kind == "recovery")
+        .map(|s| s.id)
+        .collect()
+}
+
+/// Confirm: both codes open the vault until the confirm; after it only the
+/// new one does, and the old slot is gone.
+#[test]
+fn emergency_sheet_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let (_pw, old_code) = init_vault(&mut c);
+    let old_slots = recovery_slots(&mut c);
+    assert_eq!(old_slots.len(), 1);
+
+    // Begin: a new slot and a new code; the old slot stays until confirm.
+    let Response::SlotAdded {
+        id: new_slot,
+        recovery_code: Some(new_code),
+    } = c.ok(Request::RecoverySheetBegin {
+        label: "kitchen drawer".into(),
+    })
+    else {
+        panic!("expected SlotAdded")
+    };
+    assert_ne!(new_code.as_str(), old_code.as_str());
+    // A second sheet cannot start while one waits.
+    assert!(
+        c.err(Request::RecoverySheetBegin { label: "x".into() })
+            .contains("already waits")
+    );
+    assert_eq!(recovery_slots(&mut c).len(), 2);
+    // The sheet's label is on the slot.
+    let Response::Slots(slots) = c.ok(Request::ListSlots) else {
+        panic!("expected Slots")
+    };
+    assert!(
+        slots
+            .iter()
+            .any(|s| s.id == new_slot && s.label == "Emergency sheet: kitchen drawer")
+    );
+    // The activity log carries the event, and never the code.
+    let Response::Activity(list) = c.ok(Request::Activity { limit: 10 }) else {
+        panic!("expected Activity")
+    };
+    assert!(list.iter().any(|a| a.event == "recovery-sheet" && a.ok));
+
+    // Both codes open the vault in between.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery {
+            code: old_code.clone(),
+        },
+    });
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery {
+            code: new_code.clone(),
+        },
+    });
+
+    // Confirm: there was no earlier sheet, so nothing is removed. The code
+    // made with the vault must survive.
+    c.ok(Request::RecoverySheetConfirm);
+    assert_eq!(recovery_slots(&mut c), vec![old_slots[0], new_slot]);
+    // A second sheet's confirm removes the first sheet's slot only.
+    let Response::SlotAdded {
+        id: third_slot,
+        recovery_code: Some(third_code),
+    } = c.ok(Request::RecoverySheetBegin {
+        label: String::new(),
+    })
+    else {
+        panic!("expected SlotAdded")
+    };
+    c.ok(Request::RecoverySheetConfirm);
+    assert_eq!(recovery_slots(&mut c), vec![old_slots[0], third_slot]);
+
+    // The first sheet's code is refused; the original and newest still open.
+    c.ok(Request::Lock);
+    assert!(
+        c.err(Request::Unlock {
+            method: UnlockMethod::Recovery { code: new_code },
+        })
+        .contains("wrong password or factor")
+    );
+    // The code made with the vault was never a sheet's: it still opens.
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery { code: old_code },
+    });
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery { code: third_code },
+    });
+    // Confirming with nothing waiting is refused.
+    assert!(
+        c.err(Request::RecoverySheetConfirm)
+            .contains("no emergency sheet")
+    );
+}
+
+/// Abandon: removing or revoking the sheet's slot drops the pending sheet;
+/// the old slot was never touched.
+#[test]
+fn emergency_sheet_abandon() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let (password, old_code) = init_vault(&mut c);
+    let slots = recovery_slots(&mut c);
+    assert_eq!(slots.len(), 1);
+    let old_slot = slots[0];
+
+    // Remove the sheet's slot: the sheet is abandoned, the old code works.
+    let Response::SlotAdded { id: new_slot, .. } = c.ok(Request::RecoverySheetBegin {
+        label: String::new(),
+    }) else {
+        panic!("expected SlotAdded")
+    };
+    c.ok(Request::RemoveSlot { slot: new_slot });
+    assert!(
+        c.err(Request::RecoverySheetConfirm)
+            .contains("no emergency sheet")
+    );
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery {
+            code: old_code.clone(),
+        },
+    });
+
+    // Revoke the sheet's slot: also abandoned.
+    let Response::SlotAdded { id: new_slot2, .. } = c.ok(Request::RecoverySheetBegin {
+        label: String::new(),
+    }) else {
+        panic!("expected SlotAdded")
+    };
+    let pw_slot: SlotId = match c.ok(Request::ListSlots) {
+        Response::Slots(slots) => slots
+            .iter()
+            .find(|s| s.kind == "password")
+            .map(|s| s.id)
+            .unwrap(),
+        _ => panic!(),
+    };
+    let Response::Revoked { removed, .. } = c.ok(Request::Revoke {
+        keep: vec![
+            (
+                pw_slot,
+                UnlockMethod::Password {
+                    password: s(password.as_ref()),
+                },
+            ),
+            (
+                old_slot,
+                UnlockMethod::Recovery {
+                    code: old_code.clone(),
+                },
+            ),
+        ],
+    }) else {
+        panic!("expected Revoked")
+    };
+    assert!(removed.contains(&new_slot2));
+    assert!(
+        c.err(Request::RecoverySheetConfirm)
+            .contains("no emergency sheet")
+    );
+    // The old code still opens the vault.
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery { code: old_code },
+    });
+}
+
+/// Lock in between: the pending sheet survives the lock; confirming while
+/// locked is refused, and works after an unlock.
+#[test]
+fn emergency_sheet_lock_in_between() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = start(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    let (_pw, old_code) = init_vault(&mut c);
+
+    let Response::SlotAdded {
+        id: _new_slot,
+        recovery_code: Some(new_code),
+    } = c.ok(Request::RecoverySheetBegin {
+        label: String::new(),
+    })
+    else {
+        panic!("expected SlotAdded")
+    };
+    c.ok(Request::Lock);
+    // Locked: the sheet keeps waiting. Confirming needs the vault and is
+    // refused; a new sheet cannot start while this one waits.
+    assert!(
+        c.err(Request::RecoverySheetConfirm)
+            .contains("vault is locked")
+    );
+    assert!(
+        c.err(Request::RecoverySheetBegin { label: "x".into() })
+            .contains("already waits")
+    );
+    // Unlock with the new code, then confirm: the code made with the vault
+    // is not a sheet's, so it stays.
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery {
+            code: new_code.clone(),
+        },
+    });
+    c.ok(Request::RecoverySheetConfirm);
+    assert_eq!(recovery_slots(&mut c).len(), 2);
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery { code: old_code },
+    });
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock {
+        method: UnlockMethod::Recovery { code: new_code },
+    });
+}

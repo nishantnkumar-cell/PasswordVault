@@ -7,6 +7,7 @@ pub mod client;
 pub mod icon;
 pub mod kit;
 pub mod prompt;
+pub mod sheet;
 pub mod theme;
 
 pub use app::{App, Clip, Screen, SystemClip};

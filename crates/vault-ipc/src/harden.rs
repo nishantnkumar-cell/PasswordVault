@@ -37,6 +37,30 @@ pub fn harden_client(program: &str) {
     }
 }
 
+/// Locks a buffer's allocation out of swap, best effort
+/// (docs/design/emergency-sheet.md 4). Where the platform allows it and
+/// `RLIMIT_MEMLOCK` permits: unlike [`client_steps`], a small, short-lived
+/// buffer is worth locking even under a finite limit. The capacity, not the
+/// length: the allocation is what stays alive until the drop that zeroizes
+/// it. A failure is not worth reporting: zeroization on drop still wipes
+/// the memory.
+#[allow(unsafe_code)] // the crate denies it; the block below is the one unsafe spot
+pub fn lock_buffer(bytes: &mut Vec<u8>) {
+    #[cfg(unix)]
+    {
+        if bytes.is_empty() {
+            return;
+        }
+        // SAFETY: `mlock` only reads the range; the caller keeps the
+        // allocation alive for as long as the lock matters.
+        unsafe { nix::libc::mlock(bytes.as_ptr().cast(), bytes.capacity()) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = bytes;
+    }
+}
+
 /// The steps of [`harden_client`], returning its warnings.
 pub fn client_steps() -> Vec<String> {
     #[cfg(unix)]
@@ -61,5 +85,23 @@ pub fn client_steps() -> Vec<String> {
     #[cfg(not(any(unix, windows)))]
     {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lock_buffer;
+
+    /// [`lock_buffer`] keeps the buffer usable: contents intact, empty
+    /// buffers accepted, repeated calls harmless.
+    #[test]
+    fn lock_buffer_keeps_the_buffer_usable() {
+        let mut bytes: Vec<u8> = (0..=255).collect();
+        lock_buffer(&mut bytes);
+        lock_buffer(&mut bytes);
+        assert_eq!(bytes, (0..=255).collect::<Vec<u8>>());
+        let mut empty: Vec<u8> = Vec::new();
+        lock_buffer(&mut empty);
+        assert!(empty.is_empty());
     }
 }

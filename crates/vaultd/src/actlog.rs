@@ -184,6 +184,7 @@ pub fn code_for(word: &str) -> Option<u16> {
         "ssh-sign" => event::KEY_USE,
         "export-key" | "export-vault" => event::EXPORT,
         "add-slot" | "remove-slot" | "revoke" => event::SLOT_CHANGED,
+        "recovery-sheet" => event::RECOVERY_MADE,
         _ => return None,
     })
 }
