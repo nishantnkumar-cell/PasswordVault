@@ -124,6 +124,9 @@ BACKUPS
   devices revoke ID --keep SLOT[,SLOT..] [--reason lost|retired|other]
                                cut a lost device off: server access, vault key, shared
                                collection keys, admin key; needs a second factor in --keep
+  devices revoke ID --abandon  give up a revoke that is not finished (its records stay)
+  devices resolve ID=keep|revoke[,ID=..] --keep SLOT[,SLOT..]
+                               settle a dispute between devices; needs a second factor
   activity [--last N]          what unlocked, read, exported or signed lately (no secrets)
   activity --all-devices       the synced, signed log of every device, with its chain status
   activity --export FILE       the signed log as JSON, for an investigation
@@ -425,8 +428,9 @@ fn devices(rest: &[String]) {
             return;
         }
         Some("revoke") => return devices_revoke(&mut c, &rest[1..]),
+        Some("resolve") => return devices_resolve(&mut c, &rest[1..]),
         Some(other) => die(format!(
-            "unknown option {other}; usage: vault devices [rename NAME | revoke ID]"
+            "unknown option {other}; usage: vault devices [rename NAME | revoke ID | resolve ..]"
         )),
     }
     let Response::Devices(list) = c.call(Request::Devices) else {
@@ -452,9 +456,9 @@ fn devices(rest: &[String]) {
         }
         if d.state == "disputed" {
             println!(
-                "    Revocations conflict: devices revoked each other. Nothing is applied \
-                 automatically. If you no longer hold one of them, change your password and \
-                 revoke factors (`vault revoke`) from a device you hold."
+                "    Revocations conflict. Nothing is applied automatically. Settle it with \
+                 `vault devices resolve ID=keep|revoke --keep SLOT,..` from a device you \
+                 hold (it needs your password and a second factor)."
             );
         }
         if let Some(n) = &d.revoke_note {
@@ -462,6 +466,59 @@ fn devices(rest: &[String]) {
         }
         if let Some(w) = &d.warning {
             println!("    warning: {w}");
+        }
+    }
+}
+
+/// `vault devices resolve ID=keep|revoke[,ID=..] --keep SLOT[,SLOT..]`
+/// (docs/design/device-management.md 4.5).
+fn devices_resolve(c: &mut Client, rest: &[String]) {
+    let usage = "usage: vault devices resolve ID=keep|revoke[,ID=keep|revoke..] --keep SLOT[,SLOT..]";
+    let spec = rest
+        .first()
+        .filter(|a| !a.starts_with("--"))
+        .unwrap_or_else(|| die(usage));
+    let Response::Devices(list) = c.call(Request::Devices) else {
+        die("unexpected response")
+    };
+    let mut decisions = Vec::new();
+    for part in spec.split(',') {
+        let (id, verdict) = part.split_once('=').unwrap_or_else(|| die(usage));
+        let id = id.to_ascii_lowercase();
+        let hits: Vec<_> = list
+            .iter()
+            .filter(|d| format!("{:016x}", d.id).starts_with(&id))
+            .collect();
+        let d = match hits.as_slice() {
+            [d] => *d,
+            [] => die(format!("no device with id {id}; `vault devices` lists them")),
+            _ => die(format!("the id prefix {id} is ambiguous")),
+        };
+        let keep = match verdict {
+            "keep" => true,
+            "revoke" => false,
+            _ => die(usage),
+        };
+        decisions.push((d.id, keep, d.name.clone()));
+    }
+    let slots = flag_value(rest, "--keep").unwrap_or_else(|| die(usage));
+    for (_, k, n) in &decisions {
+        println!("  {n}: {}", if *k { "keep" } else { "revoke" });
+    }
+    if !ask("Record these decisions? [y/N]: ").trim().eq_ignore_ascii_case("y") {
+        die("nothing was changed");
+    }
+    let keep = prompt_keep(c, &slots);
+    c.call(Request::DeviceResolve {
+        decisions: decisions.iter().map(|(id, k, _)| (*id, *k)).collect(),
+        keep: keep.iter().map(|(id, m)| (*id, copy_method(m))).collect(),
+    });
+    println!("Recorded.");
+    for (id, k, n) in &decisions {
+        if !k {
+            println!(
+                "{n} is decided revoked, but nothing is cut off yet: run                  `vault devices revoke {id:016x} --keep SLOT,..` to remove its access and                  rotate the keys."
+            );
         }
     }
 }
@@ -489,6 +546,14 @@ fn devices_revoke(c: &mut Client, rest: &[String]) {
         [] => die("no device with that id; `vault devices` lists them"),
         _ => die("that id prefix is ambiguous"),
     };
+    if rest.iter().any(|a| a == "--abandon") {
+        c.call(Request::DeviceRevokeAbandon { device: d.id });
+        println!(
+            "Gave up the revoke of {}: what was done stays done, and its records stay.",
+            d.name
+        );
+        return;
+    }
     if d.this_device {
         die("that is this device: revoke it from another device, or turn cloud sync off here");
     }
@@ -548,7 +613,14 @@ fn devices_revoke(c: &mut Client, rest: &[String]) {
         return;
     }
     let Some(r) = out.report else { return };
-    println!("Revoked {}.", r.name);
+    if r.unfinished {
+        println!("The revoke of {} is NOT finished; what was done so far:", r.name);
+    } else if r.not_done.len() > 1 {
+        // The notice line is always there; anything else is a gap.
+        println!("Revoked {}, with gaps listed below.", r.name);
+    } else {
+        println!("Revoked {}.", r.name);
+    }
     for l in &out.server {
         println!("  server: {l}");
     }

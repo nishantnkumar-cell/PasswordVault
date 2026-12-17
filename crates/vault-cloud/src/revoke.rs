@@ -69,32 +69,31 @@ pub fn device_revoke(
     let mut own_removed = plan.own_removed;
     if !own_removed {
         let target = plan.cloud_device.as_deref().or(server_id);
-        match (&i.settings, &i.device, target) {
-            (None, _, _) => {
+        match (&i.settings, &i.device) {
+            (None, _) => {
+                // Nothing to remove; vaultd's report says what that means.
                 own_removed = true;
-                server.push("cloud sync is off: no server access to remove".into());
+                server.push(
+                    "cloud sync is off: there is no server access to remove (with folder sync,                      the device can read the folder's copies if it can still reach the folder)"
+                        .into(),
+                );
             }
-            (Some(_), None, _) => server.push(
-                "this device has no cloud sync access, so it cannot remove the other's; \
-                 run the revoke on a device that syncs through the server"
+            (Some(_), None) => server.push(
+                "this device has no cloud sync access, so it cannot remove the other's;                  run the revoke on a device that syncs through the server"
                     .into(),
             ),
-            (Some(_), Some(_), None) => server.push(format!(
-                "the server's id for {} is not known (its registry entry is from an older \
-                 version): find it with `vault cloud devices` and run the revoke again with \
-                 --server-id ID",
-                plan.name
-            )),
-            (Some(_), Some(mine), Some(id)) if mine.device.eq_ignore_ascii_case(id) => server.push(
-                "the id given for the device is this device's own; nothing was removed".into(),
-            ),
-            (Some(_), Some(mine), Some(id)) => match remove_own(mine, id) {
-                Ok(()) => {
+            (Some(_), Some(mine)) => match remove_own(mine, target, &plan.keep_cloud) {
+                Ok(gone) => {
                     own_removed = true;
                     server.push(format!(
                         "{} can no longer read or save the vault on the server",
                         plan.name
                     ));
+                    if gone > 1 {
+                        server.push(format!(
+                            "{gone} server accesses were removed: every one that no device                              still trusted claims (a device on an older version may need                              to join again)"
+                        ));
+                    }
                 }
                 Err(e) => server.push(format!("server access not yet removed: {e}")),
             },
@@ -103,7 +102,7 @@ pub fn device_revoke(
     let mut replaced = Vec::new();
     for c in &plan.collections {
         progress(&format!("Replacing your access to {}...", c.name));
-        match replace_access(call, device, c) {
+        match replace_access(call, device, &plan.ticket, c) {
             Ok(()) => {
                 replaced.push(c.id);
                 server.push(format!("shared collection {}: access replaced", c.name));
@@ -118,15 +117,17 @@ pub fn device_revoke(
         call,
         Request::DeviceRevokeServer {
             device,
+            ticket: plan.ticket,
             own_removed,
             stored: Vec::new(),
             replaced,
+            admin_replaced: false,
         },
     )?;
 
     // Steps 4 to 11.
     progress("Rotating the vault key...");
-    let report = match ask(
+    let mut report = match ask(
         call,
         Request::DeviceRevokeFinish {
             device,
@@ -138,10 +139,39 @@ pub fn device_revoke(
     };
 
     // Step 9: the revoked device had the vault, so it knows the admin key.
-    if i.settings.is_some() {
+    // The revoke stays in progress until it is replaced.
+    if i.settings.is_some() && !plan.admin_replaced {
         progress("Replacing the server's admin key...");
         match rotate_admin_key(call, token) {
-            Ok(()) => server.push("the server's admin key was replaced".into()),
+            Ok(()) => {
+                server.push("the server's admin key was replaced".into());
+                ask(
+                    call,
+                    Request::DeviceRevokeServer {
+                        device,
+                        ticket: plan.ticket,
+                        own_removed: false,
+                        stored: Vec::new(),
+                        replaced: Vec::new(),
+                        admin_replaced: true,
+                    },
+                )?;
+                report
+                    .not_done
+                    .retain(|l| !l.starts_with("the server's admin key"));
+                if report.unfinished
+                    && let Ok(Response::Devices(list)) = ask(call, Request::Devices)
+                {
+                    report.unfinished = list
+                        .iter()
+                        .any(|d| d.id == device && d.revoke_note.is_some());
+                    if !report.unfinished {
+                        report
+                            .not_done
+                            .retain(|l| !l.starts_with("the revoke is not finished"));
+                    }
+                }
+            }
             Err(e) => server.push(format!("the server's admin key was not replaced: {e}")),
         }
     }
@@ -153,21 +183,45 @@ pub fn device_revoke(
     })
 }
 
-/// Remove device `id` from the vault's own mailbox; done already if the
-/// server no longer lists it.
-fn remove_own(mine: &CloudDevice, id: &str) -> Result<()> {
+/// Remove from the vault's own mailbox the target's access (`target`, when
+/// known) and every access that no device in `keep` claims: the target held
+/// the vault and may have made more. Returns how many were removed.
+fn remove_own(mine: &CloudDevice, target: Option<&str>, keep: &[String]) -> Result<usize> {
     let m = Mailbox::from_device(mine)?;
-    if m.devices()?.iter().any(|d| d.id.eq_ignore_ascii_case(id)) {
-        m.remove_device(&id.to_ascii_lowercase())?;
+    let gone = own_to_remove(&m.devices()?, &mine.device, target, keep);
+    for id in &gone {
+        m.remove_device(id)?;
     }
-    Ok(())
+    Ok(gone.len())
+}
+
+/// The accesses [`remove_own`] removes.
+fn own_to_remove(
+    list: &[crate::DeviceInfo],
+    mine: &str,
+    target: Option<&str>,
+    keep: &[String],
+) -> Vec<String> {
+    list.iter()
+        .filter(|d| !d.id.eq_ignore_ascii_case(mine))
+        .filter(|d| {
+            target.is_some_and(|t| d.id.eq_ignore_ascii_case(t))
+                || !keep.iter().any(|k| k.eq_ignore_ascii_case(&d.id))
+        })
+        .map(|d| d.id.to_ascii_lowercase())
+        .collect()
 }
 
 /// Register a fresh access to collection `c`'s mailbox for this person,
 /// store it in the vault, then delete the old ones: every other access with
 /// this person's name, and for an owned collection every access that is not
 /// a current member's.
-fn replace_access(call: &mut Call<'_>, device: u64, c: &RevokeAccess) -> Result<()> {
+fn replace_access(
+    call: &mut Call<'_>,
+    device: u64,
+    ticket: &[u8; 32],
+    c: &RevokeAccess,
+) -> Result<()> {
     let old = Mailbox::from_device(&c.access)?;
     let t = old.ticket()?;
     let link = JoinLink {
@@ -201,9 +255,11 @@ fn replace_access(call: &mut Call<'_>, device: u64, c: &RevokeAccess) -> Result<
         call,
         Request::DeviceRevokeServer {
             device,
+            ticket: *ticket,
             own_removed: false,
             stored: vec![(c.id, new.clone())],
             replaced: Vec::new(),
+            admin_replaced: false,
         },
     )?;
     let m = Mailbox::from_device(&new)?;
@@ -308,6 +364,28 @@ mod tests {
         assert_eq!(
             to_remove(&list, "eeeeeeeeeeeeeeee", &access(false)),
             ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
+        );
+    }
+
+    /// Review finding 7: on the vault's own mailbox, the target and every
+    /// access no trusted device claims go (the target may have minted
+    /// more); this device's and claimed ones stay.
+    #[test]
+    fn own_mailbox_accesses_no_device_claims_are_removed() {
+        let list = [
+            dev("aaaaaaaaaaaaaaaa", "laptop"),
+            dev("bbbbbbbbbbbbbbbb", "phone"),
+            dev("cccccccccccccccc", "lost"),
+            dev("dddddddddddddddd", "minted"),
+        ];
+        let keep = vec!["BBBBBBBBBBBBBBBB".to_owned(), "cccccccccccccccc".to_owned()];
+        assert_eq!(
+            own_to_remove(&list, "aaaaaaaaaaaaaaaa", Some("cccccccccccccccc"), &keep),
+            ["cccccccccccccccc", "dddddddddddddddd"]
+        );
+        assert_eq!(
+            own_to_remove(&list, "aaaaaaaaaaaaaaaa", None, &keep),
+            ["cccccccccccccccc", "dddddddddddddddd"][1..]
         );
     }
 }
