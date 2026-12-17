@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use vault_core::KdfCost;
 use vault_core::item::{ItemData, ItemKind};
 use vault_ipc::{ClientToken, Envelope, Request, Response, UnlockMethod};
-use vaultd::approve::Prompt;
+use vaultd::approve::{Approver, Prompt, ReauthPrompt};
 use vaultd::daemon::Daemon;
 use vaultd::dbus::{Connection, DBusProxy, MessageIterator, Proxy};
 use vaultd::hw::Hardware;
@@ -135,6 +135,107 @@ fn approvals(d: &Shared, token: &ClientToken) -> Vec<String> {
         panic!("no approvals list")
     };
     list.into_iter().map(|a| a.program).collect()
+}
+
+/// The Secret Service checks "ask again" items before listing or reading
+/// their secrets (docs/design/item-reauth.md 5.4).
+#[test]
+fn secret_service_checks_reauth_items() {
+    let Some(bus) = bus() else {
+        eprintln!("skipped: dbus-daemon is not installed");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (d, token) = new_daemon(dir.path());
+    // An app password, marked to ask again.
+    let mut attrs = HashMap::new();
+    attrs.insert("service".to_owned(), "mail".to_owned());
+    let Response::ItemSaved { id } = call(
+        &d,
+        Some(&token),
+        Request::PutItem {
+            id: None,
+            item: secret_service::new_app_secret("Mail", &attrs, b"first secret", "text/plain"),
+        },
+    ) else {
+        panic!("put failed")
+    };
+    assert!(matches!(
+        call(&d, Some(&token), Request::SetItemReauth { id, on: true }),
+        Response::Ok
+    ));
+    // The re-auth window: answers with the password, records what it asked.
+    struct ReauthApprover {
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+    impl Approver for ReauthApprover {
+        fn approve(&self, _: &Prompt) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn reauth(&self, p: &ReauthPrompt) -> Result<UnlockMethod, String> {
+            self.asked.lock().unwrap().push(p.what.clone());
+            Ok(UnlockMethod::Password {
+                password: Zeroizing::new(PW.into()),
+            })
+        }
+    }
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    d.lock().unwrap().set_approver(Arc::new(ReauthApprover {
+        asked: asked.clone(),
+    }));
+
+    let svc_conn = Connection::at(bus.addr.as_str()).unwrap();
+    {
+        let d = d.clone();
+        std::thread::spawn(move || {
+            secret_service::serve(svc_conn, d, server::current_user(), None)
+        });
+    }
+    let client = Connection::at(bus.addr.as_str()).unwrap();
+    let dbus = DBusProxy::new(&client).unwrap();
+    let start = Instant::now();
+    while !dbus
+        .name_has_owner(NAME.try_into().unwrap())
+        .unwrap_or(false)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "service did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let service = proxy(
+        &client,
+        "/org/freedesktop/secrets",
+        "org.freedesktop.Secret.Service",
+    );
+    let (_, session): (OwnedVariant, OwnedObjectPath) = service
+        .call("OpenSession", &("plain", Variant::from("")))
+        .unwrap();
+    let none: HashMap<&str, &str> = HashMap::new();
+
+    // First search: the check, then the secrets. The grant covers reads of
+    // the same item until it expires.
+    let (found, _): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+        service.call("SearchItems", &(none.clone(),)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(asked.lock().unwrap().as_slice(), ["list the secrets"]);
+    let secrets: HashMap<OwnedObjectPath, Secret> = service
+        .call("GetSecrets", &(found.clone(), session.clone()))
+        .unwrap();
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(asked.lock().unwrap().as_slice(), ["list the secrets"]);
+    // A zero-length window: reading the secret asks, every time.
+    d.lock().unwrap().set_reauth_window(0);
+    let _: HashMap<OwnedObjectPath, Secret> = service
+        .call("GetSecrets", &(found.clone(), session.clone()))
+        .unwrap();
+    let _: HashMap<OwnedObjectPath, Secret> =
+        service.call("GetSecrets", &(found, session)).unwrap();
+    assert_eq!(
+        asked.lock().unwrap().as_slice(),
+        ["list the secrets", "read its secret", "read its secret"]
+    );
 }
 
 #[test]

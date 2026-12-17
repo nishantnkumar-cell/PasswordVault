@@ -473,6 +473,9 @@ pub const TRASHED_FIELD: &str = "Vault trashed";
 /// Prefix of the custom fields holding earlier passwords; the rest of the name is
 /// the Unix time the password was replaced.
 pub const HISTORY_PREFIX: &str = "Vault old password ";
+/// Custom field marking an item that asks for a fresh check before each
+/// release of its secrets (docs/design/item-reauth.md); its value is `"1"`.
+pub const REAUTH_FIELD: &str = "Vault reauth";
 /// Most earlier passwords kept on a login.
 pub const HISTORY_KEEP: usize = 10;
 /// How long a trashed item is kept before it is deleted for good.
@@ -499,6 +502,27 @@ impl ItemData {
         }
     }
 
+    /// Whether the item asks for a fresh check ("Ask again") before `vaultd`
+    /// releases its secrets.
+    pub fn reauth(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|f| f.name == REAUTH_FIELD && f.value == "1")
+    }
+
+    /// Turn "Ask again" on or off. Only through `SetItemReauth`: the field is
+    /// a reserved one, so a client's `PutItem` cannot set or clear it.
+    pub fn set_reauth(&mut self, on: bool) {
+        self.fields.retain(|f| f.name != REAUTH_FIELD);
+        if on {
+            self.fields.push(CustomField {
+                name: REAUTH_FIELD.into(),
+                value: "1".into(),
+                kind: FieldKind::Hidden,
+            });
+        }
+    }
+
     /// The earlier passwords of a login, newest first: (time replaced, password).
     pub fn password_history(&self) -> Vec<(u64, &str)> {
         let mut out: Vec<(u64, &str)> = self
@@ -513,10 +537,11 @@ impl ItemData {
         out
     }
 
-    /// Whether a custom field is one the vault keeps itself (the trash mark
-    /// or an earlier password) and not one the user typed.
+    /// Whether a custom field is one the vault keeps itself (the trash mark,
+    /// an earlier password or the "Ask again" mark) and not one the user
+    /// typed.
     pub fn is_reserved_field(f: &CustomField) -> bool {
-        f.name == TRASHED_FIELD || f.name.starts_with(HISTORY_PREFIX)
+        f.name == TRASHED_FIELD || f.name.starts_with(HISTORY_PREFIX) || f.name == REAUTH_FIELD
     }
 
     /// Replace this item's reserved fields with those of `old`, then, if the

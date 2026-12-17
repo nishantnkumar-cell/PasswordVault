@@ -61,6 +61,9 @@ ITEMS                          ID may be any unique prefix of an item ID
   empty-trash                  delete everything in the trash for good
   history ID                   a login's earlier passwords
   find ORIGIN                  items that may be filled on ORIGIN, e.g. https://example.com
+  item reauth ID on|off        ask for a fresh check before releasing an item's secrets
+                               (docs/design/item-reauth.md); a check lasts 60 seconds
+                               per client and item, and locking ends every grant
   gen [--length N] [--no-symbols] [--no-ambiguous]
                                a random password (24 characters unless --length)
   gen --words [N] [--separator S] [--no-capitals] [--number-and-symbol]
@@ -1817,6 +1820,7 @@ fn main() {
         "code" | "codes" => code(rest),
         "ssh" => ssh(rest),
         "pgp" => pgp(rest),
+        "item" => item(rest),
         _ => die(format!("unknown command {cmd}; see `vault help`")),
     }
 }
@@ -1828,6 +1832,35 @@ fn unix_now() -> u64 {
 }
 
 /// `vault code ...`.
+/// `vault item ...`: commands that act on one item.
+fn item(args: &[String]) {
+    let Some(sub) = args.first().map(String::as_str) else {
+        die("usage: vault item reauth ID on|off");
+    };
+    let rest = &args[1..];
+    match sub {
+        "reauth" => {
+            let on = match positional(rest, 1, "on|off").to_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                other => die(format!("usage: vault item reauth ID on|off, not {other}")),
+            };
+            let mut c = Client::connect();
+            let id = item_id(&mut c, &positional(rest, 0, "ID"));
+            match c.call(Request::SetItemReauth { id, on }) {
+                Response::Ok => println!(
+                    "{}: ask again {}",
+                    short(&id),
+                    if on { "on" } else { "off" }
+                ),
+                Response::Error(m) => die(m),
+                _ => die("unexpected response"),
+            }
+        }
+        _ => die(format!("unknown item command {sub}; see `vault help`")),
+    }
+}
+
 fn code(args: &[String]) {
     match args.first().map(String::as_str) {
         Some("add") => code_add(&args[1..]),
@@ -2487,6 +2520,7 @@ mod quantum_notes_tests {
             has_totp: false,
             key: key.map(Into::into),
             key_confirm: false,
+            reauth: false,
             collection: None,
         }
     }

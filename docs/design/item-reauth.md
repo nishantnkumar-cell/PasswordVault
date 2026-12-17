@@ -1,6 +1,9 @@
 # Per-item re-authentication
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **Ask again built** (slice 1: the grant table, every release path
+checks, `SetItemReauth`, `vault item reauth`, the GUI toggle). **Sealing still
+designed**, not built. Index and shared building blocks:
+[README.md](README.md).
 
 Some items (a bank login, a crypto wallet seed, the email account that
 resets everything else) should need a fresh check every time, even while
@@ -261,7 +264,7 @@ FIDO2 slot (threat-model.md A6). Ask again involves no cryptography.
 
 ## 11. Implementation plan
 
-1. **Ask again** — `crates/vaultd/src/daemon.rs` (grant table, checks on
+1. **Ask again** (built) — `crates/vaultd/src/daemon.rs` (grant table, checks on
    every release path), `crates/vaultd/src/approve.rs` (window with factor
    choice), `vault-ipc` (`SetItemReauth`), CLI `vault item reauth ID on|off`,
    GUI toggle.

@@ -60,6 +60,67 @@ pub enum Ask {
         accounts: Vec<String>,
         verify: Verify,
     },
+    /// Check again before releasing the secrets of the item `item`, to
+    /// `what` (docs/design/item-reauth.md): the user picks a factor and
+    /// proves it.
+    Reauth {
+        item: String,
+        what: String,
+        factors: Vec<ReauthFactor>,
+    },
+}
+
+/// A factor the user can check again with (docs/design/item-reauth.md); the
+/// mirror of `vaultd::approve::ReauthFactor`, which this crate cannot import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReauthFactor {
+    /// A password-only slot: the master password.
+    Password,
+    /// A password plus FIDO2 security key slot.
+    SecurityKey,
+    /// A password plus TPM slot (Windows Hello's chip).
+    Tpm,
+    /// The recovery slot.
+    Recovery,
+    /// Windows Hello or Touch ID.
+    Presence,
+}
+
+impl ReauthFactor {
+    /// The word `vaultd` passes on the command line and the window prints
+    /// back.
+    pub fn arg(self) -> &'static str {
+        match self {
+            ReauthFactor::Password => "password",
+            ReauthFactor::SecurityKey => "security-key",
+            ReauthFactor::Tpm => "tpm",
+            ReauthFactor::Recovery => "recovery",
+            ReauthFactor::Presence => "presence",
+        }
+    }
+
+    /// The factor `vaultd` named with `--factor`.
+    pub fn from_arg(s: &str) -> Option<ReauthFactor> {
+        match s {
+            "password" => Some(ReauthFactor::Password),
+            "security-key" => Some(ReauthFactor::SecurityKey),
+            "tpm" => Some(ReauthFactor::Tpm),
+            "recovery" => Some(ReauthFactor::Recovery),
+            "presence" => Some(ReauthFactor::Presence),
+            _ => None,
+        }
+    }
+
+    /// The window's label for the factor.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReauthFactor::Password => "Your master password",
+            ReauthFactor::SecurityKey => "Your security key",
+            ReauthFactor::Tpm => "Your security chip",
+            ReauthFactor::Recovery => "Your recovery code",
+            ReauthFactor::Presence => vault_hw::PRESENCE_NAME,
+        }
+    }
 }
 
 /// What a passkey request is for.
@@ -139,8 +200,9 @@ fn passkey_args(args: &[String]) -> Result<Request, String> {
 impl Request {
     /// Parse `--client NAME --scope full|autofill [--program PATH]`,
     /// `--client NAME --fill-card DESCRIPTION --origin ORIGIN [--program PATH]`
-    /// `--use --key TITLE --purpose TEXT [--program PATH]` or
-    /// `--secret-service [--command LINE] [--program PATH]`.
+    /// `--use --key TITLE --purpose TEXT [--program PATH]`,
+    /// `--secret-service [--command LINE] [--program PATH]` or
+    /// `--reauth --item NAME --what TEXT --factor ARG... [--program PATH]`.
     pub fn from_args(args: &[String]) -> Result<Request, String> {
         if args.first().is_some_and(|a| a == "--passkey") {
             return passkey_args(args);
@@ -158,6 +220,9 @@ impl Request {
         let mut login = None;
         let mut item = None;
         let mut like = None;
+        let mut reauth = false;
+        let mut what = None;
+        let mut factors = Vec::new();
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -175,6 +240,14 @@ impl Request {
                 "--purpose" => purpose = Some(val()?),
                 "--secret-service" => app = true,
                 "--command" => command = Some(val()?),
+                "--reauth" => reauth = true,
+                "--what" => what = Some(val()?),
+                "--factor" => {
+                    let a = val()?;
+                    factors.push(
+                        ReauthFactor::from_arg(&a).ok_or(format!("unknown --factor value {a}"))?,
+                    );
+                }
                 _ => return Err(format!("unknown argument {a}")),
             }
         }
@@ -188,6 +261,30 @@ impl Request {
             return Ok(Request {
                 client: String::new(),
                 ask: Ask::App { command },
+                program,
+            });
+        }
+        if reauth {
+            if client.is_some()
+                || scope.is_some()
+                || card.is_some()
+                || login.is_some()
+                || use_key
+                || command.is_some()
+            {
+                return Err("--reauth takes only --item, --what, --factor and --program".into());
+            }
+            return Ok(Request {
+                client: String::new(),
+                ask: Ask::Reauth {
+                    item: item.ok_or("--item is required for --reauth")?,
+                    what: what.ok_or("--what is required for --reauth")?,
+                    factors: if factors.is_empty() {
+                        return Err("--reauth needs at least one --factor".into());
+                    } else {
+                        factors
+                    },
+                },
                 program,
             });
         }
@@ -263,6 +360,7 @@ impl Request {
             Ask::Use { .. } => "Secret Vault: approve key use",
             Ask::App { .. } => "Secret Vault: approve app passwords",
             Ask::Passkey { .. } => "Secret Vault: passkey",
+            Ask::Reauth { .. } => "Secret Vault: check again",
         }
     }
 }
@@ -292,6 +390,11 @@ pub struct Prompt {
     /// is, and whether they chose a security key or phone instead.
     pub account: usize,
     pub typed: Zeroizing<String>,
+    /// Re-auth: the factor chosen, and what was typed for it (the password
+    /// in `typed`, the PIN or the recovery code here).
+    pub factor: usize,
+    pub pin: Zeroizing<String>,
+    pub code: Zeroizing<String>,
     pub elsewhere: bool,
 }
 
@@ -307,6 +410,9 @@ impl Prompt {
             answer: None,
             account: 0,
             typed: Zeroizing::new(String::new()),
+            factor: 0,
+            pin: Zeroizing::new(String::new()),
+            code: Zeroizing::new(String::new()),
             elsewhere: false,
         }
     }
@@ -322,6 +428,35 @@ impl Prompt {
             out.push_str("typed:");
             out.push_str(&self.typed);
             out.push('\n');
+        }
+        Some(out)
+    }
+
+    /// What to print for `vaultd` after Allow on a re-auth request: the
+    /// factor the user picked, and the secret they typed for it.
+    pub fn reauth_output(&self) -> Option<Zeroizing<String>> {
+        let Ask::Reauth { factors, .. } = &self.request.ask else {
+            return None;
+        };
+        let factor = ReauthFactor::from_arg(factors.get(self.factor)?.arg())?;
+        let mut out = Zeroizing::new(format!("factor:{}\n", factor.arg()));
+        match factor {
+            ReauthFactor::Password | ReauthFactor::SecurityKey | ReauthFactor::Tpm => {
+                out.push_str("password:");
+                out.push_str(&self.typed);
+                out.push('\n');
+                if !self.pin.is_empty() {
+                    out.push_str("pin:");
+                    out.push_str(&self.pin);
+                    out.push('\n');
+                }
+            }
+            ReauthFactor::Recovery => {
+                out.push_str("code:");
+                out.push_str(&self.code);
+                out.push('\n');
+            }
+            ReauthFactor::Presence => {}
         }
         Some(out)
     }
@@ -388,6 +523,9 @@ impl Prompt {
                 } => format!("Update the password of {item}?"),
                 Ask::Use { key, .. } => format!("Use the key \u{201c}{key}\u{201d}?"),
                 Ask::App { .. } => "Let this program use its saved app passwords?".into(),
+                Ask::Reauth { item, .. } => {
+                    format!("Check again for \u{201c}{item}\u{201d}?")
+                }
                 Ask::Passkey { kind, website, .. } => match kind {
                     PasskeyKind::Create => format!("Create a passkey for {website}?"),
                     PasskeyKind::SignIn => format!("Sign in to {website}?"),
@@ -475,6 +613,81 @@ impl Prompt {
                         ui,
                         RichText::new(format!("To {purpose}.")).color(theme::TEXT),
                     );
+                }
+                Ask::Reauth { what, factors, .. } => {
+                    wrap(
+                        ui,
+                        RichText::new(format!("To {what}. Check who you are.")).color(theme::TEXT),
+                    );
+                    ui.add_space(4.0);
+                    for (n, f) in factors.iter().enumerate() {
+                        ui.radio_value(&mut self.factor, n, f.label());
+                    }
+                    let factor = factors
+                        .get(self.factor)
+                        .copied()
+                        .unwrap_or(ReauthFactor::Password);
+                    match factor {
+                        ReauthFactor::Password | ReauthFactor::SecurityKey | ReauthFactor::Tpm => {
+                            let label =
+                                ui.label(RichText::new("Master password").color(theme::TEXT));
+                            let field = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut *self.typed)
+                                        .password(true)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .labelled_by(label.id);
+                            if !self.focused {
+                                field.request_focus();
+                                self.focused = true;
+                            }
+                            entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                            missing = self.typed.is_empty();
+                            if matches!(factor, ReauthFactor::SecurityKey | ReauthFactor::Tpm) {
+                                let hint = if factor == ReauthFactor::SecurityKey {
+                                    "PIN (only if your key has one)"
+                                } else {
+                                    "PIN (only if the chip's object has one)"
+                                };
+                                let pin_label = ui.label(RichText::new(hint).color(theme::TEXT));
+                                let pin_field = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut *self.pin)
+                                            .password(true)
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(pin_label.id);
+                                entered |= pin_field.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                            }
+                        }
+                        ReauthFactor::Recovery => {
+                            let label = ui.label(RichText::new("Recovery code").color(theme::TEXT));
+                            let field = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut *self.code)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .labelled_by(label.id);
+                            if !self.focused {
+                                field.request_focus();
+                                self.focused = true;
+                            }
+                            entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                            missing = self.code.is_empty();
+                        }
+                        ReauthFactor::Presence => {
+                            wrap(
+                                ui,
+                                RichText::new(format!(
+                                    "{} will check who you are.",
+                                    factor.label()
+                                ))
+                                .color(theme::TEXT),
+                            );
+                        }
+                    }
                 }
                 Ask::App { command } => {
                     wrap(
@@ -600,6 +813,7 @@ impl Prompt {
                         "Allowing one program allows every copy of it: for python3 or \
                          another interpreter, that is every script it runs."
                     }
+                    Ask::Reauth { .. } => "If you didn't just ask for this, choose Deny.",
                 })
                 .size(13.0)
                 .color(theme::MUTED),
@@ -623,6 +837,7 @@ impl Prompt {
                             },
                             "Cancel",
                         ),
+                        Ask::Reauth { .. } => ("Check again", "Deny"),
                         _ => ("Allow", "Deny"),
                     };
                     let ready = allow_ready && !missing;
@@ -852,5 +1067,58 @@ mod tests {
         assert!(Request::from_args(&args("--client x --scope root")).is_err());
         assert!(Request::from_args(&args("--scope full")).is_err());
         assert!(Request::from_args(&args("--client x --scope full --evil")).is_err());
+    }
+
+    #[test]
+    fn parses_a_reauth_request_and_answers_it() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let r = Request::from_args(&args(
+            "--reauth --item Bank --what fill --factor password --factor security-key \
+             --program /usr/bin/ssh",
+        ))
+        .unwrap();
+        assert_eq!(
+            r.ask,
+            Ask::Reauth {
+                item: "Bank".into(),
+                what: "fill".into(),
+                factors: vec![ReauthFactor::Password, ReauthFactor::SecurityKey],
+            }
+        );
+        assert_eq!(r.program.as_deref(), Some("/usr/bin/ssh"));
+        let mut p = Prompt::new(r);
+        // The password factor prints the typed password.
+        p.typed = Zeroizing::new("hunter2".into());
+        assert_eq!(
+            p.reauth_output().unwrap().as_str(),
+            "factor:password\npassword:hunter2\n"
+        );
+        // A security key adds its PIN when one was typed.
+        p.factor = 1;
+        p.pin = Zeroizing::new("1234".into());
+        assert_eq!(
+            p.reauth_output().unwrap().as_str(),
+            "factor:security-key\npassword:hunter2\npin:1234\n"
+        );
+        // A non-reauth request has no re-auth output.
+        let pair = Prompt::new(Request {
+            client: String::new(),
+            ask: Ask::Pair { autofill: false },
+            program: None,
+        });
+        assert!(pair.reauth_output().is_none());
+        // Wrong or missing arguments are refused.
+        assert!(Request::from_args(&args("--reauth --item Bank")).is_err());
+        assert!(Request::from_args(&args("--reauth --what fill --factor password")).is_err());
+        assert!(Request::from_args(&args("--reauth --item Bank --what fill")).is_err());
+        assert!(
+            Request::from_args(&args("--reauth --item Bank --what fill --factor nope")).is_err()
+        );
+        assert!(
+            Request::from_args(&args(
+                "--reauth --item Bank --what fill --factor password --client x"
+            ))
+            .is_err()
+        );
     }
 }

@@ -9,7 +9,7 @@ use vault_core::item::ItemData;
 use vault_core::passkey::{self, ALG_ES256, Passkey};
 use vault_core::{ItemId, OsRandom};
 use vault_hw::Presence;
-use vault_ipc::{PasskeyRefusal, Request, Response, UserVerification};
+use vault_ipc::{ClientToken, PasskeyRefusal, Request, Response, UserVerification};
 
 use crate::approve::{Approver, PasskeyAsk};
 
@@ -51,6 +51,9 @@ pub struct Pending {
     pub presence: Option<Arc<dyn Presence>>,
     /// The paired client's name, for the activity log.
     pub client: String,
+    /// The paired client's token, so a sign-in can give it a re-auth grant
+    /// (docs/design/item-reauth.md).
+    pub token: Option<ClientToken>,
     challenge: Vec<u8>,
     job: Job,
 }
@@ -174,6 +177,7 @@ pub fn prepare(
         approver: None,
         presence: None,
         client: String::new(),
+        token: None,
         challenge: challenge.clone(),
         job,
     }))

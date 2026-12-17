@@ -348,6 +348,12 @@ pub enum Request {
     PublicKey { id: ItemId },
     /// Whether each use of an item's key needs the user's approval.
     SetKeyConfirm { id: ItemId, confirm: bool },
+    /// Turn "Ask again" (docs/design/item-reauth.md) on or off for an item:
+    /// with it on, `vaultd` refuses to release the item's secrets until a
+    /// fresh check in its approval window, and gives a grant for that item
+    /// to this client afterwards. Only this request sets or clears the mark;
+    /// a `PutItem` cannot.
+    SetItemReauth { id: ItemId, on: bool },
     /// The private key in its usual text form, only after proving an unlock
     /// factor again.
     ExportKey { id: ItemId, method: UnlockMethod },
@@ -970,6 +976,10 @@ pub struct ItemSummary {
     pub key: Option<String>,
     /// Whether each use of the item's key needs the user's approval.
     pub key_confirm: bool,
+    /// Whether the item asks for a fresh check before its secrets are
+    /// released ("Ask again", docs/design/item-reauth.md).
+    #[serde(default)]
+    pub reauth: bool,
     /// The shared collection the item is in (ID and name); `None` for this
     /// person's own vault.
     #[serde(default)]

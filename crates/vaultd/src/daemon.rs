@@ -25,7 +25,7 @@ use vault_ipc::{
 };
 use zeroize::Zeroizing;
 
-use crate::approve::{Approver, PairPrompt, PasskeyAnswer};
+use crate::approve::{Approver, PairPrompt, PasskeyAnswer, ReauthFactor, ReauthPrompt};
 use crate::healthjob::HealthJob;
 use crate::hw::Hardware;
 use crate::store::Store;
@@ -50,6 +50,11 @@ const MAX_QUICK_HOURS: u32 = 24;
 const QUICK_ATTEMPTS: u32 = 3;
 /// What the presence prompt says when quick unlock is turned on.
 pub const QUICK_ON_MESSAGE: &str = "Turn on quick unlock for Secret Vault";
+/// Default seconds a re-auth check keeps its grant for that client and item
+/// (docs/design/item-reauth.md); 0 asks again every time.
+const DEFAULT_REAUTH_SECS: u32 = 60;
+/// The longest re-auth window [`Daemon::set_reauth_window`] accepts.
+const MAX_REAUTH_SECS: u32 = 300;
 
 pub struct Daemon {
     store: Store,
@@ -99,6 +104,12 @@ pub struct Daemon {
     /// This device's tamper-evident activity log (activity-log.md), while
     /// the device key is open.
     log: Option<crate::actlog::LogState>,
+    /// Re-auth grants (docs/design/item-reauth.md): when each client's grant
+    /// for an item expires. A grant lets that client release that item's
+    /// secrets without another check.
+    reauth_grants: HashMap<(GrantWho, ItemId), Instant>,
+    /// Seconds a re-auth check keeps its grant; 0 asks again every time.
+    reauth_secs: u32,
     /// The vault file as this daemon last wrote or read it. The write at
     /// lock is skipped if the file changed behind its back, so a swapped-in
     /// older copy is left for the rollback check to find.
@@ -163,6 +174,26 @@ const RETIRED: &str = "the synced copy is locked with a vault key that was revok
 const PROMPT_COOLDOWN: Duration = Duration::from_secs(10);
 
 type R<T> = Result<T, String>;
+
+/// Whose re-auth grant it is (docs/design/item-reauth.md 2): a paired client
+/// by its token, or `vaultd` itself for the Secret Service and SSH agent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum GrantWho {
+    /// A paired client, by its token.
+    Client([u8; 32]),
+    /// `vaultd` on behalf of the Secret Service or SSH agent.
+    Service,
+}
+
+impl GrantWho {
+    /// Whose grant a request carries: the caller's token, or `vaultd` itself.
+    pub(crate) fn from(token: Option<&ClientToken>) -> GrantWho {
+        match token {
+            Some(t) => GrantWho::Client(**t),
+            None => GrantWho::Service,
+        }
+    }
+}
 
 const QUICK_NOT_NOW: &str = "quick unlock is not available now: unlock with your password \
                              (or another method) first";
@@ -399,6 +430,8 @@ impl Daemon {
             no_tpm_logged: std::cell::Cell::new(false),
             log: None,
             file_digest: None,
+            reauth_grants: HashMap::new(),
+            reauth_secs: DEFAULT_REAUTH_SECS,
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -693,6 +726,8 @@ impl Daemon {
         self.device_key = None;
         self.shared.open.clear();
         self.page_cache.clear();
+        // Locking ends every re-auth grant (item-reauth.md 2).
+        self.reauth_grants.clear();
         let Some(v) = self.vault.take() else {
             return;
         };
@@ -933,7 +968,17 @@ impl Daemon {
 
     /// Decrypt (`pgp::decrypt`) or unwrap (`pgp::unwrap`) a message with
     /// whichever vault key it is for.
-    fn pgp_open(&mut self, message: &[u8], open: PgpOpen) -> Result<Response, String> {
+    fn pgp_open(
+        &mut self,
+        who: GrantWho,
+        message: &[u8],
+        open: PgpOpen,
+    ) -> Result<Response, String> {
+        // Decrypting may use any OpenPGP key: check each "ask again" key item
+        // (item-reauth.md 5.4).
+        for (id, it) in self.items_where(|it| matches!(&it.key, Some(KeyData::OpenPgp { .. })))? {
+            self.ensure_reauth(who, id, &it, "decrypt with one of its keys")?;
+        }
         for (title, tsk, confirm) in self.pgp_keys()? {
             if let Ok(plaintext) = open(&tsk, message) {
                 self.needs_approval(confirm, &title, "decrypt an OpenPGP message");
@@ -965,6 +1010,139 @@ impl Daemon {
         if confirm {
             self.pending_use = Some((title.to_owned(), purpose.to_owned()));
         }
+    }
+
+    /// Set the re-auth window in seconds (docs/design/item-reauth.md): how
+    /// long a check keeps its grant. Clamped to [`MAX_REAUTH_SECS`]; 0 asks
+    /// again every time.
+    pub fn set_reauth_window(&mut self, secs: u32) {
+        self.reauth_secs = secs.min(MAX_REAUTH_SECS);
+        // Grants were made under the old window: drop them, so the new
+        // length applies at once (0 asks every time).
+        self.reauth_grants.clear();
+    }
+
+    /// The re-auth window in seconds (see [`Self::set_reauth_window`]).
+    pub fn reauth_window(&self) -> u32 {
+        self.reauth_secs
+    }
+
+    /// The factors this vault can check a re-auth with, for the window, in
+    /// the order they are offered (item-reauth.md 2).
+    fn reauth_factors(&self) -> Vec<ReauthFactor> {
+        let mut out = Vec::new();
+        for f in self.slot_factors() {
+            match f {
+                Factor::PasswordOnly => out.push(ReauthFactor::Password),
+                Factor::PasswordFido2 { .. } => out.push(ReauthFactor::SecurityKey),
+                Factor::PasswordTpm { .. } => out.push(ReauthFactor::Tpm),
+                Factor::Recovery => out.push(ReauthFactor::Recovery),
+                // Reserved variants: no method opens them yet.
+                _ => {}
+            }
+        }
+        out.dedup();
+        if self.hw.presence.is_some() {
+            out.push(ReauthFactor::Presence);
+        }
+        out
+    }
+
+    /// Give `who` a re-auth grant for `id` (item-reauth.md 2).
+    fn grant(&mut self, who: GrantWho, id: ItemId) {
+        if self.reauth_secs > 0 {
+            self.reauth_grants.insert(
+                (who, id),
+                Instant::now() + Duration::from_secs(u64::from(self.reauth_secs)),
+            );
+        }
+    }
+
+    /// Check "Ask again" (docs/design/item-reauth.md): an item marked for it
+    /// releases its secrets only within a grant for this client, or after a
+    /// fresh check in the approval window. `what` names what is released, for
+    /// the window's question.
+    /// [`Self::ensure_reauth`] for filling into a page or form, which always
+    /// asks, even within a grant (item-reauth.md 5.4).
+    pub(crate) fn ensure_reauth_fill(
+        &mut self,
+        who: GrantWho,
+        id: ItemId,
+        item: &ItemData,
+        what: &str,
+    ) -> R<()> {
+        self.reauth_grants.remove(&(who, id));
+        self.ensure_reauth(who, id, item, what)
+    }
+
+    pub(crate) fn ensure_reauth(
+        &mut self,
+        who: GrantWho,
+        id: ItemId,
+        item: &ItemData,
+        what: &str,
+    ) -> R<()> {
+        if !item.reauth() {
+            return Ok(());
+        }
+        let key = (who, id);
+        if self
+            .reauth_grants
+            .get(&key)
+            .is_some_and(|t| *t > Instant::now())
+        {
+            return Ok(());
+        }
+        let approver = self.approver.clone().ok_or_else(|| {
+            format!(
+                "\u{201c}{}\u{201d} asks to be checked again, but vaultd cannot show its window",
+                item.title
+            )
+        })?;
+        let prompt = ReauthPrompt {
+            item: item.title.clone(),
+            what: what.to_owned(),
+            factors: self.reauth_factors(),
+            program: None,
+        };
+        let method = approver.reauth(&prompt)?;
+        self.verify_reauth(&method, &item.title)?;
+        self.grant(who, id);
+        Ok(())
+    }
+
+    /// Prove a re-auth check: Windows Hello or Touch ID verifies in place,
+    /// anything else proves it the way an unlock would (item-reauth.md 5.4).
+    fn verify_reauth(&mut self, method: &UnlockMethod, title: &str) -> R<()> {
+        match method {
+            UnlockMethod::Hello => {
+                let presence = self
+                    .hw
+                    .presence
+                    .clone()
+                    .ok_or("Windows Hello or Touch ID is not set up")?;
+                presence.verify(&format!("Show {title}?"))?;
+            }
+            m => {
+                let bytes = self
+                    .store
+                    .read()
+                    .map_err(|_| "no vault; run `vault init`".to_string())?;
+                let parsed = ParsedVault::parse(&bytes)
+                    .map_err(|e| format!("cannot read the vault: {e}"))?;
+                self.open_parsed(&parsed, m)
+                    .map(|_| ())
+                    .map_err(|(msg, _)| msg)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `pgp_key` for an "ask again" item: check first (item-reauth.md 5.4).
+    fn pgp_key_checked(&mut self, who: GrantWho, id: &ItemId, what: &str) -> R<PgpKey> {
+        let it = self.item(id)?;
+        self.ensure_reauth(who, *id, &it, what)?;
+        self.pgp_key(id)
     }
 
     /// The approval window, for key-use prompts.
@@ -999,7 +1177,11 @@ impl Daemon {
     /// Sign with the SSH key of item `id`, if it is still the key with
     /// public blob `blob` (the vault may have changed during a prompt).
     pub fn ssh_sign(&mut self, id: &ItemId, blob: &[u8], data: &[u8]) -> R<Vec<u8>> {
-        match &self.item(id)?.key {
+        let item = self.item(id)?;
+        // "Ask again" items are checked before the agent signs with them
+        // (item-reauth.md 5.4).
+        self.ensure_reauth(GrantWho::Service, *id, &item, "sign with the SSH agent")?;
+        match &item.key {
             Some(KeyData::Ssh { openssh, .. }) if ssh::public_blob(openssh)? == blob => {
                 let signed = ssh::sign(openssh, data);
                 self.store
@@ -1209,6 +1391,8 @@ impl Daemon {
         if item.kind != ItemKind::Card {
             return Err("that item is not a card".into());
         }
+        // An "ask again" card is checked before its secrets leave (item-reauth.md 5.4).
+        self.ensure_reauth_fill(GrantWho::from(token), *id, &item, "fill the card")?;
         let a = self.claim_prompt(
             "filling a card needs vaultd's confirmation window, which this daemon cannot show",
         )?;
@@ -1554,6 +1738,7 @@ impl Daemon {
         )?);
         pending.presence = self.hw.presence.clone();
         pending.client = name;
+        pending.token = token.cloned();
         Ok(Ok(pending))
     }
 
@@ -1618,6 +1803,7 @@ impl Daemon {
         }
         // Verification the website did not want checked is not claimed.
         let verified = verified && pending.verification != UserVerification::Discouraged;
+        let who = GrantWho::from(pending.token.as_ref());
         match pending.finish(account, verified)? {
             passkeys::Outcome::Store { item, response } => {
                 let t = now();
@@ -1643,6 +1829,9 @@ impl Daemon {
                 let Some(KeyData::Passkey(key)) = &item.key else {
                     return Err("that passkey is no longer in the vault".into());
                 };
+                // "Ask again" items are checked before signing (item-reauth.md
+                // 5.4); the window above proved the user, not the item.
+                self.ensure_reauth(who, id, &item, "sign in")?;
                 passkeys::sign(key, client_data_json, verified)
             }
         }
@@ -1859,7 +2048,10 @@ impl Daemon {
             Request::ImportAppPasswords => {
                 Err("importing app passwords goes through the server".into())
             }
-            other => self.unlocked(other),
+            other => {
+                let who = GrantWho::from(env.token.as_ref());
+                self.unlocked(other, who)
+            }
         }
     }
 
@@ -3304,6 +3496,7 @@ impl Daemon {
                     // own kind of item.
                     key: ssh_or_pgp(&it).map(describe_key),
                     key_confirm: ssh_or_pgp(&it).is_some_and(KeyData::confirm),
+                    reauth: it.reauth(),
                     collection,
                 });
             }
@@ -3312,7 +3505,7 @@ impl Daemon {
         Ok(out)
     }
 
-    fn unlocked(&mut self, req: Request) -> R<Response> {
+    fn unlocked(&mut self, req: Request, who: GrantWho) -> R<Response> {
         let rng = &mut OsRandom;
         match req {
             Request::ListSlots => {
@@ -3546,6 +3739,11 @@ impl Daemon {
             )),
             Request::ExportVault { snapshot } => {
                 self.vault()?;
+                // The export releases every item's secrets: check each "ask
+                // again" item (item-reauth.md 5.4).
+                for (id, it) in self.items_where(|it| it.reauth())? {
+                    self.ensure_reauth(who, id, &it, "export the whole vault")?;
+                }
                 let bytes = match snapshot {
                     Some(name) => self.store.read_snapshot(&name),
                     None => self.store.read_vault_file(),
@@ -3661,10 +3859,32 @@ impl Daemon {
                 Ok(Response::Ok)
             }
             Request::Health => Ok(Response::Health(self.begin_health()?.run())),
-            Request::Sends => Ok(Response::Sends(self.sends()?)),
-            Request::SendsUpdate { add, remove } => self.sends_update(add, &remove),
+            Request::Sends => {
+                let list = self.sends()?;
+                // Listing sends releases what they carry: check each source
+                // item that asks again (item-reauth.md 5.4).
+                for s in &list {
+                    if let Some(w) = &s.what
+                        && let Ok(it) = self.item(&w.item)
+                    {
+                        self.ensure_reauth(who, w.item, &it, "show the send")?;
+                    }
+                }
+                Ok(Response::Sends(list))
+            }
+            Request::SendsUpdate { add, remove } => {
+                for s in &add {
+                    if let Some(w) = &s.what
+                        && let Ok(it) = self.item(&w.item)
+                    {
+                        self.ensure_reauth(who, w.item, &it, "change the send")?;
+                    }
+                }
+                self.sends_update(add, &remove)
+            }
             Request::PasswordHistory { id } => {
                 let item = self.item(&id)?;
+                self.ensure_reauth(who, id, &item, "its password history")?;
                 Ok(Response::History(
                     item.password_history()
                         .into_iter()
@@ -3672,10 +3892,14 @@ impl Daemon {
                         .collect(),
                 ))
             }
-            Request::GetItem { id } => Ok(Response::Item {
-                item: without_key(self.item(&id)?),
-                id,
-            }),
+            Request::GetItem { id } => {
+                let item = self.item(&id)?;
+                self.ensure_reauth(who, id, &item, "show it")?;
+                Ok(Response::Item {
+                    item: without_key(item),
+                    id,
+                })
+            }
             // Keys change only through the key requests: an edited item
             // keeps its key, and a new one starts without.
             Request::PutItem { id, item } => Ok(Response::ItemSaved {
@@ -3700,6 +3924,7 @@ impl Daemon {
                 if item.kind != ItemKind::Identity {
                     return Err("that item is not an identity".into());
                 }
+                self.ensure_reauth_fill(who, id, &item, "fill the form")?;
                 Ok(Response::Item {
                     item: item.for_form_fill(),
                     id,
@@ -3732,12 +3957,24 @@ impl Daemon {
             Request::PasskeyCreate { .. } | Request::PasskeyGet { .. } => {
                 Err("passkeys go through the server's confirmation window".into())
             }
-            Request::GetForFill { id, origin } => Ok(Response::Item {
-                item: without_key(self.fillable(&id, &origin)?),
-                id,
-            }),
-            Request::Totp { id } => totp(&self.item(&id)?),
-            Request::TotpForFill { id, origin } => totp(&self.fillable(&id, &origin)?),
+            Request::GetForFill { id, origin } => {
+                let item = self.fillable(&id, &origin)?;
+                self.ensure_reauth_fill(who, id, &item, "fill the site")?;
+                Ok(Response::Item {
+                    item: without_key(item),
+                    id,
+                })
+            }
+            Request::Totp { id } => {
+                let item = self.item(&id)?;
+                self.ensure_reauth(who, id, &item, "show a code")?;
+                totp(&item)
+            }
+            Request::TotpForFill { id, origin } => {
+                let item = self.fillable(&id, &origin)?;
+                self.ensure_reauth_fill(who, id, &item, "show a code")?;
+                totp(&item)
+            }
             Request::Import { format, data } => {
                 let _ = self.store.snapshot("import");
                 let t = now();
@@ -3847,10 +4084,30 @@ impl Daemon {
                 self.save()?;
                 Ok(Response::Ok)
             }
+            Request::SetItemReauth { id, on } => {
+                // The only way to set or clear the mark: a reserved field a
+                // `PutItem` cannot touch (item-reauth.md 3.1).
+                let mut item = self.item(&id)?;
+                if !on {
+                    // Switching it off would otherwise be the way round it,
+                    // so it takes a check of its own, never an earlier grant.
+                    self.reauth_grants.remove(&(who, id));
+                    self.ensure_reauth(who, id, &item, "stop asking before showing it")?;
+                }
+                // Grants from before the change count for nothing after it.
+                self.reauth_grants.retain(|(_, item), _| *item != id);
+                item.set_reauth(on);
+                item.modified = now();
+                self.write_item(&id, &item)?;
+                Ok(Response::Ok)
+            }
             Request::ExportKey { id, method } => {
                 self.vault()?;
                 // Prove a factor again: an unlocked vault alone is not enough.
                 self.prove(&method)?;
+                // The proof is a check: grant this client this item
+                // (item-reauth.md 2).
+                self.grant(who, id);
                 match &self.item(&id)?.key {
                     Some(KeyData::Ssh { openssh, .. }) => {
                         Ok(Response::ExportedKey(ssh::private_text(openssh)?))
@@ -3886,7 +4143,7 @@ impl Daemon {
                 armor,
                 text,
             } => {
-                let (title, tsk, confirm) = self.pgp_key(&id)?;
+                let (title, tsk, confirm) = self.pgp_key_checked(who, &id, "sign data")?;
                 let sig = pgp::sign(&tsk, &data, armor, text)?;
                 self.needs_approval(confirm, &title, "sign data with OpenPGP");
                 Ok(Response::Bytes(sig))
@@ -3898,13 +4155,13 @@ impl Daemon {
                 armor,
                 text,
             } => {
-                let (title, tsk, confirm) = self.pgp_key(&id)?;
+                let (title, tsk, confirm) = self.pgp_key_checked(who, &id, "sign a message")?;
                 let msg = pgp::sign_message(&tsk, &data, cleartext, armor, text)?;
                 self.needs_approval(confirm, &title, "sign data with OpenPGP");
                 Ok(Response::Bytes(msg))
             }
-            Request::PgpDecrypt { message } => self.pgp_open(&message, pgp::decrypt),
-            Request::PgpUnwrap { message } => self.pgp_open(&message, pgp::unwrap),
+            Request::PgpDecrypt { message } => self.pgp_open(who, &message, pgp::decrypt),
+            Request::PgpUnwrap { message } => self.pgp_open(who, &message, pgp::unwrap),
             Request::PgpEncrypt {
                 to_items,
                 to_certs,
@@ -3919,7 +4176,9 @@ impl Daemon {
                 for c in &to_certs {
                     certs.push(pgp::certificate(c)?);
                 }
-                let signer = sign_with.map(|id| self.pgp_key(&id)).transpose()?;
+                let signer = sign_with
+                    .map(|id| self.pgp_key_checked(who, &id, "sign an encrypted message"))
+                    .transpose()?;
                 let out = pgp::encrypt(&certs, &data, armor, signer.as_ref().map(|s| &s.1[..]))?;
                 if let Some((title, _, confirm)) = &signer {
                     self.needs_approval(*confirm, title, "sign an encrypted OpenPGP message");
@@ -4003,6 +4262,7 @@ fn activity_event(r: &Request) -> Option<(&'static str, bool)> {
         Request::Revoke { .. } => ("revoke", true),
         Request::GetItem { .. } => ("read-item", false),
         Request::GetForFill { .. } => ("autofill", false),
+        Request::SetItemReauth { .. } => ("reauth", false),
         Request::ExportKey { .. } => ("export-key", true),
         Request::ExportVault { .. } => ("export-vault", false),
         Request::Import { .. } => ("import", false),
@@ -4018,6 +4278,7 @@ fn activity_item(r: &Request) -> Option<ItemId> {
     match r {
         Request::GetItem { id }
         | Request::GetForFill { id, .. }
+        | Request::SetItemReauth { id, .. }
         | Request::ExportKey { id, .. }
         | Request::DeleteItem { id } => Some(*id),
         _ => None,

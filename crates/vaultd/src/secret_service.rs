@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::daemon::GrantWho;
 use crate::dbus::{Connection, DBusProxy, MessageIterator, Proxy};
 use vault_core::item::{CustomField, FieldKind, ItemData, ItemKind};
 use vault_core::{ItemId, OsRandom, SecureRandom};
@@ -689,12 +690,18 @@ impl Service {
         want: &HashMap<String, String>,
     ) -> Result<Vec<(ItemId, ItemData)>, Fail> {
         let scope = self.scope(sender);
-        let mut found = self
-            .lock()
+        let mut d = self.lock();
+        let mut found = d
             .items_where(|it| {
                 is_app_secret(it) && visible_to(it, scope.as_deref()) && matches(it, want)
             })
             .map_err(|_| Fail::Locked)?;
+        // Listing releases every secret: check each "ask again" item
+        // (item-reauth.md 5.4).
+        for (id, it) in &found {
+            d.ensure_reauth(GrantWho::Service, *id, it, "list the secrets")
+                .map_err(Fail::Failed)?;
+        }
         found.sort_by_key(|(_, it)| std::cmp::Reverse(it.modified));
         Ok(found)
     }
@@ -705,12 +712,18 @@ impl Service {
         if !d.is_unlocked() {
             return Err(Fail::Locked);
         }
-        d.items_where(|it| is_app_secret(it) && visible_to(it, scope.as_deref()))
+        let found = d
+            .items_where(|it| is_app_secret(it) && visible_to(it, scope.as_deref()))
             .map_err(|_| Fail::Locked)?
             .into_iter()
             .find(|(i, _)| i == id)
             .map(|(_, it)| it)
-            .ok_or(Fail::NoObject)
+            .ok_or(Fail::NoObject)?;
+        // Reading a secret releases it: "ask again" items are checked first
+        // (item-reauth.md 5.4).
+        d.ensure_reauth(GrantWho::Service, *id, &found, "read its secret")
+            .map_err(Fail::Failed)?;
+        Ok(found)
     }
 
     fn put(&self, id: Option<ItemId>, item: ItemData) -> Result<ItemId, Fail> {

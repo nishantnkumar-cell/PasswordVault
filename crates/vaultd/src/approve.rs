@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use vault_ipc::ClientScope;
+use vault_ipc::{ClientScope, Secret, UnlockMethod};
 use zeroize::Zeroizing;
 
 /// What a passkey window is for.
@@ -147,6 +147,60 @@ pub struct AppPrompt {
     pub command: Option<String>,
 }
 
+/// A factor the user can check again with before an item's secrets are
+/// released (docs/design/item-reauth.md 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReauthFactor {
+    /// A password-only slot: the master password.
+    Password,
+    /// A password plus FIDO2 security key slot.
+    SecurityKey,
+    /// A password plus TPM slot (Windows Hello's chip).
+    Tpm,
+    /// The recovery slot.
+    Recovery,
+    /// Windows Hello or Touch ID.
+    Presence,
+}
+
+impl ReauthFactor {
+    /// The window's label for the factor, as the design words the question.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReauthFactor::Password => "your master password",
+            ReauthFactor::SecurityKey => "your security key",
+            ReauthFactor::Tpm => "your security chip",
+            ReauthFactor::Recovery => "your recovery code",
+            ReauthFactor::Presence => vault_hw::PRESENCE_NAME,
+        }
+    }
+
+    /// The word the window takes and prints for the factor.
+    pub fn arg(self) -> &'static str {
+        match self {
+            ReauthFactor::Password => "password",
+            ReauthFactor::SecurityKey => "security-key",
+            ReauthFactor::Tpm => "tpm",
+            ReauthFactor::Recovery => "recovery",
+            ReauthFactor::Presence => "presence",
+        }
+    }
+}
+
+/// A request to check again before releasing an item's secrets
+/// (docs/design/item-reauth.md 5.4): the user picks a factor and proves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReauthPrompt {
+    /// The item's title.
+    pub item: String,
+    /// What is being released, in a few words, for the window's question.
+    pub what: String,
+    /// The factors this vault can check with, in the order they are offered.
+    pub factors: Vec<ReauthFactor>,
+    /// The connecting process's executable, as the OS reports it.
+    pub program: Option<String>,
+}
+
 /// What the user is asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
@@ -173,6 +227,14 @@ pub trait Approver: Send + Sync {
     /// Ask before using a key. Approvers that cannot ask refuse.
     fn confirm_use(&self, _prompt: &UsePrompt) -> Result<bool, String> {
         Err("this approver cannot ask about key use".into())
+    }
+
+    /// Ask before releasing an item's secrets, because the item asks again
+    /// (docs/design/item-reauth.md): the user picks a factor, and the answer
+    /// is the method that proves it. Approvers that cannot ask refuse.
+    fn reauth(&self, prompt: &ReauthPrompt) -> Result<UnlockMethod, String> {
+        let _ = prompt;
+        Err("this approver cannot ask to check again".into())
     }
 }
 
@@ -299,6 +361,27 @@ impl Approver for Helper {
         self.run(&mut cmd)
     }
 
+    fn reauth(&self, p: &ReauthPrompt) -> Result<UnlockMethod, String> {
+        let mut cmd = Command::new(&self.exe);
+        cmd.arg("--reauth")
+            .arg("--item")
+            .arg(&p.item)
+            .arg("--what")
+            .arg(&p.what);
+        for f in &p.factors {
+            cmd.arg("--factor").arg(f.arg());
+        }
+        if let Some(prog) = &p.program {
+            cmd.arg("--program").arg(prog);
+        }
+        cmd.stdout(Stdio::piped());
+        match self.wait(&mut cmd)? {
+            (Some(0), out) => reauth_answer(&out, &p.item),
+            (Some(1) | None, _) => Err(format!("checking again for {} was declined", p.item)),
+            (Some(c), _) => Err(format!("the approval window failed (exit status {c})")),
+        }
+    }
+
     fn approve(&self, p: &Prompt) -> Result<bool, String> {
         let mut cmd = Command::new(&self.exe);
         let program = match p {
@@ -353,6 +436,45 @@ impl Approver for Helper {
         }
         self.run(&mut cmd)
     }
+}
+
+/// The re-auth window's output: a `factor:` line naming the factor the user
+/// picked, then the secret lines that factor needs (`password:`, `pin:` or
+/// `code:`). A password may hold any character but a newline, so the rest of
+/// the line is taken as it is.
+fn reauth_answer(out: &str, item: &str) -> Result<UnlockMethod, String> {
+    let mut factor: Option<&str> = None;
+    let mut password: Option<Secret> = None;
+    let mut pin: Option<Secret> = None;
+    let mut code: Option<Secret> = None;
+    for line in out.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(v) = line.strip_prefix("factor:") {
+            factor = Some(v.trim());
+        } else if let Some(v) = line.strip_prefix("password:") {
+            password = Some(Zeroizing::new(v.to_owned()));
+        } else if let Some(v) = line.strip_prefix("pin:") {
+            pin = Some(Zeroizing::new(v.to_owned()));
+        } else if let Some(v) = line.strip_prefix("code:") {
+            code = Some(Zeroizing::new(v.to_owned()));
+        }
+    }
+    let password =
+        password.ok_or_else(|| format!("the window did not return a password for {item}"))?;
+    let want = |s: Option<Secret>, what: &str| {
+        s.ok_or_else(|| format!("the window did not return {what} for {item}"))
+    };
+    Ok(match factor {
+        Some("password") => UnlockMethod::Password { password },
+        Some("security-key") => UnlockMethod::Fido2 { password, pin },
+        Some("tpm") => UnlockMethod::Tpm { password, pin },
+        Some("recovery") => UnlockMethod::Recovery {
+            code: want(code, "a recovery code")?,
+        },
+        Some("presence") => UnlockMethod::Hello,
+        Some(other) => return Err(format!("the window returned an unknown factor {other}")),
+        None => return Err(format!("the window did not return a factor for {item}")),
+    })
 }
 
 /// The executable of process `pid`, for the prompt. Informational: on Linux

@@ -203,6 +203,8 @@ enum Op {
     RemoveSlot(SlotId),
     PublicKey(ItemId),
     KeyConfirm,
+    /// Turn "Ask again" (docs/design/item-reauth.md) on or off for an item.
+    ItemReauth,
     NewKey,
     ImportKey,
     ExportKey(ItemId),
@@ -1251,6 +1253,9 @@ impl App {
                 self.select(id);
             }
             (Op::KeyConfirm, Response::Ok) => {
+                self.send(Op::ListItems, Request::ListItems);
+            }
+            (Op::ItemReauth, Response::Ok) => {
                 self.send(Op::ListItems, Request::ListItems);
             }
             (Op::RemoveSlot(_), Response::Ok) => {
@@ -2822,11 +2827,13 @@ impl App {
         };
         let id = *id;
         let item_title = item.title.clone();
-        let (key, key_confirm) = self
+        let (key, key_confirm, reauth) = self
             .items
             .iter()
             .find(|i| i.id == id)
-            .map_or((None, false), |i| (i.key.clone(), i.key_confirm));
+            .map_or((None, false, false), |i| {
+                (i.key.clone(), i.key_confirm, i.reauth)
+            });
         let public_key = self
             .public_key
             .as_ref()
@@ -2839,6 +2846,7 @@ impl App {
         let mut edit = false;
         let mut delete = false;
         let mut set_confirm = None;
+        let mut set_reauth = None;
         let mut export_pgp = None;
         let mut send = false;
         // Keys have their own export; passkeys cannot leave the vault.
@@ -3243,6 +3251,33 @@ impl App {
             });
         }
 
+        // "Ask again" (docs/design/item-reauth.md): every release of this
+        // item's secrets needs a fresh check in a window of its own.
+        ui.add_space(12.0);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut ask = reauth;
+            let enabled = self.busy.is_none();
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Checkbox::new(&mut ask, "Ask again before releasing secrets"),
+                )
+                .changed()
+            {
+                set_reauth = Some(ask);
+            }
+            ui.label(
+                RichText::new(
+                    "vaultd opens a window to check who you are before it shows, fills, \
+                     exports or signs with this item's secrets. A check lasts 60 seconds; \
+                     locking ends every check.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        });
+
         // Keys rarely have notes, so the export card can come last; it needs
         // the whole app, which the item borrowed above no longer holds.
         if let Some(pgp) = export_pgp {
@@ -3261,6 +3296,9 @@ impl App {
                 Op::KeyConfirm,
                 Request::SetKeyConfirm { id, confirm },
             );
+        }
+        if let Some(on) = set_reauth {
+            self.act("Saving…", Op::ItemReauth, Request::SetItemReauth { id, on });
         }
         if send {
             self.start_send();

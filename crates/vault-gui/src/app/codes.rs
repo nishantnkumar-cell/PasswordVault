@@ -416,6 +416,7 @@ mod tests {
             has_totp: false,
             key: None,
             key_confirm: false,
+            reauth: false,
             collection: None,
         }
     }

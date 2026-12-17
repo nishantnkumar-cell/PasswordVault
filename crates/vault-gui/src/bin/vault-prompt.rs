@@ -21,10 +21,10 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         vault_gui::protect_window(frame, &mut self.3);
         if self.0.show(ui) {
-            // A passkey answer goes to vaultd on standard output, which only
-            // vaultd reads; exit status 3 means "somewhere else".
+            // A passkey or re-auth answer goes to vaultd on standard output,
+            // which only vaultd reads; exit status 3 means "somewhere else".
             if self.0.answer == Some(true)
-                && let Some(out) = self.0.passkey_output()
+                && let Some(out) = self.0.passkey_output().or_else(|| self.0.reauth_output())
             {
                 use std::io::Write;
                 let mut stdout = std::io::stdout();

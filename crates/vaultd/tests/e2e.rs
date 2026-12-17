@@ -15,7 +15,8 @@ use vault_ipc::{
     write_frame,
 };
 use vaultd::approve::{
-    Approver, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt,
+    Approver, Field, PairPrompt, PasskeyAnswer, PasskeyAsk, PasskeyPrompt, Prompt, ReauthFactor,
+    ReauthPrompt,
 };
 use vaultd::daemon::Daemon;
 use vaultd::hw::Hardware;
@@ -3989,4 +3990,753 @@ fn activity_log_is_chained_signed_and_survives_a_lock() {
     };
     assert_eq!(devices[0].status, "intact");
     assert_eq!(devices[0].entries.last().unwrap().seq, 5);
+}
+
+/// An approver that answers every re-auth check and records what it was
+/// asked (docs/design/item-reauth.md).
+struct ReauthAsk {
+    /// Answer with this recovery code instead of the password.
+    recovery: Option<String>,
+    asked: Mutex<Vec<ReauthPrompt>>,
+}
+
+impl Approver for ReauthAsk {
+    fn approve(&self, _: &Prompt) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn reauth(&self, p: &ReauthPrompt) -> Result<UnlockMethod, String> {
+        self.asked.lock().unwrap().push(p.clone());
+        Ok(match &self.recovery {
+            Some(code) => UnlockMethod::Recovery { code: s(code) },
+            None => UnlockMethod::Password { password: s(PW) },
+        })
+    }
+}
+
+/// A daemon with a scripted re-auth approver installed.
+fn reauth_daemon(dir: &Path) -> (std::path::PathBuf, server::Shared, Arc<ReauthAsk>) {
+    let (sock, d) = start_daemon(dir, server::current_user(), Duration::from_secs(600));
+    let ask = Arc::new(ReauthAsk {
+        recovery: None,
+        asked: Mutex::new(Vec::new()),
+    });
+    d.lock().unwrap().set_approver(ask.clone());
+    (sock, d, ask)
+}
+
+/// Every release path checks "Ask again" once, and the grant then covers the
+/// window until it ends (item-reauth.md 2, 5.4).
+#[test]
+fn reauth_checks_every_release_path_and_grants_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let plain = put(&mut c, None, "Plain");
+    // Unmarked: released without a check.
+    let Response::Item { .. } = c.ok(Request::GetItem { id: plain }) else {
+        panic!()
+    };
+    assert!(ask.asked.lock().unwrap().is_empty());
+
+    let id = match c.ok(Request::PutItem {
+        id: None,
+        item: login("Bank", "https://bank.example"),
+    }) {
+        Response::ItemSaved { id } => id,
+        _ => unreachable!(),
+    };
+    c.ok(Request::SetItemReauth { id, on: true });
+
+    // One check covers every release path for the item within the grant.
+    let site = "https://bank.example".to_owned();
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+    for req in [
+        Request::GetForFill {
+            id,
+            origin: site.clone(),
+        },
+        Request::Totp { id },
+        Request::TotpForFill {
+            id,
+            origin: site.clone(),
+        },
+        Request::PasswordHistory { id },
+        Request::GetItem { id },
+    ] {
+        let _ = c.ok(req);
+    }
+    // Plus one each for the two fills, which ask even within a grant.
+    assert_eq!(ask.asked.lock().unwrap().len(), 3);
+
+    // A zero-length window: every release path asks, each by its own name.
+    d.lock().unwrap().set_reauth_window(0);
+    for req in [
+        Request::GetForFill {
+            id,
+            origin: site.clone(),
+        },
+        Request::Totp { id },
+        Request::TotpForFill {
+            id,
+            origin: site.clone(),
+        },
+        Request::PasswordHistory { id },
+        Request::GetItem { id },
+    ] {
+        let _ = c.ok(req);
+    }
+    let asked = ask.asked.lock().unwrap();
+    // The two fills asked within the grant; these five follow the first three.
+    assert_eq!(asked.len(), 8);
+    let whos: Vec<&str> = asked.iter().skip(3).map(|p| p.what.as_str()).collect();
+    assert_eq!(
+        whos,
+        [
+            "fill the site",
+            "show a code",
+            "show a code",
+            "its password history",
+            "show it"
+        ]
+    );
+    assert!(asked.iter().all(|p| p.item == "Bank"));
+    assert_eq!(
+        asked[0].factors,
+        vec![ReauthFactor::Password, ReauthFactor::Recovery]
+    );
+    drop(asked);
+
+    // Locking drops the grants: the next release asks again.
+    d.lock().unwrap().set_reauth_window(60);
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    let n = ask.asked.lock().unwrap().len();
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), n + 1);
+}
+
+/// Turning "ask again" off is itself checked, even right after a read.
+#[test]
+fn reauth_cannot_be_switched_off_without_a_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::SetItemReauth { id, on: true });
+    c.ok(Request::GetItem { id });
+    // The read left a grant; switching off must ask all the same.
+    let before = ask.asked.lock().unwrap().len();
+    c.ok(Request::SetItemReauth { id, on: false });
+    assert_eq!(ask.asked.lock().unwrap().len(), before + 1);
+    drop(d);
+}
+
+/// Without an approver an "ask again" item is refused, and a wrong answer
+/// grants nothing.
+#[test]
+fn reauth_refuses_without_a_window_and_on_a_wrong_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _d) = start_daemon(dir.path(), server::current_user(), Duration::from_secs(600));
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::SetItemReauth { id, on: true });
+    let err = c.err(Request::GetItem { id });
+    assert!(err.contains("asks to be checked again"), "{err}");
+    // An unmarked item needs no window.
+    let plain = put(&mut c, None, "Plain");
+    let Response::Item { .. } = c.ok(Request::GetItem { id: plain }) else {
+        panic!()
+    };
+
+    struct Wrong;
+    impl Approver for Wrong {
+        fn approve(&self, _: &Prompt) -> Result<bool, String> {
+            Err("unexpected approval".into())
+        }
+        fn reauth(&self, _: &ReauthPrompt) -> Result<UnlockMethod, String> {
+            Ok(UnlockMethod::Password {
+                password: s("not it"),
+            })
+        }
+    }
+    let dir2 = tempfile::tempdir().unwrap();
+    let (sock2, d2) = start_daemon(
+        dir2.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    );
+    d2.lock().unwrap().set_approver(Arc::new(Wrong));
+    let mut c2 = C::new(&sock2);
+    init(&mut c2);
+    let id2 = put(&mut c2, None, "Bank");
+    c2.ok(Request::SetItemReauth { id: id2, on: true });
+    // A wrong answer is refused, and grants nothing: it asks again.
+    assert!(c2.err(Request::GetItem { id: id2 }).contains("password"));
+    assert!(c2.err(Request::GetItem { id: id2 }).contains("password"));
+}
+
+/// Grants are per client, and a zero-length window asks every time.
+#[test]
+fn reauth_grants_are_per_client_and_a_zero_window_asks_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d, ask) = reauth_daemon(dir.path());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    let mut browser = C::new(&sock);
+    let Response::Paired { token } = browser.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Full,
+        method: Some(pw()),
+    }) else {
+        panic!()
+    };
+    browser.token = Some(token);
+    let id = put(&mut owner, None, "Bank");
+    owner.ok(Request::SetItemReauth { id, on: true });
+
+    let Response::Item { .. } = owner.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+    // Another client is a different grant.
+    let Response::Item { .. } = browser.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 2);
+    // The owner's grant still holds.
+    let Response::Item { .. } = owner.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 2);
+    // A zero-length window grants nothing.
+    d.lock().unwrap().set_reauth_window(0);
+    let Response::Item { .. } = owner.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 3);
+}
+
+/// `ExportKey` proves a factor itself: that proof is the check and the
+/// grant, and a failed proof grants nothing.
+#[test]
+fn reauth_export_key_proves_and_grants() {
+    use vault_ipc::KeyKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let Response::ItemSaved { id } = c.ok(Request::GenerateKey {
+        title: "laptop".into(),
+        kind: KeyKind::SshEd25519,
+        confirm: false,
+    }) else {
+        panic!()
+    };
+    c.ok(Request::SetItemReauth { id, on: true });
+
+    // A failed proof: no grant, so the next release asks.
+    assert!(
+        c.err(Request::ExportKey {
+            id,
+            method: UnlockMethod::Password {
+                password: s("wrong"),
+            },
+        })
+        .contains("password")
+    );
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+
+    // The proof of a successful export is the check: no window, and a grant.
+    let Response::ExportedKey(_) = c.ok(Request::ExportKey { id, method: pw() }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+}
+
+/// Filling a card checks "Ask again" before the card's own window, and an
+/// identity is checked when it fills a form.
+#[test]
+fn reauth_card_and_identity_fills_check() {
+    use vault_core::item::{Card, Identity, ItemKind};
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _d, ask) = reauth_daemon(dir.path());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    let mut card = ItemData::new(ItemKind::Card, "Travel");
+    card.card = Some(Card {
+        holder: "A Person".into(),
+        number: "4111111111111111".into(),
+        exp_month: 7,
+        exp_year: 2031,
+        cvv: "123".into(),
+        pin: "9999".into(),
+    });
+    let Response::ItemSaved { id: card_id } = owner.ok(Request::PutItem {
+        id: None,
+        item: card,
+    }) else {
+        panic!()
+    };
+    let mut home = ItemData::new(ItemKind::Identity, "Home");
+    home.identity = Some(Identity {
+        given_name: "Alex".into(),
+        family_name: "Example".into(),
+        ..Identity::default()
+    });
+    let Response::ItemSaved { id: home_id } = owner.ok(Request::PutItem {
+        id: None,
+        item: home,
+    }) else {
+        panic!()
+    };
+    owner.ok(Request::SetItemReauth {
+        id: card_id,
+        on: true,
+    });
+    owner.ok(Request::SetItemReauth {
+        id: home_id,
+        on: true,
+    });
+    let mut b = C::new(&sock);
+    let Response::Paired { token } = b.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Autofill,
+        method: Some(pw()),
+    }) else {
+        panic!()
+    };
+    b.token = Some(token);
+    let shop = "https://shop.example".to_owned();
+
+    // The re-auth check comes before the card's own window.
+    let Response::Item { .. } = b.ok(Request::CardForFill {
+        id: card_id,
+        origin: shop.clone(),
+    }) else {
+        panic!()
+    };
+    let Response::Item { .. } = b.ok(Request::IdentityForFill {
+        id: home_id,
+        origin: shop.clone(),
+    }) else {
+        panic!()
+    };
+    let asked = ask.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].what, "fill the card");
+    assert_eq!(asked[1].what, "fill the form");
+    drop(asked);
+    // Filling asks again, grant or not (item-reauth.md 5.4).
+    let Response::Item { .. } = b.ok(Request::CardForFill {
+        id: card_id,
+        origin: shop.clone(),
+    }) else {
+        panic!()
+    };
+    let Response::Item { .. } = b.ok(Request::IdentityForFill {
+        id: home_id,
+        origin: shop.clone(),
+    }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 4);
+}
+
+/// Exporting the vault checks every marked item, once each within the grant.
+#[test]
+fn reauth_export_vault_checks_each_marked_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let a = put(&mut c, None, "Bank");
+    let b = put(&mut c, None, "Mail");
+    let _plain = put(&mut c, None, "Plain");
+    c.ok(Request::SetItemReauth { id: a, on: true });
+    c.ok(Request::SetItemReauth { id: b, on: true });
+
+    let Response::Bytes(_) = c.ok(Request::ExportVault { snapshot: None }) else {
+        panic!()
+    };
+    let Response::Bytes(_) = c.ok(Request::ExportVault { snapshot: None }) else {
+        panic!()
+    };
+    let asked = ask.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|p| p.what == "export the whole vault"));
+    let items: Vec<&str> = asked.iter().map(|p| p.item.as_str()).collect();
+    assert!(items.contains(&"Bank") && items.contains(&"Mail"));
+}
+
+/// Sends check their source items before the records are released or changed.
+#[test]
+fn reauth_sends_check_their_source_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::SetItemReauth { id, on: true });
+    let sent = vault_ipc::SentSend {
+        send_id: "s".repeat(22),
+        created: 1,
+        expires: u64::MAX,
+        views: 1,
+        note: "for the bank".into(),
+        what: Some(vault_ipc::SentField {
+            item: id,
+            field: "password".into(),
+        }),
+    };
+
+    c.ok(Request::SendsUpdate {
+        add: vec![sent.clone()],
+        remove: Vec::new(),
+    });
+    let Response::Sends(list) = c.ok(Request::Sends) else {
+        panic!()
+    };
+    assert_eq!(list.len(), 1);
+    // The grant covers the listing.
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+    // A zero-length window: changing and showing each ask.
+    d.lock().unwrap().set_reauth_window(0);
+    c.ok(Request::SendsUpdate {
+        add: vec![sent],
+        remove: Vec::new(),
+    });
+    let Response::Sends(list) = c.ok(Request::Sends) else {
+        panic!()
+    };
+    assert_eq!(list.len(), 1);
+    let asked = ask.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0].what, "change the send");
+    assert_eq!(asked[1].what, "change the send");
+    assert_eq!(asked[2].what, "show the send");
+    assert!(asked.iter().all(|p| p.item == "Bank"));
+}
+
+/// OpenPGP keys check "Ask again" before they sign or decrypt.
+#[test]
+fn reauth_pgp_keys_check_before_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let Response::ItemSaved { id } = c.ok(Request::GeneratePgpKey {
+        title: "mail".into(),
+        user_id: "Mail <mail@example.com>".into(),
+        post_quantum: false,
+        confirm: false,
+    }) else {
+        panic!()
+    };
+    c.ok(Request::SetItemReauth { id, on: true });
+
+    let Response::Bytes(sig) = c.ok(Request::PgpSign {
+        id,
+        data: b"data".to_vec(),
+        armor: false,
+        text: false,
+    }) else {
+        panic!()
+    };
+    assert!(!sig.is_empty());
+    let Response::Bytes(ct) = c.ok(Request::PgpEncrypt {
+        to_items: vec![id],
+        to_certs: Vec::new(),
+        data: Zeroizing::new(b"meet at noon".to_vec()),
+        armor: false,
+        sign_with: None,
+    }) else {
+        panic!()
+    };
+    // Signing again and decrypting are covered by the grant.
+    let Response::Bytes(_) = c.ok(Request::PgpSign {
+        id,
+        data: b"data".to_vec(),
+        armor: false,
+        text: false,
+    }) else {
+        panic!()
+    };
+    let Response::Decrypted { plaintext, .. } = c.ok(Request::PgpDecrypt {
+        message: ct.clone(),
+    }) else {
+        panic!()
+    };
+    assert_eq!(&*plaintext, b"meet at noon");
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+    // A zero-length window: signing and decrypting each ask.
+    d.lock().unwrap().set_reauth_window(0);
+    let Response::Bytes(_) = c.ok(Request::PgpSign {
+        id,
+        data: b"data".to_vec(),
+        armor: false,
+        text: false,
+    }) else {
+        panic!()
+    };
+    let Response::Decrypted { plaintext, .. } = c.ok(Request::PgpDecrypt { message: ct }) else {
+        panic!()
+    };
+    assert_eq!(&*plaintext, b"meet at noon");
+    let asked = ask.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0].what, "sign data");
+    assert_eq!(asked[1].what, "sign data");
+    assert_eq!(asked[2].what, "decrypt with one of its keys");
+    assert!(asked.iter().all(|p| p.item == "mail"));
+}
+
+/// A passkey sign-in checks "Ask again" after the passkey window, and the
+/// grant then covers the next sign-in.
+#[test]
+fn reauth_passkey_sign_checks_after_the_window() {
+    struct PasskeyReauthAsk {
+        answers: Mutex<Vec<PasskeyAnswer>>,
+        reauths: Mutex<Vec<ReauthPrompt>>,
+    }
+    impl Approver for PasskeyReauthAsk {
+        fn approve(&self, _: &Prompt) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn passkey(&self, _: &PasskeyPrompt) -> Result<PasskeyAnswer, String> {
+            self.answers
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "no window was expected".into())
+        }
+        fn reauth(&self, p: &ReauthPrompt) -> Result<UnlockMethod, String> {
+            self.reauths.lock().unwrap().push(p.clone());
+            Ok(pw())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d) = start_daemon(dir.path(), server::current_user(), Duration::from_secs(600));
+    let ask = Arc::new(PasskeyReauthAsk {
+        answers: Mutex::new(Vec::new()),
+        reauths: Mutex::new(Vec::new()),
+    });
+    d.lock().unwrap().set_approver(ask.clone());
+    let mut owner = C::new(&sock);
+    init(&mut owner);
+    owner.ok(Request::AddFido2Slot {
+        password: s(PW),
+        pin: None,
+        require_uv: false,
+        label: "blue key".into(),
+    });
+    let mut browser = C::new(&sock);
+    let Response::Paired { token } = browser.ok(Request::Pair {
+        client_name: "browser".into(),
+        scope: ClientScope::Autofill,
+        method: Some(pw()),
+    }) else {
+        panic!()
+    };
+    browser.token = Some(token);
+
+    // The passkey window for the creation.
+    ask.answers.lock().unwrap().push(PasskeyAnswer::Allow {
+        account: 0,
+        typed: None,
+    });
+    let Response::PasskeyMade { .. } = browser.ok(Request::PasskeyCreate {
+        origin: "https://example.com".into(),
+        rp_id: Some("example.com".into()),
+        challenge: vec![1; 32],
+        user_handle: b"handle-1".to_vec(),
+        user_name: "alex@example.com".into(),
+        user_display_name: "Alex".into(),
+        algorithms: vec![-257, -7],
+        exclude: vec![],
+        verification: UserVerification::Preferred,
+    }) else {
+        panic!()
+    };
+    let Response::Items(items) = owner.ok(Request::ListItems) else {
+        panic!()
+    };
+    let id = items[0].id;
+    owner.ok(Request::SetItemReauth { id, on: true });
+
+    let get = || Request::PasskeyGet {
+        origin: "https://example.com".into(),
+        rp_id: None,
+        challenge: vec![2; 32],
+        allow: vec![],
+        verification: UserVerification::Required,
+    };
+    // The passkey window, then the re-auth check, then the signature.
+    ask.answers.lock().unwrap().push(PasskeyAnswer::Allow {
+        account: 0,
+        typed: Some(s(PW)),
+    });
+    let Response::PasskeySigned { .. } = browser.ok(get()) else {
+        panic!()
+    };
+    assert_eq!(ask.reauths.lock().unwrap().len(), 1);
+    // The grant holds: the next sign-in only shows the passkey window.
+    ask.answers.lock().unwrap().push(PasskeyAnswer::Allow {
+        account: 0,
+        typed: Some(s(PW)),
+    });
+    let Response::PasskeySigned { .. } = browser.ok(get()) else {
+        panic!()
+    };
+    assert_eq!(ask.reauths.lock().unwrap().len(), 1);
+}
+
+/// With Windows Hello or Touch ID set up, the check offers it and the
+/// `Hello` method verifies in place.
+#[test]
+fn reauth_presence_factor_and_hello() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let allow = Arc::new(AtomicBool::new(true));
+    let asked = Arc::new(AtomicU32::new(0));
+    let mut hw = soft_hw();
+    hw.presence = Some(Arc::new(SoftPresence {
+        allow: allow.clone(),
+        asked: asked.clone(),
+    }));
+    // Answer with Hello instead of the password.
+    struct HelloAsk {
+        asked: Mutex<Vec<ReauthPrompt>>,
+    }
+    impl Approver for HelloAsk {
+        fn approve(&self, _: &Prompt) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn reauth(&self, p: &ReauthPrompt) -> Result<UnlockMethod, String> {
+            self.asked.lock().unwrap().push(p.clone());
+            Ok(UnlockMethod::Hello)
+        }
+    }
+    let hello = Arc::new(HelloAsk {
+        asked: Mutex::new(Vec::new()),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, d) = start_daemon_with(
+        dir.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+        hw,
+    );
+    d.lock().unwrap().set_approver(hello.clone());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::SetItemReauth { id, on: true });
+
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    let prompts = hello.asked.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0].factors,
+        vec![
+            ReauthFactor::Password,
+            ReauthFactor::Recovery,
+            ReauthFactor::Presence
+        ]
+    );
+    drop(prompts);
+    // Hello verified in place.
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // Declining fails the check.
+    allow.store(false, Ordering::SeqCst);
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    assert!(c.err(Request::GetItem { id }).contains("Hello"));
+}
+
+/// The mark is set only through `SetItemReauth`: listings and details carry
+/// it (the mobile app reads the same IPC), and a `PutItem` cannot touch the
+/// reserved field behind it.
+#[test]
+fn reauth_toggle_and_reserved_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _d, ask) = reauth_daemon(dir.path());
+    let mut c = C::new(&sock);
+    init(&mut c);
+    let id = put(&mut c, None, "Bank");
+
+    // Unmarked: no check, and the summary says so.
+    let Response::Items(items) = c.ok(Request::ListItems) else {
+        panic!()
+    };
+    assert!(!items[0].reauth);
+    let Response::Item { item, .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert!(!item.reauth());
+    assert!(ask.asked.lock().unwrap().is_empty());
+
+    // A `PutItem` cannot set or clear the mark: the reserved field is the
+    // daemon's own.
+    let mut edited = item.clone();
+    edited.fields.push(vault_core::item::CustomField {
+        name: vault_core::item::REAUTH_FIELD.into(),
+        value: "1".into(),
+        kind: vault_core::item::FieldKind::Text,
+    });
+    c.ok(Request::PutItem {
+        id: Some(id),
+        item: edited,
+    });
+    let Response::Items(items) = c.ok(Request::ListItems) else {
+        panic!()
+    };
+    assert!(!items[0].reauth);
+
+    // The toggle sets it: the summary shows it, the detail hides the
+    // reserved field, and releases now check.
+    c.ok(Request::SetItemReauth { id, on: true });
+    let Response::Items(items) = c.ok(Request::ListItems) else {
+        panic!()
+    };
+    assert!(items[0].reauth);
+    let Response::Item { item, .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert!(
+        !item
+            .fields
+            .iter()
+            .any(|f| f.name == vault_core::item::REAUTH_FIELD)
+    );
+    assert_eq!(ask.asked.lock().unwrap().len(), 1);
+
+    // Clearing it asks once more; then releases no longer check.
+    c.ok(Request::SetItemReauth { id, on: false });
+    let Response::Items(items) = c.ok(Request::ListItems) else {
+        panic!()
+    };
+    assert!(!items[0].reauth);
+    let Response::Item { .. } = c.ok(Request::GetItem { id }) else {
+        panic!()
+    };
+    assert_eq!(ask.asked.lock().unwrap().len(), 2);
 }

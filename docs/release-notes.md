@@ -14,6 +14,23 @@ to work yet.
 
 ## Unreleased
 
+### Ask again before releasing secrets
+
+- Items can now carry an **Ask again** mark. With the mark on, every path
+  that releases the item's secrets asks for a fresh check first, even while
+  the vault is open: showing or filling it, its TOTP code, its password
+  history, exporting its key, signing or decrypting with its OpenPGP keys,
+  using it as a passkey, sending it, listing or reading it through the
+  Secret Service, and signing with the SSH agent. A check lasts 60 seconds;
+  within that window the item's secrets are released without asking. The
+  check offers the factors your machine has: Windows Hello, Touch ID, a
+  FIDO2 security key, a TPM, or the master password (with a recovery code
+  as a fallback).
+- Turn the mark on from the item's page in the desktop app, or with
+  `vault item reauth ID on|off`. `vault item reauth` lists the ID with
+  `vault list`.
+- Not built yet: sealed items (an extra key per item, the next slice).
+
 ### Send from the desktop app
 
 - An item now has **Send…**: a one-time encrypted link for one field, the
