@@ -20,6 +20,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::client::{Backend, Failure, Paths, Phone, SystemPhone, Work};
 use crate::theme::{self, Icon};
 
+mod activity;
 mod cloud;
 mod codes;
 mod keys;
@@ -228,6 +229,10 @@ enum Op {
     ListTrash,
     /// Restore, delete for good, or empty (the notice says which).
     TrashAction(&'static str),
+    /// Every device's activity log (ActivityAll).
+    ActivityAll,
+    /// The activity log's privacy settings (read or saved).
+    ActivitySettings,
 }
 
 /// Which screen is showing.
@@ -260,6 +265,8 @@ pub enum View {
     Apps,
     /// Deleted items, kept 30 days.
     Trash,
+    /// Every device's signed activity log.
+    Activity,
 }
 
 /// Which items the list shows.
@@ -811,6 +818,7 @@ pub struct App {
     sync_path: String,
     cloud: cloud::CloudPage,
     sharing: sharing::SharingPage,
+    activity: activity::ActivityPage,
     /// Programs allowed to use app passwords, from the last listing.
     app_approvals: Vec<vault_ipc::AppApproval>,
     /// Items in the trash, from the last listing.
@@ -885,6 +893,7 @@ impl App {
             sync_path: String::new(),
             cloud: cloud::CloudPage::default(),
             sharing: sharing::SharingPage::default(),
+            activity: activity::ActivityPage::default(),
             app_approvals: Vec::new(),
             trash: Vec::new(),
             quick_hours: None,
@@ -965,6 +974,7 @@ impl App {
         self.pending_copy = None;
         self.cloud.wipe();
         self.sharing.wipe();
+        self.activity.wipe();
         self.clear_clipboard();
     }
 
@@ -1235,6 +1245,7 @@ impl App {
             }
             (Op::AppApprovals, Response::AppApprovals(list)) => self.app_approvals = list,
             (Op::ListTrash, Response::Trash(list)) => self.trash = list,
+            (op @ (Op::ActivityAll | Op::ActivitySettings), r) => self.on_activity_result(op, r),
             (Op::TrashAction(what), Response::Ok) => {
                 self.notice = Some(what.into());
                 self.send(Op::ListTrash, Request::ListTrash);
@@ -2194,6 +2205,14 @@ impl App {
                     });
                 });
             }
+            View::Activity => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.activity_page(ui);
+                    });
+                });
+            }
         }
         if self.palette.is_some() {
             self.palette(ui);
@@ -2216,6 +2235,9 @@ impl App {
         }
         if v == View::Trash {
             self.send(Op::ListTrash, Request::ListTrash);
+        }
+        if v == View::Activity {
+            self.activity_refresh();
         }
         if v == View::Sync {
             self.cloud_refresh();
@@ -2533,6 +2555,7 @@ impl App {
                     (View::Pgp, Icon::Mail, "Encrypt and sign"),
                     (View::Apps, Icon::Key, "App passwords"),
                     (View::Trash, Icon::Trash, "Trash"),
+                    (View::Activity, Icon::Clock, "Activity"),
                 ] {
                     if v == View::Apps && !cfg!(target_os = "linux") {
                         continue;

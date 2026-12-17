@@ -125,6 +125,9 @@ BACKUPS
   activity --all-devices       the synced, signed log of every device, with its chain status
   activity --export FILE       the signed log as JSON, for an investigation
   activity --verify FILE       check an exported log (chain, signatures, gaps)
+  activity --settings          the log's privacy settings
+  activity [--detail full|unlocks] [--keep 30|90|365]
+                               change them (synced to your other devices)
 
 SYNC                           keep one vault on several devices. Pick ONE way (`vault sync` explains):
   1. A FOLDER                  you already use OneDrive, Google Drive, Dropbox or Syncthing
@@ -1465,6 +1468,57 @@ fn main() {
             }
         }
         "devices" => devices(rest),
+        "activity"
+            if rest.iter().any(|a| a == "--settings")
+                || flag_value(rest, "--detail").is_some()
+                || flag_value(rest, "--keep").is_some() =>
+        {
+            let mut c = Client::connect();
+            let Response::ActivitySettings {
+                full_detail,
+                keep_days,
+            } = c.call(Request::ActivitySettings)
+            else {
+                die("unexpected response")
+            };
+            let detail = match flag_value(rest, "--detail").as_deref() {
+                None => full_detail,
+                Some("full") => true,
+                Some("unlocks") => false,
+                Some(_) => die("--detail is full or unlocks"),
+            };
+            let keep = match flag_value(rest, "--keep") {
+                None => keep_days,
+                Some(k) => k
+                    .parse()
+                    .ok()
+                    .filter(|k| vault_core::actlog::KEEP_CHOICES.contains(k))
+                    .unwrap_or_else(|| die("--keep is 30, 90 or 365 (days)")),
+            };
+            let (full_detail, keep_days) = if (detail, keep) != (full_detail, keep_days) {
+                let Response::ActivitySettings {
+                    full_detail,
+                    keep_days,
+                } = c.call(Request::SetActivitySettings {
+                    full_detail: detail,
+                    keep_days: keep,
+                })
+                else {
+                    die("unexpected response")
+                };
+                (full_detail, keep_days)
+            } else {
+                (full_detail, keep_days)
+            };
+            println!(
+                "detail: {}\nkeep:   {keep_days} days",
+                if full_detail {
+                    "full (item events, with the item)"
+                } else {
+                    "unlocks only (no item events, no items named)"
+                }
+            );
+        }
         "activity" if flag_value(rest, "--verify").is_some() => {
             verify_activity(&flag_value(rest, "--verify").unwrap_or_default());
         }
@@ -1485,8 +1539,12 @@ fn main() {
             let mut lines: Vec<(u64, u64, String, &vault_ipc::LogLine)> = Vec::new();
             for d in &devices {
                 println!(
-                    "device {:016x}{}: {}",
+                    "device {:016x}{}{}: {}",
                     d.device_id,
+                    d.name
+                        .as_ref()
+                        .map(|n| format!(" \"{n}\""))
+                        .unwrap_or_default(),
                     if d.own { " (this one)" } else { "" },
                     d.status
                 );
@@ -1502,12 +1560,17 @@ fn main() {
                     (None, None) => String::new(),
                 };
                 println!(
-                    "{}  {:08x}  {:<22} {}{}{}",
+                    "{}  {:08x}  {:<22} {}{}{}{}",
                     utc(e.time),
                     dev & 0xffff_ffff,
                     e.event,
                     e.client,
                     what,
+                    if e.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{}]", e.detail)
+                    },
                     if e.ok { "" } else { "  (failed)" }
                 );
             }
@@ -2477,6 +2540,13 @@ fn verify_activity(file: &str) {
         } else if !r.gaps.is_empty() {
             bad = true;
             format!("gap (seq {:?})", r.gaps)
+        } else if !r.foreign.is_empty() {
+            bad = true;
+            format!(
+                "unverified (segments {:?} signed by another key), {} entries checked",
+                r.foreign,
+                r.entries.len()
+            )
         } else {
             format!("intact, {} entries", r.entries.len())
         };
