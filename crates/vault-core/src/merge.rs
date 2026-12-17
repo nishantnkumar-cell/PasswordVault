@@ -3,12 +3,14 @@
 use sha2::{Digest, Sha256};
 
 use crate::Error;
+use crate::registry;
+use crate::revocation;
 use crate::clock::{Clock, Order};
 use crate::crypto;
 use crate::format::{self, MAX_SLOTS, SlotId};
 use crate::rng::{self, SecureRandom};
 use crate::secret::Key;
-use crate::vault::{ItemId, ItemRecord, Vault, item_data_aad, item_key_aad, to_key};
+use crate::vault::{ItemId, ItemRecord, Setting, Vault, item_data_aad, item_key_aad, to_key};
 
 /// What the caller knows about item data, which this crate treats as opaque.
 pub trait Resolve {
@@ -90,7 +92,65 @@ struct Shape {
     key_epoch: u64,
 }
 
+/// What a signed setting says, for merging: whether it verifies, its epoch,
+/// and (registry records) when its device was last seen.
+fn signed_content(v: &Vault, name: &str, value: &[u8]) -> (bool, u64, u64) {
+    if name.starts_with(registry::SETTING_PREFIX) {
+        return match registry::DeviceRecord::open(name, value) {
+            Ok(r) => (true, r.key_epoch, r.last_seen),
+            Err(_) => (false, 0, 0),
+        };
+    }
+    let Some((kind, _, signer)) = revocation::parse_name(name) else {
+        return (false, 0, 0);
+    };
+    let Some(key) = v
+        .settings
+        .get(&registry::setting_name(signer))
+        .and_then(|s| registry::DeviceRecord::open(&s.name, &s.value).ok())
+        .map(|r| r.device_pub)
+    else {
+        return (false, 0, 0);
+    };
+    let epoch = match kind {
+        revocation::Kind::Revocation => {
+            revocation::DeviceRevocation::open(name, value, &key).map(|r| r.epoch)
+        }
+        revocation::Kind::Decision => {
+            revocation::DeviceDecision::open(name, value, &key).map(|d| d.epoch)
+        }
+    };
+    match epoch {
+        Ok(e) => (true, e, 0),
+        Err(_) => (false, 0, 0),
+    }
+}
+
 impl Vault {
+    /// Merge order of two values of a registry, revocation or decision
+    /// setting (`None` for any other setting). The stamp is not
+    /// authenticated, so these merge by what they say: a record that
+    /// verifies beats one that does not (and a removal, which never
+    /// verifies), then the higher epoch, then (registry) the later
+    /// last-seen; only between equals does the stamp decide. A copy from
+    /// someone holding the vault key can so not take a revocation away.
+    fn signed_rank(
+        &self,
+        name: &str,
+        theirs: &Setting,
+        mine: &Setting,
+    ) -> Option<std::cmp::Ordering> {
+        let signed = name.starts_with(registry::SETTING_PREFIX)
+            || name.starts_with(revocation::REVOKED_PREFIX)
+            || name.starts_with(revocation::DECISION_PREFIX);
+        if !signed {
+            return None;
+        }
+        let t = signed_content(self, name, &theirs.value);
+        let m = signed_content(self, name, &mine.value);
+        Some(t.cmp(&m).then_with(|| theirs.rank().cmp(&mine.rank())))
+    }
+
     fn clock(&self, id: &ItemId) -> Clock {
         self.clocks.get(id).cloned().unwrap_or_default()
     }
@@ -423,11 +483,24 @@ impl Vault {
         }
         report.deleted = deleted.len();
 
-        for (name, theirs) in &other.settings {
-            let newer = self
-                .settings
-                .get(name)
-                .is_none_or(|mine| theirs.rank() > mine.rank());
+        // Registry records first: the revocation and decision records below
+        // are checked against the merged registry.
+        let (signed, plain): (Vec<_>, Vec<_>) = other
+            .settings
+            .iter()
+            .partition(|(n, _)| n.starts_with(registry::SETTING_PREFIX));
+        let (signed2, plain): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(n, _)| {
+            n.starts_with(revocation::REVOKED_PREFIX) || n.starts_with(revocation::DECISION_PREFIX)
+        });
+        for (name, theirs) in signed.into_iter().chain(signed2).chain(plain) {
+            let newer = match self.settings.get(name) {
+                None => true,
+                Some(mine) if mine.value == theirs.value => theirs.rank() > mine.rank(),
+                Some(mine) => match self.signed_rank(name, theirs, mine) {
+                    Some(o) => o == std::cmp::Ordering::Greater,
+                    None => theirs.rank() > mine.rank(),
+                },
+            };
             if newer {
                 self.settings.insert(name.clone(), theirs.clone());
                 report.settings_updated += 1;

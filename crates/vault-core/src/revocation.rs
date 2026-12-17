@@ -4,6 +4,8 @@
 //! key, and the one deterministic way every device turns them into each
 //! device's state.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -15,12 +17,26 @@ use crate::identity::SignContext;
 pub const REVOKED_PREFIX: &str = "device-revoked/";
 /// Prefix of every decision setting name.
 pub const DECISION_PREFIX: &str = "device-decision/";
-/// Records kept per target by [`Ledger::prunable`] (design 3.3).
-pub const KEEP_PER_TARGET: usize = 4;
+/// Highest epoch a record may carry; a record above it is refused. It
+/// bounds nothing on its own (a device can still sign a record at exactly
+/// this epoch): what stops such a record from blocking a revoke is that the
+/// epoch of a revoke of device T is counted without T's own records
+/// ([`Analysis::next_epoch`]), and that records a device signs after it was
+/// revoked are ignored ([`Ledger::analyze`]).
+pub const MAX_EPOCH: u64 = u32::MAX as u64;
 /// Most `(revoker, epoch)` pairs a decision may settle.
 pub const MAX_SETTLES: usize = 64;
-/// Most records a reader takes in.
-pub const MAX_RECORDS: usize = 1024;
+/// Most records a reader verifies per signer; a signer with more is
+/// flooding, its records are not read and every device they name is
+/// treated as disputed (never as active).
+pub const MAX_PER_SIGNER: usize = 256;
+
+/// Records kept per target by [`Ledger::prunable`] (design 3.3).
+pub const KEEP_PER_TARGET: usize = 4;
+
+/// Targets [`Ledger::prunable`] tries per call; the rest wait for the next
+/// write, so that pruning stays cheap however many records there are.
+pub const PRUNE_TARGETS: usize = 32;
 
 /// Why a device was revoked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +220,7 @@ fn open_signed(value: &[u8]) -> Result<Signed, Error> {
 
 impl DeviceRevocation {
     fn check(&self) -> Result<(), Error> {
-        if self.target == self.revoker {
+        if self.target == self.revoker || self.epoch > MAX_EPOCH {
             return Err(Error::Malformed);
         }
         Ok(())
@@ -264,7 +280,7 @@ impl DeviceRevocation {
 
 impl DeviceDecision {
     fn check(&self) -> Result<(), Error> {
-        if self.settles.len() > MAX_SETTLES {
+        if self.settles.len() > MAX_SETTLES || self.epoch > MAX_EPOCH {
             return Err(Error::Malformed);
         }
         Ok(())
@@ -335,8 +351,9 @@ pub enum State {
     RevokedUnsettled,
     /// Revoked and settled by a decision.
     SettledRevoked,
-    /// In a mutual or cyclic revocation, a dispute record, or decisions that
-    /// disagree: nothing automatic happens until the person resolves it.
+    /// In a mutual or cyclic revocation, a dispute record, decisions that
+    /// disagree, or named by a signer whose records could not all be read:
+    /// nothing automatic happens until the person resolves it.
     Disputed,
 }
 
@@ -347,76 +364,322 @@ impl State {
     }
 }
 
-/// Every verified revocation and decision, and what they add up to.
+/// Every verified revocation and decision, as read.
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
     /// Revocation records.
     pub revocations: Vec<DeviceRevocation>,
     /// Decision records.
     pub decisions: Vec<DeviceDecision>,
+    /// Signers with more than [`MAX_PER_SIGNER`] records, none of which
+    /// were read, with the devices their records' names mention (the
+    /// signer too). Until a decision revokes the signer, each of these
+    /// devices is disputed unless a decision revokes it: never active.
+    pub flooded: BTreeMap<u64, BTreeSet<u64>>,
 }
 
-impl Ledger {
+/// The records taken in, indexed by device.
+#[derive(Default)]
+struct Index {
+    revs: Vec<DeviceRevocation>,
+    decs: Vec<DeviceDecision>,
+    rev_of: BTreeMap<u64, Vec<usize>>,
+    rev_by: BTreeMap<u64, Vec<usize>>,
+    dec_of: BTreeMap<u64, Vec<usize>>,
+}
+
+impl Index {
+    fn add_rev(&mut self, r: DeviceRevocation) {
+        let i = self.revs.len();
+        self.rev_of.entry(r.target).or_default().push(i);
+        self.rev_by.entry(r.revoker).or_default().push(i);
+        self.revs.push(r);
+    }
+
+    fn add_dec(&mut self, d: DeviceDecision) {
+        let i = self.decs.len();
+        self.dec_of.entry(d.target).or_default().push(i);
+        self.decs.push(d);
+    }
+
+    fn of(&self, t: u64) -> impl Iterator<Item = &DeviceRevocation> {
+        self.rev_of
+            .get(&t)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.revs[i])
+    }
+
+    fn by(&self, t: u64) -> impl Iterator<Item = &DeviceRevocation> {
+        self.rev_by
+            .get(&t)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.revs[i])
+    }
+
     /// The highest-epoch decisions about `t`, with their epoch.
     fn top(&self, t: u64) -> Option<(u64, Vec<&DeviceDecision>)> {
-        let m = self
-            .decisions
+        let ds: Vec<&DeviceDecision> = self
+            .dec_of
+            .get(&t)?
             .iter()
-            .filter(|d| d.target == t)
-            .map(|d| d.epoch)
-            .max()?;
-        Some((
-            m,
-            self.decisions
-                .iter()
-                .filter(|d| d.target == t && d.epoch == m)
-                .collect(),
-        ))
+            .map(|&i| &self.decs[i])
+            .collect();
+        let m = ds.iter().map(|d| d.epoch).max()?;
+        Some((m, ds.into_iter().filter(|d| d.epoch == m).collect()))
     }
 
     /// What decides `t`, if a decision does: the highest-epoch decisions all
     /// agree, and no revocation of `t` or by `t` that they do not settle has
-    /// the same or a higher epoch. (Design 4.5 step 1 says "higher"; a record
-    /// at the same epoch that the decision does not list was written
-    /// concurrently without seeing it, which the design treats as a dispute.)
+    /// the same or a higher epoch. (Design 4.5 step 1 says "higher"; a
+    /// record at the same epoch that the decision does not list was written
+    /// concurrently without seeing it, which the design treats as a
+    /// dispute.)
     fn holds(&self, t: u64) -> Option<Verdict> {
         let (m, top) = self.top(t)?;
         let v = top[0].verdict;
         if top.iter().any(|d| d.verdict != v) {
             return None;
         }
-        let undermined = self.revocations.iter().any(|r| {
-            (r.target == t || r.revoker == t)
-                && r.epoch >= m
-                && !top
-                    .iter()
-                    .any(|d| d.settles.contains(&(r.revoker, r.epoch)))
+        let undermined = self.of(t).chain(self.by(t)).any(|r| {
+            r.epoch >= m && !top.iter().any(|d| d.settles.contains(&(r.revoker, r.epoch)))
         });
         (!undermined).then_some(v)
     }
 
-    /// Whether revocation `r` still counts: no decision about its target
-    /// holds.
+    fn disagree(&self, t: u64) -> bool {
+        self.top(t)
+            .is_some_and(|(_, top)| top.iter().any(|d| d.verdict != top[0].verdict))
+    }
+}
+
+/// What the records add up to: computed once ([`Ledger::analyze`]), then
+/// asked about each device.
+pub struct Analysis {
+    index: Index,
+    holds: BTreeMap<u64, Verdict>,
+    /// Devices named by a live revocation.
+    live_targets: BTreeSet<u64>,
+    tainted: BTreeSet<u64>,
+    ignored: Vec<(Kind, u64, u64)>,
+    /// `(signer, epoch)` of every record, ignored ones too.
+    signed: BTreeSet<(u64, u64)>,
+}
+
+impl Ledger {
+    /// Take the records in, oldest epoch first. A decision about its own
+    /// decider is ignored, and so is every record a device signed at a
+    /// higher epoch than the one at which a decision revoked it (as the
+    /// records up to then stand): once revoked, a device cannot answer with
+    /// records of its own, however high their epoch, until a later decision
+    /// keeps it. Records at the same epoch were written without seeing each
+    /// other and are all taken in.
+    pub fn analyze(&self) -> Analysis {
+        let mut epochs: Vec<u64> = self
+            .revocations
+            .iter()
+            .map(|r| r.epoch)
+            .chain(self.decisions.iter().map(|d| d.epoch))
+            .collect();
+        epochs.sort_unstable();
+        epochs.dedup();
+        let mut revs: BTreeMap<u64, Vec<&DeviceRevocation>> = BTreeMap::new();
+        for r in &self.revocations {
+            revs.entry(r.epoch).or_default().push(r);
+        }
+        let mut decs: BTreeMap<u64, Vec<&DeviceDecision>> = BTreeMap::new();
+        let mut ignored = Vec::new();
+        for d in &self.decisions {
+            if d.decider == d.target {
+                ignored.push((Kind::Decision, d.target, d.decider));
+            } else {
+                decs.entry(d.epoch).or_default().push(d);
+            }
+        }
+        let mut index = Index::default();
+        let mut revoked: BTreeSet<u64> = BTreeSet::new();
+        for e in epochs {
+            let mut touched = BTreeSet::new();
+            for r in revs.remove(&e).unwrap_or_default() {
+                if revoked.contains(&r.revoker) {
+                    ignored.push((Kind::Revocation, r.target, r.revoker));
+                } else {
+                    touched.insert(r.target);
+                    touched.insert(r.revoker);
+                    index.add_rev(r.clone());
+                }
+            }
+            for d in decs.remove(&e).unwrap_or_default() {
+                if revoked.contains(&d.decider) {
+                    ignored.push((Kind::Decision, d.target, d.decider));
+                } else {
+                    touched.insert(d.target);
+                    index.add_dec(d.clone());
+                }
+            }
+            for t in touched {
+                if index.holds(t) == Some(Verdict::Revoke) {
+                    revoked.insert(t);
+                } else {
+                    revoked.remove(&t);
+                }
+            }
+        }
+        let devices: BTreeSet<u64> = index
+            .rev_of
+            .keys()
+            .chain(index.rev_by.keys())
+            .chain(index.dec_of.keys())
+            .copied()
+            .collect();
+        let holds: BTreeMap<u64, Verdict> = devices
+            .iter()
+            .filter_map(|&t| index.holds(t).map(|v| (t, v)))
+            .collect();
+        let live_targets = index
+            .revs
+            .iter()
+            .filter(|r| !holds.contains_key(&r.target))
+            .map(|r| r.target)
+            .collect();
+        let tainted = self
+            .flooded
+            .iter()
+            .filter(|(s, _)| holds.get(s) != Some(&Verdict::Revoke))
+            .flat_map(|(s, named)| named.iter().copied().chain([*s]))
+            .collect();
+        let signed = self
+            .revocations
+            .iter()
+            .map(|r| (r.revoker, r.epoch))
+            .chain(self.decisions.iter().map(|d| (d.decider, d.epoch)))
+            .collect();
+        Analysis {
+            index,
+            holds,
+            live_targets,
+            tainted,
+            ignored,
+            signed,
+        }
+    }
+
+    /// Every device a record names.
+    pub fn devices(&self) -> BTreeSet<u64> {
+        self.revocations
+            .iter()
+            .flat_map(|r| [r.target, r.revoker])
+            .chain(self.decisions.iter().flat_map(|d| [d.target, d.decider]))
+            .chain(
+                self.flooded
+                    .iter()
+                    .flat_map(|(s, n)| n.iter().copied().chain([*s])),
+            )
+            .collect()
+    }
+
+    fn outcome(&self, devices: &BTreeSet<u64>) -> (Vec<State>, Vec<(Kind, u64, u64)>) {
+        let a = self.analyze();
+        let mut ignored = a.ignored.clone();
+        ignored.sort_unstable_by_key(|&(k, t, s)| (k == Kind::Decision, t, s));
+        (devices.iter().map(|&d| a.state(d)).collect(), ignored)
+    }
+
+    /// Setting names of records that can be deleted (design 3.3): beyond
+    /// the newest [`KEEP_PER_TARGET`] records of a target, removed a target
+    /// at a time and only where no device's state, and no record's being
+    /// ignored, changes. At most [`PRUNE_TARGETS`] targets per call, each
+    /// one [`Ledger::analyze`].
+    pub fn prunable(&self) -> Vec<String> {
+        let devices = self.devices();
+        let mut work = self.clone();
+        let want = work.outcome(&devices);
+        let mut out = Vec::new();
+        let mut per: BTreeMap<u64, Vec<(u64, Kind, u64)>> = BTreeMap::new();
+        for r in &self.revocations {
+            per.entry(r.target)
+                .or_default()
+                .push((r.epoch, Kind::Revocation, r.revoker));
+        }
+        for d in &self.decisions {
+            per.entry(d.target)
+                .or_default()
+                .push((d.epoch, Kind::Decision, d.decider));
+        }
+        for (t, mut recs) in per
+            .into_iter()
+            .filter(|(_, r)| r.len() > KEEP_PER_TARGET)
+            .take(PRUNE_TARGETS)
+        {
+            recs.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+            let gone: Vec<(Kind, u64)> = recs
+                .into_iter()
+                .skip(KEEP_PER_TARGET)
+                .map(|(_, k, s)| (k, s))
+                .collect();
+            let mut trial = work.clone();
+            trial
+                .revocations
+                .retain(|r| !(r.target == t && gone.contains(&(Kind::Revocation, r.revoker))));
+            trial
+                .decisions
+                .retain(|d| !(d.target == t && gone.contains(&(Kind::Decision, d.decider))));
+            if trial.outcome(&devices) == want {
+                work = trial;
+                out.extend(gone.into_iter().map(|(k, s)| match k {
+                    Kind::Revocation => revocation_name(t, s),
+                    Kind::Decision => decision_name(t, s),
+                }));
+            }
+        }
+        out
+    }
+
+    /// Device `t`'s state (a whole [`Ledger::analyze`]; ask the analysis for
+    /// many devices).
+    pub fn state(&self, t: u64) -> State {
+        self.analyze().state(t)
+    }
+}
+
+impl Analysis {
+    /// What a holding decision says about `t`, if one does.
+    pub fn holds(&self, t: u64) -> Option<Verdict> {
+        self.holds.get(&t).copied()
+    }
+
     fn live(&self, r: &DeviceRevocation) -> bool {
-        self.holds(r.target).is_none()
+        !self.holds.contains_key(&r.target)
     }
 
     /// A revocation is contested when it is a dispute record, or its revoker
     /// is itself named by a live revocation or revoked by a decision.
     fn contested(&self, r: &DeviceRevocation) -> bool {
         r.reason == Reason::Dispute
-            || self
-                .revocations
-                .iter()
-                .any(|q| q.target == r.revoker && self.live(q))
+            || self.live_targets.contains(&r.revoker)
             || self.holds(r.revoker) == Some(Verdict::Revoke)
+    }
+
+    /// A decision about `t` made by a device that a decision at the same
+    /// epoch revokes: they were written without seeing each other (or one
+    /// answers the other at its epoch), which is a dispute.
+    fn mutual(&self, t: u64) -> bool {
+        let Some((m, top)) = self.index.top(t) else {
+            return false;
+        };
+        top.iter().any(|d| {
+            self.holds(d.decider) == Some(Verdict::Revoke)
+                && self.index.top(d.decider).is_some_and(|(e, _)| e == m)
+        })
     }
 
     /// Device `t`'s state.
     pub fn state(&self, t: u64) -> State {
-        if let Some((_, top)) = self.top(t)
-            && top.iter().any(|d| d.verdict != top[0].verdict)
-        {
+        if self.tainted.contains(&t) && self.holds(t) != Some(Verdict::Revoke) {
+            return State::Disputed;
+        }
+        if self.index.disagree(t) || self.mutual(t) {
             return State::Disputed;
         }
         match self.holds(t) {
@@ -424,110 +687,134 @@ impl Ledger {
             Some(Verdict::Revoke) => return State::SettledRevoked,
             None => {}
         }
-        let live = |r: &&DeviceRevocation| self.live(r);
         if self
-            .revocations
-            .iter()
-            .filter(|r| r.target == t || r.revoker == t)
-            .filter(live)
-            .any(|r| self.contested(r))
+            .index
+            .of(t)
+            .chain(self.index.by(t))
+            .any(|r| self.live(r) && self.contested(r))
         {
             return State::Disputed;
         }
-        if self
-            .revocations
-            .iter()
-            .filter(|r| r.target == t)
-            .any(|r| self.live(r))
-        {
+        if self.live_targets.contains(&t) {
             return State::RevokedUnsettled;
         }
         State::Active
     }
 
-    /// The epoch for a new record: one more than every record's. `None`
-    /// when that would overflow.
-    pub fn next_epoch(&self) -> Option<u64> {
-        self.revocations
+    /// The epoch for a new record about the devices in `about`: one more
+    /// than every record taken in, leaving out the records those devices
+    /// signed themselves (so that a device about to be revoked cannot block
+    /// it with a record at [`MAX_EPOCH`]; its later records are then ignored
+    /// anyway). `None` above [`MAX_EPOCH`].
+    pub fn next_epoch(&self, about: &[u64]) -> Option<u64> {
+        let n = self
+            .index
+            .revs
             .iter()
+            .filter(|r| !about.contains(&r.revoker))
             .map(|r| r.epoch)
-            .chain(self.decisions.iter().map(|d| d.epoch))
+            .chain(
+                self.index
+                    .decs
+                    .iter()
+                    .filter(|d| !about.contains(&d.decider))
+                    .map(|d| d.epoch),
+            )
             .max()
             .unwrap_or(0)
-            .checked_add(1)
+            .checked_add(1)?;
+        (n <= MAX_EPOCH).then_some(n)
     }
 
-    /// Design 4.2 step 2: whether `me` must write a dispute record instead
-    /// of revoking `target`: a live revocation names `me`, or `target` has
-    /// revoked `me` at any time.
-    pub fn contests(&self, me: u64, target: u64) -> bool {
-        self.revocations
-            .iter()
-            .any(|r| r.target == me && (r.revoker == target || self.live(r)))
+    /// An epoch for new records about the devices in `about`: from
+    /// [`Analysis::next_epoch`] up, skipping every epoch at which one of
+    /// them signed a record (even an ignored one), so that none of their
+    /// records is read together with the new ones.
+    pub fn fresh_epoch(&self, about: &[u64]) -> Option<u64> {
+        let mut e = self.next_epoch(about)?;
+        while about.iter().any(|s| self.signed.contains(&(*s, e))) {
+            e = e.checked_add(1).filter(|e| *e <= MAX_EPOCH)?;
+        }
+        Some(e)
     }
 
-    /// The revocation records of `t` that the decisions about it would
-    /// settle: every one not already settled by a holding decision.
-    pub fn unsettled_of(&self, t: u64) -> Vec<(u64, u64)> {
-        self.revocations
+    /// The devices whose records reach `epoch` or above, other than those
+    /// in `about`: what stops [`Analysis::next_epoch`].
+    pub fn high_signers(&self, about: &[u64]) -> BTreeSet<u64> {
+        let top = self
+            .index
+            .revs
             .iter()
-            .filter(|r| r.target == t && self.live(r))
+            .filter(|r| !about.contains(&r.revoker))
+            .map(|r| (r.revoker, r.epoch))
+            .chain(
+                self.index
+                    .decs
+                    .iter()
+                    .filter(|d| !about.contains(&d.decider))
+                    .map(|d| (d.decider, d.epoch)),
+            )
+            .map(|(_, e)| e)
+            .max()
+            .unwrap_or(0);
+        self.index
+            .revs
+            .iter()
+            .map(|r| (r.revoker, r.epoch))
+            .chain(self.index.decs.iter().map(|d| (d.decider, d.epoch)))
+            .filter(|(s, e)| *e == top && !about.contains(s))
+            .map(|(s, _)| s)
+            .collect()
+    }
+
+    /// Whether `by`'s `verdict` about `target` is among the newest
+    /// decisions about it.
+    pub fn on_top(&self, target: u64, by: u64, verdict: Verdict) -> bool {
+        self.index
+            .top(target)
+            .is_some_and(|(_, top)| top.iter().any(|d| d.decider == by && d.verdict == verdict))
+    }
+
+    /// Every revocation taken in that names `t` as target or revoker,
+    /// `(revoker, epoch)`: what a decision about `t` settles.
+    pub fn records_about(&self, t: u64) -> Vec<(u64, u64)> {
+        self.index
+            .of(t)
+            .chain(self.index.by(t))
             .map(|r| (r.revoker, r.epoch))
             .collect()
     }
 
-    fn devices(&self) -> std::collections::BTreeSet<u64> {
-        self.revocations
-            .iter()
-            .flat_map(|r| [r.target, r.revoker])
-            .chain(self.decisions.iter().flat_map(|d| [d.target, d.decider]))
+    /// Design 4.2 step 2: whether `me` must write a dispute record instead
+    /// of revoking `target`: a live revocation names `me` (`target`'s or
+    /// anyone else's).
+    pub fn contests(&self, me: u64, _target: u64) -> bool {
+        self.index.of(me).any(|r| self.live(r))
+    }
+
+    /// The live revocation records of `t`, `(revoker, epoch)`: what a
+    /// decision about it settles.
+    pub fn unsettled_of(&self, t: u64) -> Vec<(u64, u64)> {
+        self.index
+            .of(t)
+            .filter(|r| self.live(r))
+            .map(|r| (r.revoker, r.epoch))
             .collect()
     }
 
-    /// Setting names that may be deleted: beyond the newest
-    /// [`KEEP_PER_TARGET`] records of a target, and only where deleting them
-    /// changes no device's state (so the deciding records always stay).
-    pub fn prunable(&self) -> Vec<String> {
-        let mut work = self.clone();
-        let mut out = Vec::new();
-        let targets: Vec<u64> = self.devices().into_iter().collect();
-        for t in targets {
-            // (epoch, kind, signer), newest first.
-            let mut recs: Vec<(u64, Kind, u64)> = work
-                .revocations
-                .iter()
-                .filter(|r| r.target == t)
-                .map(|r| (r.epoch, Kind::Revocation, r.revoker))
-                .chain(
-                    work.decisions
-                        .iter()
-                        .filter(|d| d.target == t)
-                        .map(|d| (d.epoch, Kind::Decision, d.decider)),
-                )
-                .collect();
-            recs.sort_by_key(|a| std::cmp::Reverse(a.0));
-            for (_, kind, signer) in recs.into_iter().skip(KEEP_PER_TARGET) {
-                let before: Vec<State> = work.devices().iter().map(|&d| work.state(d)).collect();
-                let mut trial = work.clone();
-                match kind {
-                    Kind::Revocation => trial
-                        .revocations
-                        .retain(|r| !(r.target == t && r.revoker == signer)),
-                    Kind::Decision => trial
-                        .decisions
-                        .retain(|d| !(d.target == t && d.decider == signer)),
-                }
-                let after: Vec<State> = work.devices().iter().map(|&d| trial.state(d)).collect();
-                if before == after {
-                    work = trial;
-                    out.push(match kind {
-                        Kind::Revocation => revocation_name(t, signer),
-                        Kind::Decision => decision_name(t, signer),
-                    });
-                }
-            }
-        }
-        out
+    /// Whether `by` has a decision about `target` that was taken in.
+    pub fn decided(&self, target: u64, by: u64, verdict: Verdict) -> bool {
+        self.index
+            .dec_of
+            .get(&target)
+            .into_iter()
+            .flatten()
+            .any(|&i| self.index.decs[i].decider == by && self.index.decs[i].verdict == verdict)
+    }
+
+    /// Records left out: `(kind, target, signer)`.
+    pub fn ignored(&self) -> &[(Kind, u64, u64)] {
+        &self.ignored
     }
 }
 

@@ -454,6 +454,83 @@ fn check_slot_proves_a_factor_without_changing_anything() {
     assert_eq!(v.generation(), gen_before);
 }
 
+/// Review blocker 2: a setting's stamp is not authenticated. A copy from a
+/// device that holds the vault key, with a revocation or a registry entry
+/// removed or replaced under the highest stamp, must not take them away;
+/// signed records merge by what they say (a valid one, then the higher
+/// epoch), and a write after the highest stamp must not overflow.
+#[test]
+fn signed_records_merge_by_content_not_by_stamp() {
+    use crate::device::{DeviceKey, StandbyKey};
+    use crate::registry::{DeviceRecord, Platform, setting_name};
+    use crate::revocation::{Auth, DeviceRevocation, Reason};
+    let mut rng = TestRng(0);
+    let (_, mut a, mut d) = two_devices(&mut rng);
+    let bk = DeviceKey::generate(&mut rng).unwrap();
+    let rec = DeviceRecord {
+        device_id: 2,
+        name: "B".into(),
+        platform: Platform::Linux,
+        created: 0,
+        device_pub: bk.public(),
+        standby_pub: StandbyKey::generate(&mut rng).unwrap().public(),
+        key_epoch: 0,
+        cloud_device: None,
+        local_slots: Vec::new(),
+        last_seen: 0,
+    };
+    let reg = setting_name(2);
+    let reg_value = rec.sign(&bk).unwrap();
+    a.set_setting(&reg, Some(&reg_value)).unwrap();
+    let rev = |epoch| DeviceRevocation {
+        target: 4,
+        target_fp: [4; 32],
+        target_standby_fp: [5; 32],
+        revoker: 2,
+        epoch,
+        at: 0,
+        reason: Reason::Lost,
+        auth: Auth::Hardware,
+    };
+    let name = rev(1).setting_name();
+    let value = rev(2).sign(&bk).unwrap();
+    a.set_setting(&name, Some(&value)).unwrap();
+    sync(&mut rng, &mut a, &mut d);
+    assert_eq!(d.setting(&name), Some(&value[..]));
+
+    // D removes the revocation and replaces the registry entry, both under
+    // the highest stamp; and files an older revocation under another name's
+    // stamp trick.
+    d.set_setting(&name, None).unwrap();
+    d.settings.get_mut(&name).unwrap().stamp = u64::MAX;
+    d.set_setting(&reg, Some(b"junk")).unwrap();
+    d.settings.get_mut(&reg).unwrap().stamp = u64::MAX;
+    a.merge(&mut rng, &d, &ByLength).unwrap();
+    assert_eq!(a.setting(&name), Some(&value[..]));
+    assert_eq!(a.setting(&reg), Some(&reg_value[..]));
+
+    // An older record does not replace a newer one, whatever its stamp; a
+    // newer one does.
+    let older = rev(1).sign(&bk).unwrap();
+    d.set_setting(&name, Some(&older)).unwrap();
+    d.settings.get_mut(&name).unwrap().stamp = u64::MAX;
+    a.merge(&mut rng, &d, &ByLength).unwrap();
+    assert_eq!(a.setting(&name), Some(&value[..]));
+    let newer = rev(3).sign(&bk).unwrap();
+    d.set_setting(&name, Some(&newer)).unwrap();
+    d.settings.get_mut(&name).unwrap().stamp = 0;
+    a.merge(&mut rng, &d, &ByLength).unwrap();
+    assert_eq!(a.setting(&name), Some(&newer[..]));
+    // Both copies end the same.
+    sync(&mut rng, &mut a, &mut d);
+    assert_eq!(a.setting(&name), d.setting(&name));
+    assert_eq!(a.setting(&reg), d.setting(&reg));
+
+    // A write after the highest stamp does not overflow.
+    a.settings.get_mut(&reg).unwrap().stamp = u64::MAX;
+    a.set_setting(&reg, Some(&reg_value)).unwrap();
+}
+
 /// device-management.md 9: a device's registry update and a revocation of
 /// it, made at the same time on two devices, merge in either order to a
 /// vault that holds both: they are separate settings.

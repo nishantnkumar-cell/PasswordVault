@@ -558,17 +558,36 @@ pub enum Request {
     /// old ones are deleted, so a failure never leaves the person without
     /// one); and the collections whose old accesses are now deleted
     /// (`replaced`).
+    /// `admin_replaced`: the server's admin key was replaced (step 9).
+    /// `ticket` is the one in the [`RevokePlan`]: it shows that this
+    /// device's user proved the password and a second factor for this
+    /// revoke since the vault was unlocked.
     DeviceRevokeServer {
         device: u64,
+        ticket: [u8; 32],
         own_removed: bool,
         stored: Vec<([u8; 16], CloudDevice)>,
         replaced: Vec<[u8; 16]>,
+        admin_replaced: bool,
     },
     /// The rest of the revoke in progress (steps 4 to 11): the vault key
     /// rotation with `keep` (proved again), owned collections re-keyed,
     /// items marked as exposed. Answered with [`Response::DeviceRevoked`].
     DeviceRevokeFinish {
         device: u64,
+        keep: Vec<(SlotId, UnlockMethod)>,
+    },
+    /// Give up the revoke in progress of `device`: only the note that it is
+    /// not finished goes; its records stay, and what was done stays done.
+    DeviceRevokeAbandon { device: u64 },
+    /// Resolve a dispute (device-management.md 4.5): `keep` proves the
+    /// password and a second factor as for [`Request::DeviceRevoke`]; one
+    /// decision is written per device in `decisions` (`true`: keep it,
+    /// `false`: revoke it), at an epoch above every record still counted.
+    /// For a device decided *revoke*, the client then sends
+    /// [`Request::DeviceRevoke`] for it, which carries on from step 3.
+    DeviceResolve {
+        decisions: Vec<(u64, bool)>,
         keep: Vec<(SlotId, UnlockMethod)>,
     },
 }
@@ -1246,6 +1265,15 @@ pub struct RevokePlan {
     /// Shared collections whose access (one per person, shared by all of
     /// their devices, so the target knows it) must be replaced.
     pub collections: Vec<RevokeAccess>,
+    /// Ids on the vault's own mailbox that a registry record of a device
+    /// that is not revoked claims, this device's own included: every other
+    /// access on the mailbox is removed (the target, holding the vault, may
+    /// have made more than one).
+    pub keep_cloud: Vec<String>,
+    /// The server's admin key was already replaced by an earlier try.
+    pub admin_replaced: bool,
+    /// For [`Request::DeviceRevokeServer`].
+    pub ticket: [u8; 32],
 }
 
 /// One shared collection access to replace.

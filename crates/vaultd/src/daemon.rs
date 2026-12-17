@@ -97,6 +97,9 @@ pub struct Daemon {
     /// lock is skipped if the file changed behind its back, so a swapped-in
     /// older copy is left for the rollback check to find.
     file_digest: Option<[u8; 32]>,
+    /// The device and ticket of the revoke whose password and second factor
+    /// were proved since the vault was unlocked (devrevoke.rs).
+    revoke_ticket: Option<(u64, [u8; 32])>,
 }
 
 /// The unlocked device key, with what is needed to seal it again under a
@@ -379,6 +382,7 @@ impl Daemon {
             no_tpm_logged: std::cell::Cell::new(false),
             log: None,
             file_digest: None,
+            revoke_ticket: None,
         };
         d.shared =
             crate::shared::Shared::new(d.store.vault_path().parent().unwrap_or(Path::new(".")));
@@ -670,6 +674,7 @@ impl Daemon {
         }
         self.log = None;
         self.device_key = None;
+        self.revoke_ticket = None;
         self.shared.open.clear();
         self.page_cache.clear();
         let Some(v) = self.vault.take() else {
@@ -694,6 +699,7 @@ impl Daemon {
     /// Lock, and forget the quick unlock key too.
     pub fn lock_fully(&mut self) {
         self.vault = None;
+        self.revoke_ticket = None;
         self.parked = None;
         self.quick_until = None;
     }
@@ -1972,7 +1978,7 @@ impl Daemon {
         let mut seen =
             registry::Seen::from_bytes(&self.store.read_state("registry-seen").unwrap_or_default());
         let before = seen.clone();
-        let (_, ledger) = self.revocation_records()?;
+        let analysis = self.revocation_records()?.1.analyze();
         let notes: Vec<(u64, String)> = self
             .progress_target()
             .and_then(|t| Some((t, self.revoke_note(t)?)))
@@ -2007,7 +2013,7 @@ impl Daemon {
                     last_seen: r.last_seen,
                     key_epoch: r.key_epoch,
                     warning,
-                    state: devrevoke::state_word(ledger.state(r.device_id)).into(),
+                    state: devrevoke::state_word(analysis.state(r.device_id)).into(),
                     revoke_note: notes
                         .iter()
                         .find(|(t, _)| *t == r.device_id)
@@ -3717,13 +3723,24 @@ impl Daemon {
             } => self.device_revoke(device, &keep, reason),
             Request::DeviceRevokeServer {
                 device,
+                ticket,
                 own_removed,
                 stored,
                 replaced,
-            } => self.device_revoke_server(device, own_removed, stored, &replaced),
+                admin_replaced,
+            } => self.device_revoke_server(
+                device,
+                &ticket,
+                own_removed,
+                stored,
+                &replaced,
+                admin_replaced,
+            ),
             Request::DeviceRevokeFinish { device, keep } => {
                 self.device_revoke_finish(device, &keep)
             }
+            Request::DeviceRevokeAbandon { device } => self.device_revoke_abandon(device),
+            Request::DeviceResolve { decisions, keep } => self.device_resolve(&decisions, &keep),
             Request::DeviceRename { name } => {
                 let name = name.trim();
                 if !registry::name_ok(name) {
@@ -4051,9 +4068,10 @@ fn activity_event(r: &Request) -> Option<(&'static str, bool)> {
         | Request::AddRecoverySlot { .. } => ("add-slot", true),
         Request::RemoveSlot { .. } => ("remove-slot", true),
         Request::Revoke { .. } => ("revoke", true),
-        Request::DeviceRevoke { .. } | Request::DeviceRevokeFinish { .. } => {
-            ("revoke-device", true)
-        }
+        Request::DeviceRevoke { .. }
+        | Request::DeviceRevokeFinish { .. }
+        | Request::DeviceRevokeAbandon { .. } => ("revoke-device", true),
+        Request::DeviceResolve { .. } => ("resolve-dispute", true),
         Request::GetItem { .. } => ("read-item", false),
         Request::GetForFill { .. } => ("autofill", false),
         Request::ExportKey { .. } => ("export-key", true),

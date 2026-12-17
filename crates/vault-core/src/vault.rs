@@ -691,7 +691,11 @@ impl Vault {
         if name.is_empty() || name.len() > MAX_SETTING_NAME || value.len() > MAX_SETTING_VALUE {
             return Err(Error::BadSetting);
         }
-        let stamp = self.settings.get(name).map_or(0, |s| s.stamp) + 1;
+        let stamp = self
+            .settings
+            .get(name)
+            .map_or(0, |s| s.stamp)
+            .saturating_add(1);
         self.settings.insert(
             name.to_owned(),
             Setting {

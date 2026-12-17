@@ -15,8 +15,9 @@
 //! resumes, skipping what is done.
 
 use serde::{Deserialize, Serialize};
+use vault_core::device::DevicePublic;
 use vault_core::revocation::{
-    self, Auth, DeviceDecision, DeviceRevocation, Ledger, Reason, State, Verdict,
+    self, Analysis, Auth, DeviceDecision, DeviceRevocation, Ledger, Reason, State, Verdict,
 };
 use vault_ipc::{RevokeAccess, RevokePlan, RevokeReport};
 
@@ -26,12 +27,22 @@ use super::*;
 /// (design 8).
 const PROGRESS: &str = "revoke-in-progress";
 
+/// State file of the device key pinned per device id for reading
+/// revocation records.
+const PINS: &str = "revocation-keys";
+
+/// Most device keys pinned.
+const MAX_PINS: usize = 1024;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Progress {
     target: u64,
     name: String,
     at: u64,
-    /// The target's access to the vault's own mailbox is gone.
+    /// The revoke's reason ([`Reason`]).
+    reason: u8,
+    /// The target's access to the vault's own mailbox is gone, or there
+    /// was none (no cloud server).
     own_removed: bool,
     /// Shared collections whose access was replaced.
     replaced: Vec<[u8; 16]>,
@@ -41,6 +52,8 @@ struct Progress {
     rekeyed: Vec<[u8; 16]>,
     /// Items were marked as exposed.
     marked: bool,
+    /// The server's admin key was replaced (step 9).
+    admin_replaced: bool,
 }
 
 /// The state's word for the device list.
@@ -67,45 +80,103 @@ impl Daemon {
     }
 
     /// Every valid registry record, and every revocation and decision that
-    /// verifies under the device key of the record of the device that
-    /// signed it. Records of a signer with no registry record are left out:
-    /// nothing can check them.
+    /// verifies under its signer's pinned device key.
+    ///
+    /// Keys are pinned per device id the first time this device reads a
+    /// record for it (state file `revocation-keys`); this device's own id
+    /// always uses its own key. A record whose signer's registry entry now
+    /// holds another key is refused: someone with the vault key cannot file
+    /// their own key under another device's id and sign in its name. A key
+    /// that a revocation names (`target_fp`) signs only under its target's
+    /// id. Everything is verified before anything is capped, and the cap is
+    /// per signer ([`revocation::MAX_PER_SIGNER`]): a signer over it is not
+    /// read at all, and the devices its records name are never active.
     pub(super) fn revocation_records(&self) -> R<(Vec<DeviceRecord>, Ledger)> {
         let v = self.vault.as_ref().ok_or("vault is locked")?;
         let records: Vec<DeviceRecord> = v
             .settings_with_prefix(registry::SETTING_PREFIX)
             .filter(|(n, _)| registry::name_shape_ok(n))
-            .take(revocation::MAX_RECORDS)
             .filter_map(|(n, b)| DeviceRecord::open(n, b).ok())
             .collect();
+        let mut pins = self.revocation_pins();
+        let before = pins.len();
+        for r in &records {
+            if r.device_id != self.device && pins.len() < MAX_PINS {
+                pins.entry(r.device_id).or_insert_with(|| r.device_pub.clone());
+            }
+        }
+        if pins.len() != before {
+            let b = postcard::to_allocvec(&pins).map_err(|e| e.to_string())?;
+            self.store
+                .write_state(PINS, &b)
+                .map_err(|e| format!("could not keep the device keys: {e}"))?;
+        }
+        let mine = self.device_key.as_ref().map(|d| d.key.public());
         let key = |id: u64| {
-            records
-                .iter()
-                .find(|r| r.device_id == id)
-                .map(|r| &r.device_pub)
+            if id == self.device {
+                mine.as_ref()
+            } else {
+                pins.get(&id)
+            }
         };
-        let mut l = Ledger::default();
+        let mut by_signer: BTreeMap<u64, Vec<(&str, &[u8])>> = BTreeMap::new();
         for prefix in [revocation::REVOKED_PREFIX, revocation::DECISION_PREFIX] {
-            for (n, b) in v.settings_with_prefix(prefix).take(revocation::MAX_RECORDS) {
-                let Some((kind, _, signer)) = revocation::parse_name(n) else {
-                    continue;
-                };
-                let Some(k) = key(signer) else { continue };
-                match kind {
-                    revocation::Kind::Revocation => {
+            for (n, b) in v.settings_with_prefix(prefix) {
+                if let Some((_, _, signer)) = revocation::parse_name(n) {
+                    by_signer.entry(signer).or_default().push((n, b));
+                }
+            }
+        }
+        let mut l = Ledger::default();
+        for (signer, recs) in by_signer {
+            if recs.len() > revocation::MAX_PER_SIGNER {
+                let named = recs
+                    .iter()
+                    .filter_map(|(n, _)| revocation::parse_name(n).map(|(_, t, _)| t))
+                    .collect();
+                l.flooded.insert(signer, named);
+                continue;
+            }
+            let Some(k) = key(signer) else { continue };
+            for (n, b) in recs {
+                match revocation::parse_name(n) {
+                    Some((revocation::Kind::Revocation, ..)) => {
                         if let Ok(r) = DeviceRevocation::open(n, b, k) {
                             l.revocations.push(r);
                         }
                     }
-                    revocation::Kind::Decision => {
+                    Some((revocation::Kind::Decision, ..)) => {
                         if let Ok(d) = DeviceDecision::open(n, b, k) {
                             l.decisions.push(d);
                         }
                     }
+                    None => {}
                 }
             }
         }
+        // A key named as some device's is that device's only.
+        let named: Vec<([u8; 32], u64)> =
+            l.revocations.iter().map(|r| (r.target_fp, r.target)).collect();
+        let fp_of = |id: u64| key(id).map(|k| k.fingerprint());
+        let foreign = |signer: u64| {
+            fp_of(signer).is_some_and(|fp| named.iter().any(|(f, t)| *f == fp && *t != signer))
+        };
+        l.revocations.retain(|r| !foreign(r.revoker));
+        l.decisions.retain(|d| !foreign(d.decider));
+        // Only the records read under a pinned key count: a registry entry
+        // whose key is not the pinned one is left out of the list too.
+        let records = records
+            .into_iter()
+            .filter(|r| key(r.device_id) == Some(&r.device_pub))
+            .collect();
         Ok((records, l))
+    }
+
+    fn revocation_pins(&self) -> BTreeMap<u64, DevicePublic> {
+        self.store
+            .read_state(PINS)
+            .and_then(|b| postcard::from_bytes(&b).ok())
+            .unwrap_or_default()
     }
 
     /// The device a revoke in progress is about.
@@ -117,14 +188,20 @@ impl Daemon {
     /// started and did not finish.
     pub(super) fn revoke_note(&self, id: u64) -> Option<String> {
         let p = self.progress().filter(|p| p.target == id)?;
-        Some(if !p.own_removed {
-            "revoke not finished: server access not yet removed; run the revoke again".into()
+        let step = if !p.own_removed {
+            "server access not yet removed"
         } else if !p.rotated {
-            "revoke not finished: the vault key is not rotated yet; run the revoke again".into()
+            "the vault key is not rotated yet"
+        } else if !self.joined().iter().all(|j| p.replaced.contains(&j.id)) {
+            "shared collection access not yet replaced"
+        } else if !p.admin_replaced {
+            "the server's admin key is not replaced yet"
         } else {
-            "revoke not finished: shared collection access not yet replaced; run the revoke again"
-                .into()
-        })
+            "items not yet marked"
+        };
+        Some(format!(
+            "revoke not finished: {step}; run the revoke again (or `--abandon` it)"
+        ))
     }
 
     /// Design 4.2 step 1: the credentials in `keep` must open their slots
@@ -199,6 +276,68 @@ impl Daemon {
         }
     }
 
+    /// The registry record of `target`, read under its pinned key.
+    fn revoke_target(&self, records: &[DeviceRecord], target: u64) -> R<DeviceRecord> {
+        if let Some(t) = records.iter().find(|r| r.device_id == target) {
+            return Ok(t.clone());
+        }
+        let filed = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.setting(&registry::setting_name(target)))
+            .is_some();
+        Err(if filed {
+            "that device's registry entry now holds another key than the one this device first \
+             saw for it, so records signed with it are not accepted here; re-trusting a changed \
+             device key is not built yet"
+                .into()
+        } else {
+            "no device with that id in the registry (`vault devices` lists them)".into()
+        })
+    }
+
+    /// Why no epoch is left for records about `about`.
+    fn high_epoch(a: &Analysis, about: &[u64]) -> String {
+        let ids: Vec<String> = a
+            .high_signers(about)
+            .iter()
+            .map(|s| format!("{s:016x}"))
+            .collect();
+        format!(
+            "a record signed by {} has the highest possible epoch: decide to revoke that device \
+             too (`vault devices resolve`), or revoke it first",
+            ids.join(", ")
+        )
+    }
+
+    fn disputed_plan(target: u64, name: String) -> Response {
+        Response::RevokePlan(RevokePlan {
+            device: target,
+            name,
+            disputed: true,
+            cloud_device: None,
+            own_removed: false,
+            collections: Vec::new(),
+            keep_cloud: Vec::new(),
+            admin_replaced: false,
+            ticket: [0; 32],
+        })
+    }
+
+    /// Whether every step of `p` is done; the cloud admin key counts as
+    /// done when the vault has no cloud server.
+    fn revoke_complete(&self, p: &Progress) -> bool {
+        let no_cloud = self
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.setting(CLOUD_SETTING).is_none());
+        p.rotated
+            && p.marked
+            && p.own_removed
+            && (p.admin_replaced || no_cloud)
+            && self.joined().iter().all(|j| p.replaced.contains(&j.id))
+    }
+
     /// `Request::DeviceRevoke`: steps 1 and 2, and the plan for step 3.
     pub(super) fn device_revoke(
         &mut self,
@@ -234,17 +373,13 @@ impl Daemon {
                     .into(),
             );
         }
-        let t = records
-            .iter()
-            .find(|r| r.device_id == target)
-            .cloned()
-            .ok_or("no device with that id in the registry (`vault devices` lists them)")?;
-        let progress = self.progress();
-        if let Some(p) = &progress
+        self.revoke_target(&records, target)?;
+        if let Some(p) = self.progress()
             && p.target != target
         {
             return Err(format!(
-                "the revoke of {} ({:016x}) is not finished; run it again first",
+                "the revoke of {} ({:016x}) is not finished; run it again first, or give it up \
+                 with `vault devices revoke --abandon`",
                 p.name, p.target
             ));
         }
@@ -252,25 +387,26 @@ impl Daemon {
         // Read again: proving may have taken a while (a security key touch)
         // and a sync may have brought records in.
         let (records, ledger) = self.revocation_records()?;
-        // A device the target revoked answers with a dispute record (step
-        // 2); one revoked by anyone else cannot revoke at all.
-        if ledger.state(me).is_revoked() && !ledger.contests(me, target) {
+        let t = self.revoke_target(&records, target)?;
+        let a = ledger.analyze();
+        // A device named by a live revocation answers with a dispute record
+        // (step 2); one revoked and settled cannot revoke at all.
+        let contested = a.contests(me, target);
+        if a.state(me).is_revoked() && !contested {
             return Err("this device was itself revoked; it cannot revoke others".into());
         }
-        let done = ledger
-            .revocations
-            .iter()
-            .any(|r| r.target == target && r.revoker == me && r.reason != Reason::Dispute)
-            && ledger
-                .decisions
-                .iter()
-                .any(|d| d.target == target && d.decider == me && d.verdict == Verdict::Revoke);
+        let progress = self.progress().filter(|p| p.target == target);
+        // Done: this device's revoke decision is the newest about the
+        // target, and it holds, or this device's revoke of it is under way
+        // (so records the target wrote since cannot stop it, 4.5).
+        let done = a.on_top(target, me, Verdict::Revoke)
+            && (a.holds(target) == Some(Verdict::Revoke) || progress.is_some());
+        let mut progress = progress;
         if !done {
-            let epoch = ledger.next_epoch().ok_or(
-                "a revocation record has the highest possible epoch; this needs resolving by hand",
-            )?;
+            let epoch = a
+                .fresh_epoch(&[target])
+                .ok_or_else(|| Self::high_epoch(&a, &[target]))?;
             let now = now();
-            let contested = ledger.contests(me, target);
             let rev = DeviceRevocation {
                 target,
                 target_fp: t.device_pub.fingerprint(),
@@ -284,12 +420,7 @@ impl Daemon {
             let key = &self.device_key.as_ref().ok_or("locked")?.key;
             let rev_value = rev.sign(key).map_err(e)?;
             let mut settles = vec![(me, epoch)];
-            settles.extend(
-                ledger
-                    .unsettled_of(target)
-                    .into_iter()
-                    .filter(|(r, _)| *r != me),
-            );
+            settles.extend(a.unsettled_of(target).into_iter().filter(|(r, _)| *r != me));
             settles.truncate(revocation::MAX_SETTLES);
             let dec = DeviceDecision {
                 target,
@@ -301,6 +432,24 @@ impl Daemon {
                 auth,
             };
             let dec_value = (!contested).then(|| dec.sign(key)).transpose().map_err(e)?;
+            if !contested && progress.is_none() {
+                // Design 8: the note is written before the records, so a
+                // crash in between still leaves the revoke to finish.
+                let p = Progress {
+                    target,
+                    name: t.name.clone(),
+                    at: now,
+                    reason: reason as u8,
+                    own_removed: false,
+                    replaced: Vec::new(),
+                    rotated: false,
+                    rekeyed: Vec::new(),
+                    marked: false,
+                    admin_replaced: false,
+                };
+                self.put_progress(&p)?;
+                progress = Some(p);
+            }
             let _ = self.store.snapshot("revoke-device");
             let mut after = ledger.clone();
             after
@@ -326,24 +475,10 @@ impl Daemon {
             if contested {
                 // Design 4.2 step 2: nothing is rotated; the dispute flow
                 // takes over.
-                return Ok(Response::RevokePlan(RevokePlan {
-                    device: target,
-                    name: t.name,
-                    disputed: true,
-                    cloud_device: None,
-                    own_removed: false,
-                    collections: Vec::new(),
-                }));
+                return Ok(Self::disputed_plan(target, t.name));
             }
-        } else if ledger.state(target) == State::Disputed {
-            return Ok(Response::RevokePlan(RevokePlan {
-                device: target,
-                name: t.name,
-                disputed: true,
-                cloud_device: None,
-                own_removed: false,
-                collections: Vec::new(),
-            }));
+        } else if progress.is_none() && a.state(target) == State::Disputed {
+            return Ok(Self::disputed_plan(target, t.name));
         }
         let p = match progress {
             Some(p) => p,
@@ -352,17 +487,33 @@ impl Daemon {
                     target,
                     name: t.name.clone(),
                     at: now(),
+                    reason: reason as u8,
                     own_removed: false,
                     replaced: Vec::new(),
                     rotated: false,
                     rekeyed: Vec::new(),
                     marked: false,
+                    admin_replaced: false,
                 };
                 self.put_progress(&p)?;
                 p
             }
         };
+        let mut ticket = [0u8; 32];
+        OsRandom.fill(&mut ticket).map_err(e)?;
+        self.revoke_ticket = Some((target, ticket));
+
         let (_, cloud_device) = registry::owned_claims(target, &records);
+        // Step 3: every access on the vault's own mailbox goes but those a
+        // device that is not revoked claims.
+        let mut keep_cloud: Vec<String> = records
+            .iter()
+            .filter(|r| r.device_id != target && !a.state(r.device_id).is_revoked())
+            .filter_map(|r| r.cloud_device.clone())
+            .chain(self.my_cloud_id())
+            .collect();
+        keep_cloud.sort_unstable();
+        keep_cloud.dedup();
         let my_fp = self.identity().map(|(i, _)| i.public().fingerprint());
         let mut collections = Vec::new();
         if let Some(fp) = my_fp {
@@ -404,18 +555,34 @@ impl Daemon {
             cloud_device,
             own_removed: p.own_removed,
             collections,
+            keep_cloud,
+            admin_replaced: p.admin_replaced,
+            ticket,
         }))
     }
 
-    /// `Request::DeviceRevokeServer`: record step 3.
+    /// `Request::DeviceRevokeServer`: record step 3 (and step 9), for the
+    /// revoke whose ticket the caller holds.
     pub(super) fn device_revoke_server(
         &mut self,
         target: u64,
+        ticket: &[u8; 32],
         own_removed: bool,
         stored: Vec<([u8; 16], CloudDevice)>,
         replaced: &[[u8; 16]],
+        admin_replaced: bool,
     ) -> R<Response> {
+        use subtle::ConstantTimeEq;
         self.vault()?;
+        let ok = self
+            .revoke_ticket
+            .is_some_and(|(t, k)| t == target && bool::from(k.ct_eq(ticket)));
+        if !ok {
+            return Err(
+                "this revoke was not authenticated since the vault was unlocked: run it again"
+                    .into(),
+            );
+        }
         let mut p = self
             .progress()
             .filter(|p| p.target == target)
@@ -441,6 +608,7 @@ impl Daemon {
             }
         }
         p.own_removed |= own_removed;
+        p.admin_replaced |= admin_replaced;
         for id in replaced {
             if !list.iter().any(|j| &j.id == id) {
                 return Err("no such shared collection".into());
@@ -449,7 +617,103 @@ impl Daemon {
                 p.replaced.push(*id);
             }
         }
-        self.put_progress(&p)?;
+        if self.revoke_complete(&p) {
+            self.store.remove_state(PROGRESS);
+            self.revoke_ticket = None;
+        } else {
+            self.put_progress(&p)?;
+        }
+        Ok(Response::Ok)
+    }
+
+    /// `Request::DeviceRevokeAbandon`.
+    pub(super) fn device_revoke_abandon(&mut self, target: u64) -> R<Response> {
+        self.vault()?;
+        self.progress()
+            .filter(|p| p.target == target)
+            .ok_or("no revoke of that device is in progress")?;
+        self.store.remove_state(PROGRESS);
+        self.revoke_ticket = None;
+        Ok(Response::Ok)
+    }
+
+    /// `Request::DeviceResolve`: design 4.5, resolving.
+    pub(super) fn device_resolve(
+        &mut self,
+        decisions: &[(u64, bool)],
+        keep: &[(SlotId, UnlockMethod)],
+    ) -> R<Response> {
+        let me = self.device;
+        if decisions.is_empty() || decisions.len() > revocation::MAX_SETTLES {
+            return Err("decide about 1 to 64 devices".into());
+        }
+        for (i, (t, _)) in decisions.iter().enumerate() {
+            if *t == me {
+                return Err(
+                    "this device cannot decide about itself: resolve from another device".into(),
+                );
+            }
+            if decisions[..i].iter().any(|(x, _)| x == t) {
+                return Err("a device is listed twice".into());
+            }
+        }
+        if self.device_key.is_none() {
+            return Err("this device has no device key yet; lock and unlock again".into());
+        }
+        let (_creds, auth) = self.prove_strong(keep)?;
+        let (_, ledger) = self.revocation_records()?;
+        let a = ledger.analyze();
+        if a.state(me).is_revoked() {
+            return Err("this device was itself revoked; resolve from another device".into());
+        }
+        for (t, _) in decisions {
+            if a.state(*t) != State::Disputed {
+                return Err(format!("{t:016x} is not in a dispute"));
+            }
+        }
+        let revoked: Vec<u64> = decisions
+            .iter()
+            .filter(|(_, k)| !k)
+            .map(|(t, _)| *t)
+            .collect();
+        let epoch = a
+            .fresh_epoch(&revoked)
+            .ok_or_else(|| Self::high_epoch(&a, &revoked))?;
+        let now = now();
+        let key = &self.device_key.as_ref().ok_or("locked")?.key;
+        let mut out = Vec::new();
+        let mut after = ledger.clone();
+        for (t, k) in decisions {
+            let mut settles = a.records_about(*t);
+            settles.sort_unstable();
+            settles.dedup();
+            if settles.len() > revocation::MAX_SETTLES {
+                return Err(format!(
+                    "too many records about {t:016x} to settle in one decision"
+                ));
+            }
+            let d = DeviceDecision {
+                target: *t,
+                verdict: if *k { Verdict::Keep } else { Verdict::Revoke },
+                epoch,
+                settles,
+                decider: me,
+                at: now,
+                auth,
+            };
+            out.push((d.setting_name(), d.sign(key).map_err(e)?));
+            after.decisions.retain(|x| !(x.target == *t && x.decider == me));
+            after.decisions.push(d);
+        }
+        let _ = self.store.snapshot("resolve-dispute");
+        let v = self.vault()?;
+        for (n, b) in &out {
+            v.set_setting(n, Some(b)).map_err(e)?;
+        }
+        for name in after.prunable() {
+            v.set_setting(&name, None).map_err(e)?;
+        }
+        self.save()?;
         Ok(Response::Ok)
     }
 
@@ -466,16 +730,28 @@ impl Daemon {
             .filter(|p| p.target == target)
             .ok_or("no revoke of that device is in progress; start it with DeviceRevoke")?;
         let (records, ledger) = self.revocation_records()?;
-        match ledger.state(target) {
+        let a = ledger.analyze();
+        if a.state(self.device).is_revoked() {
+            return Err("this device was itself revoked; it cannot revoke others".into());
+        }
+        // Records the target wrote once this revoke was under way do not
+        // stop it: this device's decision is still the newest.
+        match a.state(target) {
             State::SettledRevoked | State::RevokedUnsettled => {}
+            State::Disputed if a.on_top(target, self.device, Verdict::Revoke) => {}
             State::Disputed => {
                 return Err(
-                    "revocations conflict: nothing is rotated until the dispute is \
-                            resolved"
+                    "revocations conflict: nothing is rotated until the dispute is resolved \
+                     (`vault devices resolve`)"
                         .into(),
                 );
             }
-            _ => return Err("that device is not revoked".into()),
+            State::Kept => {
+                return Err(
+                    "a newer decision keeps that device: run the revoke again to revoke it".into(),
+                );
+            }
+            State::Active => return Err("that device is not revoked".into()),
         }
         let (creds, _) = self.prove_strong(keep)?;
         let mut not_done = Vec::new();
@@ -505,6 +781,22 @@ impl Daemon {
             self.save()?;
             p.rotated = true;
             self.put_progress(&p)?;
+        }
+        if p.reason == Reason::Lost as u8 {
+            let metas: Vec<KeyslotMeta> = self.vault()?.slots().cloned().collect();
+            let password_only = creds.iter().any(|(id, _)| {
+                metas
+                    .iter()
+                    .any(|m| &m.id == id && matches!(m.factor, Factor::PasswordOnly))
+            });
+            if password_only {
+                not_done.push(format!(
+                    "your password-only slot was kept: {} may know the password, and with it \
+                     can open any copy of the vault it gets hold of. Change the password now \
+                     (`vault passwd`); changing it as part of the revoke is not built yet",
+                    p.name
+                ));
+            }
         }
         drop(creds);
 
@@ -536,10 +828,19 @@ impl Daemon {
             }
             not_done.push(format!(
                 "your sharing identity was not replaced (identity succession is not built yet): \
-                 {} still holds it, so it can open shared collection copies it gets hold of; \
-                 its server access to them is removed",
+                 {} still holds it, so re-keying a shared collection does not stop it opening \
+                 copies of the collection that it gets hold of",
                 p.name
             ));
+            for j in self.joined() {
+                if !p.replaced.contains(&j.id) {
+                    not_done.push(format!(
+                        "shared collection {}: your server access was not replaced, so {} can \
+                         still reach it on the server",
+                        j.name, p.name
+                    ));
+                }
+            }
         }
 
         // Step 10: every item of the own vault is marked as exposed.
@@ -566,22 +867,38 @@ impl Daemon {
             p.marked = true;
             self.put_progress(&p)?;
         }
+        let cloud = self.vault()?.setting(CLOUD_SETTING).is_some();
+        if !cloud {
+            not_done.push(format!(
+                "cloud sync is off, so there was no server access to remove: if {} can still \
+                 reach the sync folder, it can read the copies there",
+                p.name
+            ));
+        } else if !p.own_removed {
+            not_done.push(format!(
+                "{}'s access to the vault on the server was not removed",
+                p.name
+            ));
+        }
+        if cloud && !p.admin_replaced {
+            not_done.push("the server's admin key is not replaced yet".into());
+        }
         not_done.push(
             "no revocation notice was sent (signals are not built yet): other devices see the \
              revocation when they next sync"
                 .into(),
         );
 
-        let joined: Vec<[u8; 16]> = self.joined().iter().map(|j| j.id).collect();
-        let unfinished = !p.own_removed || joined.iter().any(|id| !p.replaced.contains(id));
+        let unfinished = !self.revoke_complete(&p);
         if unfinished {
             not_done.push(
-                "the server part is not finished: run the revoke again when the server can be \
-                 reached"
+                "the revoke is not finished: run it again when the server can be reached, or \
+                 give it up with `vault devices revoke --abandon`"
                     .into(),
             );
         } else {
             self.store.remove_state(PROGRESS);
+            self.revoke_ticket = None;
         }
         Ok(Response::DeviceRevoked(RevokeReport {
             device: target,

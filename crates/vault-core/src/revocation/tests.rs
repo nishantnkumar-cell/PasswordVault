@@ -58,6 +58,7 @@ fn ledger(revs: &[DeviceRevocation], decs: &[DeviceDecision]) -> Ledger {
     Ledger {
         revocations: revs.to_vec(),
         decisions: decs.to_vec(),
+        ..Ledger::default()
     }
 }
 
@@ -97,9 +98,19 @@ fn states_follow_the_records() {
             vec![(D, Disputed), (B, Disputed), (LOCKED, Active)],
         ),
         (
-            "D answers B's settled revoke with a dispute record",
+            "D answers B's settled revoke with a dispute record: ignored (review 5a)",
             ledger(&[rd.clone(), dispute(B, D, 2)], &[dd.clone()]),
+            vec![(D, SettledRevoked), (B, Active)],
+        ),
+        (
+            "D answers at B's epoch with a decision revoking B (review 5c)",
+            ledger(&[rd.clone()], &[dd.clone(), dec(B, D, 1, Verdict::Revoke, &[(B, 1)])]),
             vec![(D, Disputed), (B, Disputed)],
+        ),
+        (
+            "a decision about its own decider is ignored (review 5a)",
+            ledger(&[rd.clone()], &[dd.clone(), dec(D, D, 2, Verdict::Keep, &[(B, 1)])]),
+            vec![(D, SettledRevoked)],
         ),
         (
             "a dispute record alone",
@@ -187,34 +198,127 @@ fn states_follow_the_records() {
     }
 }
 
-/// Design 4.2 step 2.
+/// Design 4.2 step 2, and review blocker 5b: only live revocations that
+/// name the device contest its revoke.
 #[test]
 fn the_contest_check() {
     let (rd, dd) = revoke(D, B, 1);
-    let l = ledger(&[rd.clone()], &[dd.clone()]);
-    // B may go on; D, answering, must write a dispute record instead.
-    assert!(!l.contests(B, D));
-    assert!(l.contests(D, B));
-    // A third device is not named: it may revoke.
-    assert!(!l.contests(A, D));
+    let a = ledger(&[rd.clone()], &[dd.clone()]).analyze();
+    // B may go on. D is settled revoked: its answer would be ignored, and
+    // nothing live names D's target... but B's revocation of D is settled,
+    // not live, so D is not contesting either; vaultd refuses a revoked
+    // device on its own.
+    assert!(!a.contests(B, D));
+    assert!(!a.contests(A, D));
+    // A live revocation of B (by D, before B's was settled) stops B.
+    let a = ledger(&[rev(B, D, 1)], &[]).analyze();
+    assert!(a.contests(B, D));
     // A live revocation of B by someone else stops B too.
-    let l = ledger(&[rd.clone(), rev(B, C, 2)], &[dd.clone()]);
-    assert!(l.contests(B, D));
-    // ... but not once a decision kept B.
+    let a = ledger(&[rd.clone(), rev(B, C, 2)], &[dd.clone()]).analyze();
+    assert!(a.contests(B, D));
+    // ... but not once a decision kept B, nor an old superseded one by D.
     let l = ledger(
-        &[rd, rev(B, C, 2)],
-        &[dd, dec(B, A, 3, Verdict::Keep, &[(C, 2)])],
+        &[rd, rev(B, C, 2), rev(B, D, 1)],
+        &[dd, dec(B, A, 3, Verdict::Keep, &[(C, 2), (D, 1)])],
     );
-    assert!(!l.contests(B, D));
+    assert!(!l.analyze().contests(B, D));
     assert_eq!(l.state(B), Kept);
 }
 
 #[test]
 fn epochs_count_up_and_never_wrap() {
-    assert_eq!(ledger(&[], &[]).next_epoch(), Some(1));
+    assert_eq!(ledger(&[], &[]).analyze().next_epoch(&[]), Some(1));
     let (r, d) = revoke(D, B, 7);
-    assert_eq!(ledger(&[r], &[d]).next_epoch(), Some(8));
-    assert_eq!(ledger(&[rev(D, B, u64::MAX)], &[]).next_epoch(), None);
+    assert_eq!(ledger(&[r], &[d]).analyze().next_epoch(&[]), Some(8));
+    assert_eq!(
+        ledger(&[rev(D, B, MAX_EPOCH)], &[]).analyze().next_epoch(&[]),
+        None
+    );
+}
+
+/// Review blocker 1: D signs a record at the highest epoch before it is
+/// revoked. A record above the bound is refused when read; one at the bound
+/// does not stop B revoking D (D's own records are left out of the epoch
+/// of a revoke of D), and once D is revoked it is ignored.
+#[test]
+fn a_record_at_the_highest_epoch_does_not_block_a_revoke() {
+    let mut rng = TestRng(12);
+    let d = DeviceKey::generate(&mut rng).unwrap();
+    let over = rev(B, D, MAX_EPOCH + 1);
+    assert!(over.sign(&d).is_err());
+    let mut forged = format::encode(&RevocationV1 {
+        version: 1,
+        target: B,
+        target_fp: [0; 32],
+        target_standby_fp: [0; 32],
+        revoker: D,
+        epoch: u64::MAX,
+        at: 0,
+        reason: 1,
+        auth: 1,
+    });
+    let sig = d.sign_for(SignContext::DeviceRevoke, &forged).unwrap();
+    forged = format::encode(&Signed { record: forged, sig });
+    assert_eq!(
+        DeviceRevocation::open(&revocation_name(B, D), &forged, &d.public()).err(),
+        Some(Error::Malformed)
+    );
+
+    let blocker = rev(B, D, MAX_EPOCH);
+    let l = ledger(&[blocker.clone()], &[]);
+    let a = l.analyze();
+    assert_eq!(a.next_epoch(&[]), None);
+    let e = a.next_epoch(&[D]).unwrap();
+    assert_eq!(e, 1);
+    // B's revoke of D at that epoch is uncontested only because vaultd
+    // resolves the contest first; here, settled, it holds and D's record
+    // is ignored.
+    let (r, dd) = revoke(D, B, e);
+    let l = ledger(&[blocker, r], &[dd]);
+    let a = l.analyze();
+    assert_eq!(a.state(D), SettledRevoked);
+    assert_eq!(a.state(B), Active);
+    assert_eq!(a.ignored(), [(Kind::Revocation, B, D)]);
+}
+
+/// Review blocker 8: thousands of hostile records are taken in at once,
+/// quickly, and a tainted device is never active.
+#[test]
+fn thousands_of_records_are_cheap_and_taint_is_never_active() {
+    let mut revs = Vec::new();
+    let mut decs = Vec::new();
+    for i in 0..4000u64 {
+        revs.push(rev(1000 + i % 50, 2000 + i, 1 + i % 300));
+        decs.push(dec(1000 + i % 50, 3000 + i, 1 + i % 300, Verdict::Keep, &[]));
+    }
+    let (r, d) = revoke(D, B, 400);
+    revs.push(r);
+    decs.push(d);
+    let mut l = ledger(&revs, &decs);
+    l.flooded.insert(E, [A, D].into());
+    let start = std::time::Instant::now();
+    let a = l.analyze();
+    let mut n = 0;
+    for t in 0..6000u64 {
+        n += usize::from(a.state(t) == Disputed);
+    }
+    assert!(n > 0);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(a.state(A), Disputed);
+    assert_eq!(a.state(E), Disputed);
+    // Settled revoked stays revoked even when tainted.
+    assert_eq!(a.state(D), SettledRevoked);
+    // Once the flooding signer is revoked, what it names is read as usual.
+    let (r, d) = revoke(E, B, 500);
+    l.revocations.push(r);
+    l.decisions.push(d);
+    let a = l.analyze();
+    assert_eq!(a.state(A), Active);
+    assert_eq!(a.state(E), SettledRevoked);
 }
 
 /// Design 9: pruning keeps only the newest records of a target, and never
@@ -248,6 +352,12 @@ fn pruning_keeps_the_deciding_records() {
     let l = ledger(&revs, &[]);
     let gone = l.prunable();
     assert!(!gone.contains(&revocation_name(B, D)));
+
+    // Thousands of records prune quickly.
+    let revs: Vec<_> = (0..3000u64).map(|i| rev(100 + i % 500, 5000 + i, 1 + i)).collect();
+    let start = std::time::Instant::now();
+    let _ = ledger(&revs, &[]).prunable();
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[test]
