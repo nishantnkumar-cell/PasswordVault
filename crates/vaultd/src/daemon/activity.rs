@@ -505,18 +505,31 @@ impl Daemon {
             let own = device_id == self.device;
             let (keys, name, warning) = self.log_keys(device_id);
             let mut notes: Vec<String> = Vec::new();
-            let cap = MAX_SEGMENTS_SHOWN.min(budget.max(1));
+            let cap = if keys.is_empty() {
+                MAX_SEGMENTS_SHOWN
+            } else {
+                MAX_SEGMENTS_SHOWN.min(budget)
+            };
             if segs.len() > cap {
                 segs.drain(..segs.len() - cap);
                 notes.push(format!("only the newest {cap} segments were checked"));
             }
-            budget = budget.saturating_sub(segs.len());
+            if !keys.is_empty() {
+                budget -= segs.len();
+            }
             let raw: Vec<Vec<u8>> = segs
                 .iter()
                 .filter_map(|f: &Found| f.seg.to_record().ok())
                 .collect();
             let only: Vec<_> = segs.into_iter().map(|f| f.seg).collect();
-            let (status, entries) = if keys.is_empty() {
+            let (status, entries) = if !keys.is_empty() && only.is_empty() {
+                (
+                    "unverified: not checked, the vault holds more log segments than one \
+                     view checks"
+                        .to_owned(),
+                    Vec::new(),
+                )
+            } else if keys.is_empty() {
                 (
                     "unverified: no registry record for this device, so its entries \
                      cannot be checked or shown"
