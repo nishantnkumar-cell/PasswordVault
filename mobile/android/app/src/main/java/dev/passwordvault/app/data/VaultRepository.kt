@@ -27,6 +27,8 @@ import uniffi.vault_mobile.ImportResult
 import uniffi.vault_mobile.ItemSummary
 import uniffi.vault_mobile.LockedVault
 import uniffi.vault_mobile.MobileException
+import uniffi.vault_mobile.HealthReason
+import uniffi.vault_mobile.HealthSummary
 import uniffi.vault_mobile.PasskeyIdentity
 import uniffi.vault_mobile.PasskeyMade
 import uniffi.vault_mobile.PasskeySigned
@@ -381,6 +383,19 @@ class VaultRepository(private val context: Context) {
             val newId = s.saveItem(id, edit)
             persist(s)
             newId
+        }
+    }
+
+    /** Password health of this person's own items; null when locked. */
+    suspend fun health(): HealthSummary? = withContext(Dispatchers.Default) { session?.health() }
+
+    /** Hide one health finding for one item, and save. */
+    suspend fun dismissHealth(id: String, reason: HealthReason) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = session ?: throw IllegalStateException("locked")
+            mergeFolder(s, null)
+            s.dismissHealth(id, reason)
+            persist(s)
         }
     }
 
