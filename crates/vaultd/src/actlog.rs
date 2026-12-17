@@ -1,17 +1,23 @@
 //! The tamper-evident activity log, daemon side (docs/design/activity-log.md
-//! 3.2, 3.3, 5): this device's chain and open segment, written into the
-//! vault as a system record with the vault's next write.
+//! 3.2, 3.3, 3.4, 5): this device's chain and open segment, written into
+//! the vault as a system record with the vault's next write, at lock, or
+//! after 6 hours; the records of every device found in the vault; and which
+//! of them to prune.
 //!
-//! Not built yet: the encrypted `log-mirror`, the signed `log-pending`
-//! notes made while locked, the 6-hour write, pruning and the detail and
-//! retention settings.
+//! The daemon's use of it (the mirror and pending files, unlock, the
+//! viewer) is in `daemon/activity.rs`.
 
-use vault_core::actlog::{Chain, LogEntry, LogSegment, MAX_ENTRIES, SEAL_AFTER, event, segment_id};
-use vault_core::device::DeviceKey;
+use std::collections::BTreeMap;
+
+use vault_core::actlog::{
+    Chain, DEVICE_BUDGET, LogEntry, LogSegment, LogSettings, MAX_ENTRIES, SEAL_AFTER,
+    TOTAL_BUDGET, event, segment_id,
+};
+use vault_core::device::{DeviceKey, DevicePublic};
 use vault_core::{ItemId, SecureRandom, Vault};
 
-/// This device's newest entry as of the last write, kept in the state
-/// directory (3.3): `segment_no`, next `seq`, head hash.
+/// This device's newest entry, kept in the state directory (3.3) and
+/// updated at every append: `segment_no`, next `seq`, head hash.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogHead {
     pub segment_no: u64,
@@ -21,6 +27,19 @@ pub struct LogHead {
 
 /// Name of the checkpoint file in the state directory.
 pub const HEAD_FILE: &str = "log-head";
+/// The encrypted entries not yet in a written vault (3.4).
+pub const MIRROR_FILE: &str = "log-mirror";
+/// The signed notes made while locked (3.4).
+pub const PENDING_FILE: &str = "log-pending";
+/// An open segment with entries not yet in a written vault file is written
+/// after this long, even without another write (3.2).
+pub const WRITE_AFTER: u64 = 6 * 3600;
+/// Log records read from a vault at most. Each is a decoded system record
+/// filed under its own segment id; past this the rest are not looked at.
+pub const MAX_RECORDS: usize = 16_384;
+/// Segment signatures checked at most per pass (unlock, viewer). Segments
+/// past this count as unverified: they are not shown and never pruned.
+pub const MAX_VERIFY: usize = 4096;
 
 pub struct LogState {
     chain: Chain,
@@ -31,8 +50,14 @@ pub struct LogState {
     entries: Vec<LogEntry>,
     /// When the open segment's first entry was made.
     started: u64,
-    /// Entries not yet put into the vault.
+    /// The open segment changed since it was last put into the vault.
     dirty: bool,
+    /// When the oldest entry not yet in a written vault file was made.
+    unwritten_since: Option<u64>,
+    /// Mirror records appended since the last write.
+    pub mirrored: usize,
+    /// The synced privacy settings, read at unlock.
+    pub settings: LogSettings,
 }
 
 /// The activity-log word (`vault activity`) for an event code.
@@ -58,6 +83,63 @@ pub fn event_name(code: u16) -> &'static str {
     }
 }
 
+/// A few words on an entry's `extra`, for the viewer.
+pub fn detail(e: &LogEntry) -> String {
+    use vault_core::actlog::{LOCKED_MARK, cleared, factor, recorded_while_locked};
+    let factor_name = |b: Option<&u8>| match b.copied() {
+        Some(factor::PASSWORD) => "password",
+        Some(factor::FIDO2) => "security key",
+        Some(factor::TPM) => "TPM",
+        Some(factor::PASSKEY) => "phone passkey",
+        Some(factor::RECOVERY) => "recovery code",
+        Some(factor::QUICK) => "quick unlock",
+        _ => "",
+    };
+    let count = |b: &[u8]| {
+        b.get(1..9)
+            .and_then(|c| <[u8; 8]>::try_from(c).ok())
+            .map_or(0, u64::from_le_bytes)
+    };
+    match e.event {
+        event::UNLOCK | event::UNLOCK_FAILED => {
+            let locked = recorded_while_locked(e);
+            let rest = if locked {
+                &e.extra[LOCKED_MARK.len()..]
+            } else {
+                &e.extra[..]
+            };
+            let f = factor_name(rest.first());
+            match (locked, f.is_empty()) {
+                (true, true) => "recorded while locked".into(),
+                (true, false) => format!("{f}, recorded while locked"),
+                (false, _) => f.into(),
+            }
+        }
+        event::LOG_CLEARED if e.extra.len() == 16 => {
+            let was = u64::from_le_bytes(e.extra[..8].try_into().unwrap_or_default());
+            let now = u64::from_le_bytes(e.extra[8..].try_into().unwrap_or_default());
+            format!("own log rolled back from {was} to {now}")
+        }
+        event::LOG_CLEARED if e.extra.len() == 9 => match e.extra[0] {
+            cleared::PENDING_DROPPED => format!(
+                "{} notes made while locked were dropped (over 1,000)",
+                count(&e.extra)
+            ),
+            cleared::PENDING_REFUSED => format!(
+                "{} notes made while locked were refused (bad signature)",
+                count(&e.extra)
+            ),
+            cleared::MIRROR_LOST => format!(
+                "{} unsaved entries could not be recovered",
+                count(&e.extra)
+            ),
+            cleared::HEAD_RESTORED => format!("log head restored from sync at {}", count(&e.extra)),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
 /// The event code for a word of the local `activity.log`, if it belongs in
 /// the synced log (3.5).
 pub fn code_for(word: &str) -> Option<u16> {
@@ -73,40 +155,146 @@ pub fn code_for(word: &str) -> Option<u16> {
     })
 }
 
+/// One log record found in the vault.
+pub struct Found {
+    pub id: ItemId,
+    pub seg: LogSegment,
+    /// Size of the record's bytes.
+    pub bytes: usize,
+}
+
+/// Every log segment in the vault, by device, each sorted by segment
+/// number. Only records filed under their own segment id count (anything
+/// else cannot have been written by the device it names), and at most
+/// [`MAX_RECORDS`] are read. Signatures are not checked here.
+pub fn find_segments(v: &Vault) -> BTreeMap<u64, Vec<Found>> {
+    let vault_id = v.vault_id();
+    let mut out: BTreeMap<u64, Vec<Found>> = BTreeMap::new();
+    let mut n = 0;
+    let ids: Vec<ItemId> = v.item_ids().copied().collect();
+    for id in ids {
+        if n >= MAX_RECORDS {
+            break;
+        }
+        let Ok(b) = v.get_item(&id) else { continue };
+        if !vault_core::item::is_system_record(&b) {
+            continue;
+        }
+        let Ok(seg) = LogSegment::from_record(&b) else {
+            continue;
+        };
+        if segment_id(&vault_id, seg.device_id, seg.segment_no) != id {
+            continue;
+        }
+        n += 1;
+        out.entry(seg.device_id).or_default().push(Found {
+            id,
+            bytes: b.len(),
+            seg,
+        });
+    }
+    for segs in out.values_mut() {
+        segs.sort_by_key(|f| f.seg.segment_no);
+    }
+    out
+}
+
+/// What pruning needs to know about one segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegInfo {
+    pub id: ItemId,
+    pub device: u64,
+    pub no: u64,
+    pub bytes: usize,
+    /// Time of its newest entry.
+    pub newest: u64,
+    /// Its signature checked out against a key the registry (or this
+    /// device) holds for that device.
+    pub verified: bool,
+}
+
+/// Which segments to delete (5 "Prune", and the budgets under it). Per
+/// device, sorted by number: from the oldest, delete verified segments
+/// whose newest entry is older than `keep_secs`, or while the device's
+/// total is over [`DEVICE_BUDGET`]; then, while all devices together are
+/// over [`TOTAL_BUDGET`], the oldest segment of the device with the most
+/// verified log data. Never a device's newest segment (it anchors the
+/// chain), and never past an unverified segment: pruning only ever removes
+/// a verified run at the old end, so it shows as "history starts here",
+/// and records someone forged cannot steer it onto real ones.
+pub fn plan_prune(segs: &[SegInfo], keep_secs: u64, now: u64) -> Vec<ItemId> {
+    let mut by_dev: BTreeMap<u64, Vec<&SegInfo>> = BTreeMap::new();
+    for s in segs {
+        by_dev.entry(s.device).or_default().push(s);
+    }
+    let mut out = Vec::new();
+    let mut total: usize = segs.iter().map(|s| s.bytes).sum();
+    // Per device: the index of the first segment still kept.
+    let mut first: BTreeMap<u64, usize> = BTreeMap::new();
+    for (dev, list) in by_dev.iter_mut() {
+        list.sort_by_key(|s| s.no);
+        let mut dev_total: usize = list.iter().map(|s| s.bytes).sum();
+        let mut i = 0;
+        while i + 1 < list.len() && list[i].verified {
+            let old = list[i].newest.saturating_add(keep_secs) < now;
+            if !old && dev_total <= DEVICE_BUDGET {
+                break;
+            }
+            out.push(list[i].id);
+            dev_total -= list[i].bytes;
+            total -= list[i].bytes;
+            i += 1;
+        }
+        first.insert(*dev, i);
+    }
+    while total > TOTAL_BUDGET {
+        let pick = by_dev
+            .iter()
+            .filter(|(dev, list)| {
+                let i = first[*dev];
+                i + 1 < list.len() && list[i].verified
+            })
+            .max_by_key(|(dev, list)| {
+                list[first[*dev]..]
+                    .iter()
+                    .filter(|s| s.verified)
+                    .map(|s| s.bytes)
+                    .sum::<usize>()
+            })
+            .map(|(dev, _)| *dev);
+        let Some(dev) = pick else { break };
+        let i = first[&dev];
+        let s = by_dev[&dev][i];
+        out.push(s.id);
+        total -= s.bytes;
+        first.insert(dev, i + 1);
+    }
+    out
+}
+
 impl LogState {
-    /// Take up this device's chain from the segments already in the vault
-    /// (the newest one carries on if it is still open), or start at genesis.
-    /// Returns the state and, if the vault holds fewer entries than the
-    /// checkpoint says were written, the `(was, now)` seq of the rollback.
+    /// Take up this device's chain from its newest segment in the vault that
+    /// verifies with this device's key (the newest one carries on if it is
+    /// still open), or start at genesis. `own` is this device's segments
+    /// from [`find_segments`]. Returns the state and whether segments were
+    /// found at all.
     pub fn open(
         v: &Vault,
         device_id: u64,
         key: &DeviceKey,
-        head: Option<LogHead>,
+        own: &[Found],
+        settings: LogSettings,
         now: u64,
-    ) -> (LogState, Option<(u64, u64)>) {
+    ) -> LogState {
         let vault_id = v.vault_id();
-        let fp = key.public().fingerprint();
-        let mut newest: Option<LogSegment> = None;
-        let mut n = 0;
-        // Segments are numbered from 0 and may have been pruned at the old
-        // end, so walk from 0 and stop at the first run of misses.
-        let mut misses = 0;
-        while misses < 8 {
-            let id = segment_id(&vault_id, device_id, n);
-            match v
-                .get_item(&id)
-                .ok()
-                .and_then(|b| LogSegment::from_record(&b).ok())
-            {
-                Some(s) if s.device_id == device_id => {
-                    misses = 0;
-                    newest = Some(s);
-                }
-                _ => misses += 1,
-            }
-            n += 1;
-        }
+        let public = key.public();
+        let fp = public.fingerprint();
+        let newest = own
+            .iter()
+            .rev()
+            .take(MAX_VERIFY)
+            .find(|f| f.seg.verify(&vault_id, &public).is_ok())
+            .map(|f| f.seg.clone());
         let mut st = LogState {
             chain: Chain::start(vault_id, device_id, &fp),
             fp,
@@ -114,8 +302,10 @@ impl LogState {
             entries: Vec::new(),
             started: now,
             dirty: false,
+            unwritten_since: None,
+            mirrored: 0,
+            settings,
         };
-        let mut rolled = None;
         if let Some(s) = newest {
             let next = s.first_seq + s.entries.len() as u64;
             st.chain.next_seq = next;
@@ -129,16 +319,17 @@ impl LogState {
                 st.segment_no = s.segment_no + 1;
             }
         }
-        if let Some(h) = head
-            && h.next_seq > st.chain.next_seq
-        {
-            rolled = Some((h.next_seq, st.chain.next_seq));
-        }
-        (st, rolled)
+        st
     }
 
-    /// Add an entry. A full open segment is sealed first; it goes into the
-    /// vault with the next write.
+    /// The seq the next entry gets.
+    pub fn next_seq(&self) -> u64 {
+        self.chain.next_seq
+    }
+
+    /// Add an entry and return it (for the mirror). A full open segment is
+    /// sealed first and put into the vault, to be written with the next
+    /// write.
     #[allow(clippy::too_many_arguments)]
     pub fn append(
         &mut self,
@@ -152,33 +343,108 @@ impl LogState {
         vault: Option<[u8; 16]>,
         client: &str,
         extra: &[u8],
-    ) {
-        if self.entries.len() >= MAX_ENTRIES {
-            self.put(v, rng, key);
+    ) -> Option<LogEntry> {
+        let e = self
+            .chain
+            .clone()
+            .append(time, event, ok, item, vault, client, extra)
+            .ok()?;
+        self.push(v, rng, key, e)
+    }
+
+    /// Append a note recorded while locked (3.4).
+    pub fn append_pending(
+        &mut self,
+        v: &mut Vault,
+        rng: &mut dyn SecureRandom,
+        key: &DeviceKey,
+        n: &vault_core::actlog::PendingNote,
+    ) -> Option<LogEntry> {
+        let e = self.chain.clone().append_pending(n).ok()?;
+        self.push(v, rng, key, e)
+    }
+
+    /// Put `e` (made from a copy of the chain) into the open segment and
+    /// move the chain on.
+    fn push(
+        &mut self,
+        v: &mut Vault,
+        rng: &mut dyn SecureRandom,
+        key: &DeviceKey,
+        e: LogEntry,
+    ) -> Option<LogEntry> {
+        self.roll(v, rng, key, e.time);
+        // The chain is the same as when the entry was made: sealing does
+        // not move it.
+        let made = self.chain.append(
+            e.time,
+            e.event,
+            e.ok,
+            e.item,
+            e.vault,
+            &e.client,
+            &e.extra,
+        );
+        debug_assert_eq!(made.as_ref().ok(), Some(&e));
+        let e = made.ok()?;
+        if self.entries.is_empty() {
+            self.started = e.time;
+        }
+        self.entries.push(e.clone());
+        self.dirty = true;
+        self.unwritten_since.get_or_insert(e.time);
+        Some(e)
+    }
+
+    /// Seal the open segment if it is full or 24 hours old (3.2): its last
+    /// form is put into the vault first, so nothing is lost.
+    fn roll(&mut self, v: &mut Vault, rng: &mut dyn SecureRandom, key: &DeviceKey, now: u64) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let old = now.saturating_sub(self.started) >= SEAL_AFTER;
+        if self.entries.len() >= MAX_ENTRIES || old {
+            if self.dirty {
+                self.put(v, rng, key);
+            }
+            if self.dirty {
+                // Not put: keep it open rather than lose it.
+                return;
+            }
             self.segment_no += 1;
             self.entries.clear();
         }
-        if self.entries.is_empty() {
-            self.started = time;
-        }
-        if let Ok(e) = self
-            .chain
-            .append(time, event, ok, item, vault, client, extra)
-        {
-            self.entries.push(e);
-            self.dirty = true;
-        }
     }
 
-    /// Whether there are entries the vault does not hold yet.
+    /// Whether the open segment changed since it was put into the vault.
     pub fn dirty(&self) -> bool {
         self.dirty
     }
 
+    /// Whether there are entries no written vault file holds yet.
+    pub fn unwritten(&self) -> bool {
+        self.unwritten_since.is_some()
+    }
+
+    /// Whether the 6-hour write is due.
+    pub fn write_due(&self, now: u64) -> bool {
+        self.unwritten_since
+            .is_some_and(|t| now.saturating_sub(t) >= WRITE_AFTER)
+    }
+
+    /// The vault file with everything put so far was written.
+    pub fn written(&mut self) {
+        if !self.dirty {
+            self.unwritten_since = None;
+            self.mirrored = 0;
+        }
+    }
+
     /// Sign the open segment and put it in the (in-memory) vault, to be
-    /// written by the save that follows. Seals it if it is 24 hours old.
+    /// written by the save that follows.
     pub fn put(&mut self, v: &mut Vault, rng: &mut dyn SecureRandom, key: &DeviceKey) {
         if self.entries.is_empty() {
+            self.dirty = false;
             return;
         }
         let Ok(seg) = LogSegment::seal(
@@ -198,15 +464,7 @@ impl LogState {
         }
     }
 
-    /// Seal the open segment if it has reached its age.
-    pub fn roll_if_old(&mut self, now: u64) {
-        if !self.entries.is_empty() && now.saturating_sub(self.started) >= SEAL_AFTER {
-            self.segment_no += 1;
-            self.entries.clear();
-        }
-    }
-
-    /// The checkpoint to keep after a write.
+    /// The checkpoint after the newest entry.
     pub fn head(&self) -> LogHead {
         LogHead {
             segment_no: self.segment_no,
@@ -215,8 +473,106 @@ impl LogState {
         }
     }
 
+    /// The open segment's number (never pruned).
+    pub fn segment_no(&self) -> u64 {
+        self.segment_no
+    }
+
     /// The device key fingerprint segments name.
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fp
+    }
+}
+
+/// Check `segs` (one device's, sorted) against `keys`, spending at most
+/// `budget` signature checks; returns which verified.
+pub fn verified_flags(
+    vault_id: &[u8; 16],
+    segs: &[Found],
+    keys: &[DevicePublic],
+    budget: &mut usize,
+) -> Vec<bool> {
+    segs.iter()
+        .map(|f| {
+            let Some(k) = keys.iter().find(|k| k.fingerprint() == f.seg.device_fp) else {
+                return false;
+            };
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            f.seg.verify(vault_id, k).is_ok()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(device: u64, no: u64, bytes: usize, newest: u64, verified: bool) -> SegInfo {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&device.to_le_bytes());
+        id[8..].copy_from_slice(&no.to_le_bytes());
+        SegInfo {
+            id,
+            device,
+            no,
+            bytes,
+            newest,
+            verified,
+        }
+    }
+
+    const DAY: u64 = 86_400;
+
+    #[test]
+    fn prunes_old_segments_from_the_old_end_only() {
+        let now = 1000 * DAY;
+        let segs = vec![
+            seg(1, 0, 100, now - 200 * DAY, true),
+            seg(1, 1, 100, now - 150 * DAY, true),
+            seg(1, 2, 100, now - 10 * DAY, true),
+            seg(1, 3, 100, now - 200 * DAY, true),
+        ];
+        let p = plan_prune(&segs, 90 * DAY, now);
+        assert_eq!(p, vec![segs[0].id, segs[1].id]);
+        // The newest is kept even when it is old.
+        let p = plan_prune(&segs[..1], 90 * DAY, now);
+        assert!(p.is_empty());
+        // An unverified segment stops pruning: nothing after it goes.
+        let mut s2 = segs.clone();
+        s2[0].verified = false;
+        assert!(plan_prune(&s2, 90 * DAY, now).is_empty());
+    }
+
+    #[test]
+    fn budgets_prune_the_biggest_verified_device_first() {
+        let now = 10 * DAY;
+        // Device 1: over its own budget.
+        let mut segs: Vec<SegInfo> = (0..10).map(|i| seg(1, i, 20_000, now, true)).collect();
+        let p = plan_prune(&segs, 90 * DAY, now);
+        assert_eq!(p.len(), 4, "200 KB down to 120 KB");
+        // 32 devices at the cap: the total is over 1 MiB, pruned to it.
+        segs.clear();
+        for d in 0..32u64 {
+            for i in 0..4 {
+                segs.push(seg(d, i, 32_000, now, true));
+            }
+        }
+        let p = plan_prune(&segs, 90 * DAY, now);
+        let left: usize = segs
+            .iter()
+            .filter(|s| !p.contains(&s.id))
+            .map(|s| s.bytes)
+            .sum();
+        assert!(left <= TOTAL_BUDGET, "{left}");
+        // Forged (unverified) bulk is not pruned, and does not steer pruning
+        // onto a real device.
+        let mut segs: Vec<SegInfo> = (0..40).map(|i| seg(7, i, 30_000, now, false)).collect();
+        segs.push(seg(1, 0, 1000, now, true));
+        segs.push(seg(1, 1, 1000, now, true));
+        let p = plan_prune(&segs, 90 * DAY, now);
+        assert_eq!(p, vec![segs[40].id]);
     }
 }
