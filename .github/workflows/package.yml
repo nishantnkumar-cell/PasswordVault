@@ -85,18 +85,14 @@ jobs:
           persist-credentials: false
           # The same tree as linux-rebuild, even if main moves meanwhile.
           ref: ${{ github.sha }}
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
-        with:
-          toolchain: 1.100.1
-      - run: sudo apt-get update && sudo apt-get install -y libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev pkg-config dpkg-dev
       - name: Version
         run: |
           export VAULT_COMMIT=${VAULT_COMMIT_SHA::7}
           echo "VAULT_VERSION=$(contrib/release/version.sh --build)" >> "$GITHUB_ENV"
-      - run: contrib/release/build-linux.sh "$VAULT_VERSION"
+      # In the pinned container (contrib/release/Dockerfile.release).
+      - run: contrib/release/build-in-container.sh deb "$VAULT_VERSION" target/packages
       - name: Check the packages
         run: |
-          test "$(target/release/vaultd --version)" = "vaultd $VAULT_VERSION"
           dpkg-deb --info target/packages/*.deb
           dpkg-deb --contents target/packages/*.deb | grep -q ./usr/bin/vaultd
           dpkg-deb --contents target/packages/*.deb | grep -q ./usr/share/doc/secret-vault/THIRD-PARTY-NOTICES.txt
@@ -113,10 +109,12 @@ jobs:
             target/packages/*.deb
             target/packages/*.tar.gz
             target/packages/*.crate
+            target/packages/*.html
+            target/packages/*.wasm
             target/packages/BUILDINFO.txt
 
-  # Builds the Linux packages a second time, from another folder with its own
-  # crate cache, and fails unless both builds give the same bytes
+  # Builds the Linux packages a second time, on another runner, in another
+  # folder, as another user, and fails unless both builds give the same bytes
   # (docs/design/reproducible-builds.md).
   linux-rebuild:
     needs: linux-packages
