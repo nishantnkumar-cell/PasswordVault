@@ -186,6 +186,13 @@ impl DeviceKey {
         )
     }
 
+    /// A secret only this device holds, mixed into the activity log mirror
+    /// key (`vault/device/v1/log-mirror`), so the vault key alone does not
+    /// open the mirror.
+    pub(crate) fn log_mirror_secret(&self) -> Zeroizing<[u8; 32]> {
+        part(&self.seed, DEVICE_PREFIX, b"log-mirror")
+    }
+
     /// Open an X-Wing box sealed to this device's public `kem` key.
     pub fn open_box(
         &self,

@@ -257,7 +257,9 @@ fn main() {
         let agent_sock = agent.clone();
         std::thread::spawn(move || {
             if signals.forever().next().is_some() {
-                d.lock().unwrap_or_else(|p| p.into_inner()).lock();
+                d.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .lock_because(vault_core::actlog::lock_reason::STOPPED);
                 let _ = std::fs::remove_file(&sock);
                 if let Some(a) = &agent_sock {
                     let _ = std::fs::remove_file(a);

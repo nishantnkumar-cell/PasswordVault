@@ -559,6 +559,19 @@ pub enum Request {
     HealthFilterChunk { data: Vec<u8> },
     /// Verify the received file and install it, unless it is not newer.
     HealthFilterCommit,
+    /// The activity log's privacy settings (docs/design/activity-log.md 2).
+    /// Answers with `ActivitySettings`.
+    ActivitySettings,
+    /// Change them, or confirm a change another device made: `keep_days`
+    /// is 30, 90 or 365. Less detail or a shorter time needs `proof` (the
+    /// master password, or another full unlock method), and is applied on
+    /// each other device only once confirmed there the same way. Answers
+    /// with `ActivitySettings`. Full clients only.
+    SetActivitySettings {
+        full_detail: bool,
+        keep_days: u16,
+        proof: Option<UnlockMethod>,
+    },
 }
 
 /// What a website asked about checking who the user is.
@@ -771,7 +784,12 @@ pub struct DeviceLog {
     pub device_id: u64,
     /// Whether this is the device the daemon runs on.
     pub own: bool,
-    /// `intact`, `gap`, `broken`, or `unverified` when no key is known.
+    /// Its name in the device registry, if it has a valid record.
+    pub name: Option<String>,
+    /// Starts with `intact`, `gap`, `broken`, `unverified` (no key known,
+    /// or segments signed by a key the registry does not list) or `no log`
+    /// (a registered device that wrote none: an older version); the rest
+    /// explains.
     pub status: String,
     /// Oldest first.
     pub entries: Vec<LogLine>,
@@ -792,6 +810,9 @@ pub struct LogLine {
     /// The item's title now, if it still exists.
     pub title: Option<String>,
     pub client: String,
+    /// What the entry's detail bytes say (unlock method, "recorded while
+    /// locked", a rollback), if anything.
+    pub detail: String,
 }
 
 /// One line of the activity log (`Request::Activity`).
@@ -1191,6 +1212,15 @@ pub enum Response {
     Health(HealthReport),
     /// What [`Request::Sends`] found.
     Sends(Vec<SentSend>),
+    /// The activity log's privacy settings as applied on this device: item
+    /// events with item ids (`full_detail`) or unlocks only, and how many
+    /// days are kept. `pending`: settings synced from another device that
+    /// log less or keep less, not applied here until confirmed.
+    ActivitySettings {
+        full_detail: bool,
+        keep_days: u16,
+        pending: Option<(bool, u16)>,
+    },
 }
 
 /// Name of the vault setting that lists the secure sends: postcard of
