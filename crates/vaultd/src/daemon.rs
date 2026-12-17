@@ -81,6 +81,8 @@ pub struct Daemon {
     quick_until: Option<SystemTime>,
     /// While locked with quick unlock on: the vault key, wrapped.
     parked: Option<Parked>,
+    /// Panic signals received through the sync folder.
+    panic_rx: crate::panic::Receiver,
     /// Programs allowed to use the Secret Service, with when; kept until
     /// vaultd exits or the user takes the approval back.
     app_allowed: BTreeMap<String, u64>,
@@ -418,6 +420,7 @@ impl Daemon {
             quick_hours: 0,
             quick_until: None,
             parked: None,
+            panic_rx: Default::default(),
             app_allowed: BTreeMap::new(),
             app_declined: HashMap::new(),
             filter_upload: None,
@@ -445,6 +448,14 @@ impl Daemon {
     pub fn tick(&mut self) {
         if self.vault.is_some() && self.last_activity.elapsed() >= self.idle {
             self.lock_because(vault_core::actlog::lock_reason::IDLE);
+        }
+        if self
+            .panic_rx
+            .last_scan
+            .is_none_or(|t| t.elapsed() >= crate::panic::SCAN_EVERY)
+        {
+            self.panic_rx.last_scan = Some(Instant::now());
+            self.scan_signals();
         }
         if self.parked.is_some() && !self.quick_open() {
             self.parked = None;
@@ -579,6 +590,10 @@ impl Daemon {
         };
         if write {
             let _ = self.save();
+        }
+        // A merge may have brought another device's registry record.
+        if self.device_key.is_some() {
+            self.refresh_standby_keys();
         }
     }
 
@@ -825,6 +840,7 @@ impl Daemon {
             "",
             &[vault_core::actlog::factor::QUICK],
         );
+        self.refresh_standby_keys();
         Ok(Response::Ok)
     }
 
@@ -2015,6 +2031,7 @@ impl Daemon {
                 self.lock_fully();
                 Ok(Response::Ok)
             }
+            Request::Panic { all } => self.panic(all),
             Request::Generate { options } => {
                 let style = PasswordStyle::Random(options).to_core();
                 Ok(Response::Generated(
@@ -2113,6 +2130,7 @@ impl Daemon {
         }
         self.file_digest = self.store.file_digest();
         self.init_log(pre);
+        self.refresh_standby_keys();
     }
 
     /// The record filed under this device's id, if it verifies. It may have
@@ -2195,6 +2213,181 @@ impl Daemon {
             .read_state("registry-epoch")
             .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
             .map_or(0, u64::from_le_bytes)
+    }
+
+    /// Keep the standby keys of this vault's devices for checking panic
+    /// signals while locked (panic-lock.md 3.4). Read from the registry,
+    /// only while unlocked.
+    fn refresh_standby_keys(&mut self) {
+        use crate::panic::{STANDBY_KEYS, StandbyKeys};
+        let Some(v) = self.vault.as_ref() else { return };
+        let now: Vec<(u64, u32, Vec<u8>)> = v
+            .settings_with_prefix(registry::SETTING_PREFIX)
+            .take(256)
+            .filter_map(|(n, b)| DeviceRecord::open(n, b).ok())
+            .filter_map(|r| {
+                Some((
+                    r.device_id,
+                    u32::try_from(r.key_epoch).ok()?,
+                    r.standby_pub.to_bytes(),
+                ))
+            })
+            .collect();
+        let old = self
+            .store
+            .read_state(STANDBY_KEYS)
+            .and_then(|b| StandbyKeys::decode(&b))
+            .unwrap_or_default();
+        let new = old.refresh(v.vault_id(), now);
+        if new != old
+            && let Err(err) = self.store.write_state(STANDBY_KEYS, &new.encode())
+        {
+            eprintln!("vaultd: could not keep the devices' standby keys: {err}");
+        }
+    }
+
+    /// Lock for a panic: everything [`Daemon::lock`] does, and the quick
+    /// unlock key is forgotten so the next unlock needs the full factors.
+    fn panic_lock_here(&mut self) {
+        self.lock();
+        self.parked = None;
+        self.quick_until = None;
+    }
+
+    /// `Request::Panic` (panic-lock.md 5.1): lock first, then sign and
+    /// write the signal for the other devices.
+    fn panic(&mut self, all: bool) -> R<Response> {
+        use crate::panic::{SIGNAL_SEEN, STANDBY_KEYS, Seen, StandbyKeys};
+        use vault_core::signal::{Kind, Panic, Scope, Signal};
+        self.panic_lock_here();
+        if !all {
+            return Ok(Response::Panicked { sent_to: None });
+        }
+        let locked = "This device is locked, but the other devices could not be told";
+        let Some(synced) = self.store.sync_path() else {
+            return Err(format!(
+                "{locked}: this vault is not synced through a folder (cloud sync carries panic signals in a later version)"
+            ));
+        };
+        let vault_id = self
+            .store
+            .read_state(STANDBY_KEYS)
+            .and_then(|b| StandbyKeys::decode(&b))
+            .map(|k| k.vault_id)
+            .ok_or(format!("{locked}: unlock once with this version first"))?;
+        let standby = self
+            .open_standby()
+            .ok_or(format!("{locked}: this device's standby key does not open"))?;
+        let key_epoch = u32::try_from(self.highest_epoch()).map_err(|_| locked.to_string())?;
+        let mut seen = Seen::decode(&self.store.read_state(SIGNAL_SEEN).unwrap_or_default());
+        let mut sig = Signal {
+            vault_id,
+            issuer: self.device,
+            counter: 0,
+            issued_at: now(),
+            kind: Kind::Panic,
+            key_epoch,
+            body: Panic {
+                scope: Scope::AllButIssuer,
+                full_unlock_next: true,
+                clear_clipboard: true,
+                stop_client_caches: true,
+            }
+            .encode()
+            .map_err(e)?,
+        };
+        sig.counter = seen.last(sig.series()).unwrap_or(0) + 1;
+        // The counter is stored before signing, so a crash never reuses it.
+        seen.set(sig.series(), sig.counter);
+        self.store
+            .write_state(SIGNAL_SEEN, &seen.encode())
+            .map_err(|err| format!("{locked}: {err}"))?;
+        let bytes = sig.sign_standby(&standby).map_err(e)?;
+        let dir = crate::panic::folder(&synced);
+        let path = dir.join(crate::panic::file_name(&sig));
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| crate::store::write_atomic(&path, &bytes))
+            .map_err(|err| format!("{locked}: {}: {err}", dir.display()))?;
+        Ok(Response::Panicked {
+            sent_to: Some(dir.display().to_string()),
+        })
+    }
+
+    /// Look for new panic signals in the sync folder (panic-lock.md 5.2),
+    /// locked or not, and lock when one is for this device.
+    fn scan_signals(&mut self) {
+        use crate::panic::{
+            MAX_FILE, MAX_FILES_PER_SCAN, Outcome, SIGNAL_SEEN, STANDBY_KEYS, Seen, StandbyKeys,
+        };
+        let Some(synced) = self.store.sync_path() else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(crate::panic::folder(&synced)) else {
+            return;
+        };
+        let Some(keys) = self
+            .store
+            .read_state(STANDBY_KEYS)
+            .and_then(|b| StandbyKeys::decode(&b))
+        else {
+            return;
+        };
+        let mut names: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| !self.panic_rx.handled.contains(n))
+            .filter(|n| n.to_str().is_some_and(|s| s.ends_with(".sig")))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        names.sort();
+        names.truncate(MAX_FILES_PER_SCAN);
+        let mut seen = Seen::decode(&self.store.read_state(SIGNAL_SEEN).unwrap_or_default());
+        let dir = crate::panic::folder(&synced);
+        for name in names {
+            let path = dir.join(&name);
+            let ok_size =
+                std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+            let outcome = if ok_size {
+                match std::fs::read(&path) {
+                    Ok(bytes) => crate::panic::judge(
+                        &bytes,
+                        self.device,
+                        &keys,
+                        &mut seen,
+                        &mut self.panic_rx.last_acted,
+                    ),
+                    Err(_) => Outcome::Later,
+                }
+            } else {
+                Outcome::Refused("not a signal file")
+            };
+            if outcome != Outcome::Later {
+                self.panic_rx.handled.insert(name.clone());
+            }
+            match outcome {
+                Outcome::Lock { issuer, .. } => {
+                    // Stored before acting (5.2 step 5).
+                    let _ = self.store.write_state(SIGNAL_SEEN, &seen.encode());
+                    self.panic_lock_here();
+                    self.store.log_activity(
+                        "panic-lock-received",
+                        &format!("device {issuer:016x}"),
+                        true,
+                    );
+                }
+                Outcome::Refused(why) => {
+                    self.store.log_activity(
+                        "panic-signal-refused",
+                        &format!("{why}: {}", name.to_string_lossy()),
+                        false,
+                    );
+                }
+                Outcome::Ignored | Outcome::Later => {}
+            }
+        }
+        let _ = self.store.write_state(SIGNAL_SEEN, &seen.encode());
     }
 
     /// Every valid registry record, this device's first. Records are
@@ -4210,6 +4403,7 @@ impl Daemon {
             | Request::CloudAttach { .. }
             | Request::Lock
             | Request::LockFully
+            | Request::Panic { .. }
             | Request::Generate { .. }
             | Request::AppApprovals
             | Request::RevokeAppApproval { .. }
@@ -4253,6 +4447,7 @@ fn activity_event(r: &Request) -> Option<(&'static str, bool)> {
         Request::Pair { .. } => ("pair", true),
         Request::Unlock { .. } => ("unlock", true),
         Request::Lock | Request::LockFully => ("lock", false),
+        Request::Panic { .. } => ("panic-lock", true),
         Request::AddPasswordSlot { .. }
         | Request::AddFido2Slot { .. }
         | Request::AddPasskeySlot { .. }

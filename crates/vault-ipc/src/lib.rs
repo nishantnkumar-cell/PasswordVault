@@ -578,6 +578,11 @@ pub enum Request {
         keep_days: u16,
         proof: Option<UnlockMethod>,
     },
+    /// Panic lock (docs/design/panic-lock.md): lock this device at once,
+    /// forget the quick unlock key so the next unlock needs the full
+    /// factors, and with `all` send a signed lock to every other device
+    /// (works while locked). Full clients only.
+    Panic { all: bool },
 }
 
 /// What a website asked about checking who the user is.
@@ -1231,6 +1236,9 @@ pub enum Response {
         keep_days: u16,
         pending: Option<(bool, u16)>,
     },
+    /// What [`Request::Panic`] did: this device is locked; `sent_to` names
+    /// where the signal for the other devices was written, if anywhere.
+    Panicked { sent_to: Option<String> },
 }
 
 /// Name of the vault setting that lists the secure sends: postcard of

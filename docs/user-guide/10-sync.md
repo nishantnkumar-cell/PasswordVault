@@ -132,6 +132,30 @@ the list. Because the list is kept in the vault file, versions before
 Removing a lost device ("Revoke device") comes in a later version; for now
 use `vault revoke` as described below.
 
+## Panic lock
+
+If a computer is taken while the vault is open, lock it from another one:
+
+```sh
+vault panic            # lock this device and every other one
+vault panic --local    # lock only this device
+```
+
+This device locks first and forgets its quick unlock key. Then it writes a
+signed lock into a folder next to the synced vault file
+(`vault.svault.signals`), which your other devices check every 5 seconds,
+locked or not. Each device that sees it locks, forgets its quick unlock key
+(so the next unlock needs the full password and key) and notes it in
+`vault activity`. It works from a locked device too: it is signed with the
+device's standby key, which can only ever ask for a lock.
+
+What it cannot do: reach a device that is off, offline or no longer
+syncing; undo anything already read or copied; or stop a device whose
+system is under someone else's control. Cloud sync and the phone apps do
+not carry it yet. Every device must have been unlocked once with this
+version (so the others know its key). Copies of a lock, and locks signed by
+anyone else, are refused and noted as `panic-signal-refused`.
+
 ## When two devices change the same item
 
 - If only one device changed it, that change wins.
