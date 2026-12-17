@@ -189,6 +189,7 @@ pub fn code_for(word: &str) -> Option<u16> {
 }
 
 /// One log record found in the vault.
+#[derive(Clone)]
 pub struct Found {
     pub id: ItemId,
     pub seg: LogSegment,
@@ -338,21 +339,31 @@ impl LogState {
         let vault_id = v.vault_id();
         let public = key.public();
         let fp = public.fingerprint();
-        let max_filed = own.iter().map(|f| f.seg.segment_no).max();
-        // The first segment number nothing has used. At the end of the
-        // number space it stays at the end: put then fails, nothing is
-        // overwritten.
-        let floor = max_filed
-            .into_iter()
-            .chain(head.map(|h| h.segment_no))
-            .max()
-            .map_or(0, |n| n.saturating_add(1));
         let newest = own
             .iter()
             .rev()
             .take(MAX_VERIFY)
             .find(|f| f.seg.verify(&vault_id, &public).is_ok())
             .map(|f| f.seg.clone());
+        // Records that do not verify (an earlier key's, or forged) count for
+        // numbering only near what this device knows it wrote: one filed at
+        // a huge number cannot push this device to the end of the number
+        // space, where it could no longer seal segments.
+        let known = newest
+            .as_ref()
+            .map(|s| s.segment_no)
+            .into_iter()
+            .chain(head.map(|h| h.segment_no))
+            .max()
+            .unwrap_or(0);
+        let plausible = |f: &&Found| f.seg.segment_no <= known.saturating_add(MAX_JUMP);
+        let max_filed = own.iter().filter(plausible).map(|f| f.seg.segment_no).max();
+        // The first segment number nothing has used.
+        let floor = max_filed
+            .into_iter()
+            .chain(head.map(|h| h.segment_no))
+            .max()
+            .map_or(0, |n| n.saturating_add(1));
         let mut st = LogState {
             chain: Chain::start(vault_id, device_id, &fp),
             fp,
@@ -384,9 +395,12 @@ impl LogState {
                 st.entries = s.entries;
             }
         } else if !own.is_empty() {
+            let base = head.map_or(0, |h| h.next_seq);
             let claimed = own
                 .iter()
+                .filter(plausible)
                 .filter_map(|f| f.seg.first_seq.checked_add(f.seg.entries.len() as u64))
+                .filter(|n| *n <= base.saturating_add(MAX_SEQ_JUMP))
                 .max()
                 .unwrap_or(0);
             match head {
@@ -594,6 +608,13 @@ impl LogState {
     }
 }
 
+/// How far above what this device knows it wrote a record that does not
+/// verify may move segment numbering ([`LogState::open`]).
+pub const MAX_JUMP: u64 = 1 << 20;
+/// How far above the checkpoint a record that does not verify may move the
+/// next seq.
+pub const MAX_SEQ_JUMP: u64 = 1 << 28;
+
 /// Signature checks per device in one pass.
 pub const MAX_VERIFY_PER_DEVICE: usize = 1024;
 
@@ -765,5 +786,82 @@ mod tests {
             t2 + 1,
         );
         assert_eq!(again.next_seq(), 2);
+    }
+
+    fn filed(v: &mut Vault, key: &DeviceKey, no: u64, first_seq: u64) -> Found {
+        let mut rng = vault_core::OsRandom;
+        let mut c = Chain::start(v.vault_id(), 9, &key.public().fingerprint());
+        c.next_seq = first_seq;
+        let e = c
+            .append(1, event::UNLOCK, true, None, None, "", b"")
+            .unwrap();
+        let seg = LogSegment::seal(key, &v.vault_id(), 9, no, vec![e]).unwrap();
+        let rec = seg.to_record().unwrap();
+        let id = segment_id(&v.vault_id(), 9, no);
+        v.put_item(&mut rng, &id, &rec).unwrap();
+        Found {
+            id,
+            seg,
+            bytes: rec.len(),
+        }
+    }
+
+    #[test]
+    fn a_new_key_numbers_above_old_records_and_ignores_absurd_ones() {
+        let mut rng = vault_core::OsRandom;
+        let mut v = Vault::new(&mut rng).unwrap();
+        let old = DeviceKey::generate(&mut rng).unwrap();
+        let new = DeviceKey::generate(&mut rng).unwrap();
+        let own = vec![filed(&mut v, &old, 0, 0), filed(&mut v, &old, 1, 1)];
+        let l = LogState::open(&v, 9, &new, &own, None, LogSettings::default(), 10);
+        assert_eq!((l.segment_no(), l.next_seq()), (2, 2));
+        // With the checkpoint: carries on from it.
+        let head = LogHead {
+            segment_no: 1,
+            next_seq: 5,
+            head: [7; 32],
+        };
+        let l = LogState::open(&v, 9, &new, &own, Some(head), LogSettings::default(), 10);
+        assert_eq!(
+            (l.segment_no(), l.next_seq(), l.head().head),
+            (2, 5, [7; 32])
+        );
+        // A forged record far out does not move numbering or seqs.
+        let mut own2 = own.clone();
+        own2.push(filed(&mut v, &old, u64::MAX - 1, u64::MAX - 5));
+        let l = LogState::open(&v, 9, &new, &own2, None, LogSettings::default(), 10);
+        assert_eq!((l.segment_no(), l.next_seq()), (2, 2));
+    }
+
+    #[test]
+    fn a_rollback_starts_a_new_segment_from_the_checkpoint() {
+        let mut rng = vault_core::OsRandom;
+        let mut v = Vault::new(&mut rng).unwrap();
+        let key = DeviceKey::generate(&mut rng).unwrap();
+        let own = vec![filed(&mut v, &key, 0, 0)];
+        let head = LogHead {
+            segment_no: 3,
+            next_seq: 40,
+            head: [8; 32],
+        };
+        let mut l = LogState::open(&v, 9, &key, &own, Some(head), LogSettings::default(), 10);
+        assert_eq!(l.segment_no(), 4, "never segment 0 again");
+        assert_eq!(l.catch_up(&mut v, &mut rng, &key, &head), Some((40, 1)));
+        let e = l
+            .append(
+                &mut v,
+                &mut rng,
+                &key,
+                11,
+                event::LOCK,
+                true,
+                None,
+                None,
+                "",
+                b"",
+            )
+            .unwrap();
+        assert_eq!((e.seq, e.prev), (40, [8; 32]));
+        assert_eq!(l.segment_no(), 4);
     }
 }
