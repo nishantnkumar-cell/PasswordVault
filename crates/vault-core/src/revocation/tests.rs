@@ -108,6 +108,18 @@ fn states_follow_the_records() {
             vec![(D, Disputed), (B, Disputed)],
         ),
         (
+            "two devices revoked each other; one resolves, revoking the other (review 5d)",
+            ledger(
+                &[rd.clone(), rb.clone()],
+                &[
+                    dd.clone(),
+                    db.clone(),
+                    dec(B, D, 2, Verdict::Revoke, &[(B, 1), (D, 1)]),
+                ],
+            ),
+            vec![(B, SettledRevoked), (D, Active)],
+        ),
+        (
             "a decision about its own decider is ignored (review 5a)",
             ledger(&[rd.clone()], &[dd.clone(), dec(D, D, 2, Verdict::Keep, &[(B, 1)])]),
             vec![(D, SettledRevoked)],

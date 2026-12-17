@@ -3643,29 +3643,46 @@ fn revoking_a_device_cuts_it_off_and_refuses_its_copies() {
     assert!(info.revoke_note.unwrap().contains("not finished"));
     assert_eq!(state_of(&mut a, a_id), "active");
 
-    // D learns of it (the records are still under the old key) and answers
-    // with a counter-revoke: it becomes a dispute record (4.2 step 2). D is
-    // offline from now on, so it lands only in its own copy.
+    // D learns of it (the records are still under the old key). Settled:
+    // it cannot answer with a counter-revoke (review 5a), so it cannot
+    // block the rotation either (5c). D is offline from now on.
     converge(&mut a, &mut d, |d| state_of(d, d_id) == "revoked");
     set_sync(&mut d, None);
     let keep_d = strong(&mut d, &code);
-    let counter = plan(&mut d, a_id, keep_d());
-    assert!(counter.disputed);
-    assert_eq!(state_of(&mut d, a_id), "disputed");
+    let m = d.err(Request::DeviceRevoke {
+        device: a_id,
+        keep: keep_d(),
+        reason: 1,
+    });
+    assert!(m.contains("itself revoked"), "{m}");
+    assert_eq!(state_of(&mut d, a_id), "active");
     put(&mut d, None, "Written by D");
 
-    // Step 3 done by the client; then steps 4 to 11.
-    a.ok(Request::DeviceRevokeServer {
+    // Step 3 needs the ticket of the authenticated revoke (review, low).
+    let m = a.err(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: [0; 32],
         own_removed: true,
         stored: Vec::new(),
         replaced: Vec::new(),
+        admin_replaced: false,
+    });
+    assert!(m.contains("not authenticated"), "{m}");
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        ticket: p.ticket,
+        own_removed: true,
+        stored: Vec::new(),
+        replaced: Vec::new(),
+        admin_replaced: false,
     });
     let r = finish(&mut a, d_id, keep());
     assert!(!r.unfinished);
     assert!(r.removed.is_empty());
     assert!(r.items_marked >= 1);
     assert!(r.not_done.iter().any(|n| n.contains("notice")));
+    // Folder sync: no server access is claimed removed (review 7).
+    assert!(r.not_done.iter().any(|n| n.contains("cloud sync is off")));
     assert_eq!(device_of(&mut a, d_id).revoke_note, None);
     // The kept slots open the new key.
     relock(&mut a, PW);
@@ -3715,14 +3732,19 @@ fn revoking_a_device_cuts_it_off_and_refuses_its_copies() {
     assert_eq!(state_of(&mut b, b_id), "active");
 }
 
-/// Design 4.2 step 2 and 4.5: A revokes B; B, which still has the vault key
-/// and sees the record, answers by revoking A. That is written as a dispute
-/// record, both are disputed, and A's revoke stops before any key changes.
+/// Design 4.2 step 2 and 4.5: A and B revoke each other before either sees
+/// the other's records. Once synced both are disputed and a third device
+/// rotates nothing. The dispute can always be resolved with strong
+/// authentication (review 5d), here from A, which is itself in it.
 #[test]
 fn a_counter_revoke_makes_a_dispute_and_nothing_rotates() {
     let shared = tempfile::tempdir().unwrap();
     let synced = shared.path().join("vault.svault");
-    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (dir_a, dir_b, dir_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
     let mut a = C::new(&start(
         dir_a.path(),
         server::current_user(),
@@ -3732,29 +3754,73 @@ fn a_counter_revoke_makes_a_dispute_and_nothing_rotates() {
     set_sync(&mut a, Some(&synced));
     relock(&mut a, PW);
     let mut b = join_folder(dir_b.path(), &synced);
-    converge(&mut b, &mut a, |a| devices(a).len() == 2);
+    let mut c = join_folder(dir_c.path(), &synced);
+    converge(&mut b, &mut a, |a| devices(a).len() >= 2);
+    converge(&mut c, &mut a, |a| devices(a).len() == 3);
+    converge(&mut a, &mut b, |b| devices(b).len() == 3);
+    converge(&mut a, &mut c, |c| devices(c).len() == 3);
     let (a_id, b_id) = (my_id(&mut a), my_id(&mut b));
 
+    // Both offline, each revokes the other.
+    set_sync(&mut a, None);
+    set_sync(&mut b, None);
     let keep = strong(&mut a, &code);
     assert!(!plan(&mut a, b_id, keep()).disputed);
-    converge(&mut a, &mut b, |b| state_of(b, b_id) == "revoked");
     let keep_b = strong(&mut b, &code);
-    assert!(plan(&mut b, a_id, keep_b()).disputed);
+    assert!(!plan(&mut b, a_id, keep_b()).disputed);
+    set_sync(&mut a, Some(&synced));
+    set_sync(&mut b, Some(&synced));
     converge(&mut b, &mut a, |a| state_of(a, a_id) == "disputed");
     assert_eq!(state_of(&mut a, b_id), "disputed");
+    converge(&mut a, &mut c, |c| state_of(c, b_id) == "disputed");
+    assert_eq!(state_of(&mut c, a_id), "disputed");
 
-    // Nothing automatic: no rotation, and B still opens what A writes.
-    let m = a.err(Request::DeviceRevokeFinish {
+    // C, with no revoke of its own under way, rotates nothing.
+    let keep_c = strong(&mut c, &code);
+    let m = c.err(Request::DeviceRevokeFinish {
         device: b_id,
+        keep: keep_c(),
+    });
+    assert!(m.contains("no revoke"), "{m}");
+
+    // A resolves: B revoked. A cannot decide about itself, nor without a
+    // second factor, nor about a device that is not disputed.
+    let pw_slot = slot_of(&mut a, "password");
+    let m = a.err(Request::DeviceResolve {
+        decisions: vec![(a_id, true)],
         keep: keep(),
     });
-    assert!(m.contains("conflict"), "{m}");
-    put(&mut a, None, "After the dispute");
-    converge(&mut a, &mut b, |b| {
-        titles(b).contains(&"After the dispute".to_owned())
+    assert!(m.contains("itself"), "{m}");
+    let m = a.err(Request::DeviceResolve {
+        decisions: vec![(b_id, false)],
+        keep: vec![(pw_slot, pw())],
     });
-    // Running the revoke again says the same.
-    assert!(plan(&mut a, b_id, keep()).disputed);
+    assert!(m.contains("second factor"), "{m}");
+    let c_id = my_id(&mut c);
+    a.err(Request::DeviceResolve {
+        decisions: vec![(c_id, true)],
+        keep: keep(),
+    });
+    a.ok(Request::DeviceResolve {
+        decisions: vec![(b_id, false)],
+        keep: keep(),
+    });
+    assert_eq!(state_of(&mut a, b_id), "revoked");
+    assert_eq!(state_of(&mut a, a_id), "active");
+    converge(&mut a, &mut c, |c| state_of(c, b_id) == "revoked");
+    assert_eq!(state_of(&mut c, a_id), "active");
+    // A finishes its revoke of B.
+    let p = plan(&mut a, b_id, keep());
+    assert!(!p.disputed);
+    a.ok(Request::DeviceRevokeServer {
+        device: b_id,
+        ticket: p.ticket,
+        own_removed: true,
+        stored: Vec::new(),
+        replaced: Vec::new(),
+        admin_replaced: false,
+    });
+    assert!(!finish(&mut a, b_id, keep()).unfinished);
 }
 
 /// Design 8: a revoke interrupted after step 2 (here: the vault locked, as
@@ -3821,9 +3887,11 @@ fn an_interrupted_revoke_resumes() {
     // The server cannot be reached: the keys still change.
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: p.ticket,
         own_removed: false,
         stored: Vec::new(),
         replaced: Vec::new(),
+        admin_replaced: false,
     });
     let r = finish(&mut a, d_id, keep());
     assert!(r.unfinished);
@@ -3840,17 +3908,25 @@ fn an_interrupted_revoke_resumes() {
     assert!(!p.own_removed);
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: p.ticket,
         own_removed: true,
         stored: Vec::new(),
         replaced: Vec::new(),
+        admin_replaced: false,
     });
     let r = finish(&mut a, d_id, keep());
     assert!(!r.unfinished);
     assert_eq!(r.items_marked, 0);
     assert!(r.removed.is_empty());
     assert_eq!(device_of(&mut a, d_id).revoke_note, None);
-    // Now E can be revoked.
+    // Now E can be revoked; that revoke can be given up (review 6): the
+    // note goes, the records stay.
     assert!(!plan(&mut a, e_id, keep()).disputed);
+    assert!(device_of(&mut a, e_id).revoke_note.is_some());
+    a.ok(Request::DeviceRevokeAbandon { device: e_id });
+    assert_eq!(device_of(&mut a, e_id).revoke_note, None);
+    assert_eq!(state_of(&mut a, e_id), "revoked");
+    a.err(Request::DeviceRevokeAbandon { device: e_id });
 }
 
 /// Design 4.2 steps 3 and 6: the person's access to an owned shared
@@ -3913,15 +3989,19 @@ fn a_revoke_replaces_collection_access_and_rotates_owned_collections() {
     elsewhere.mailbox = "fedcba9876543210fedcba9876543210".into();
     a.err(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: p.ticket,
         own_removed: true,
         stored: vec![(cid, elsewhere)],
         replaced: Vec::new(),
+        admin_replaced: false,
     });
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: p.ticket,
         own_removed: true,
         stored: vec![(cid, mailbox_access("00000000000000cc"))],
         replaced: Vec::new(),
+        admin_replaced: false,
     });
     assert_eq!(
         collections(&mut a)[0].device.as_ref().unwrap().device,
@@ -3933,9 +4013,11 @@ fn a_revoke_replaces_collection_access_and_rotates_owned_collections() {
     assert!(p.collections[0].access == mailbox_access("00000000000000cc"));
     a.ok(Request::DeviceRevokeServer {
         device: d_id,
+        ticket: p.ticket,
         own_removed: false,
         stored: Vec::new(),
         replaced: vec![cid],
+        admin_replaced: false,
     });
     assert!(plan(&mut a, d_id, keep()).collections.is_empty());
     let r = finish(&mut a, d_id, keep());

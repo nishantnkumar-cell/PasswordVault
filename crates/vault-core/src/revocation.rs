@@ -461,6 +461,7 @@ pub struct Analysis {
     holds: BTreeMap<u64, Verdict>,
     /// Devices named by a live revocation.
     live_targets: BTreeSet<u64>,
+    settled: BTreeSet<(u64, u64, u64)>,
     tainted: BTreeSet<u64>,
     ignored: Vec<(Kind, u64, u64)>,
     /// `(signer, epoch)` of every record, ignored ones too.
@@ -537,10 +538,26 @@ impl Ledger {
             .iter()
             .filter_map(|&t| index.holds(t).map(|v| (t, v)))
             .collect();
+        // A revocation is answered by a holding decision about its target,
+        // or by one about its revoker that lists it in `settles`.
+        let mut settled: BTreeSet<(u64, u64, u64)> = BTreeSet::new();
+        for &t in holds.keys() {
+            if let Some((_, top)) = index.top(t) {
+                for d in top {
+                    for r in index.by(t) {
+                        if d.settles.contains(&(r.revoker, r.epoch)) {
+                            settled.insert((r.target, r.revoker, r.epoch));
+                        }
+                    }
+                }
+            }
+        }
         let live_targets = index
             .revs
             .iter()
-            .filter(|r| !holds.contains_key(&r.target))
+            .filter(|r| {
+                !holds.contains_key(&r.target) && !settled.contains(&(r.target, r.revoker, r.epoch))
+            })
             .map(|r| r.target)
             .collect();
         let tainted = self
@@ -559,6 +576,7 @@ impl Ledger {
             index,
             holds,
             live_targets,
+            settled,
             tainted,
             ignored,
             signed,
@@ -649,8 +667,11 @@ impl Analysis {
         self.holds.get(&t).copied()
     }
 
+    /// Not answered by a decision: neither a holding decision about its
+    /// target, nor a holding decision about its revoker that settles it.
     fn live(&self, r: &DeviceRevocation) -> bool {
         !self.holds.contains_key(&r.target)
+            && !self.settled.contains(&(r.target, r.revoker, r.epoch))
     }
 
     /// A revocation is contested when it is a dispute record, or its revoker

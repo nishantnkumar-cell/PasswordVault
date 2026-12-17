@@ -617,7 +617,10 @@ impl Daemon {
                 p.replaced.push(*id);
             }
         }
-        if self.revoke_complete(&p) {
+        // The admin key is replaced after the rest (step 9 follows step 4):
+        // only that report can end the revoke here; otherwise
+        // `DeviceRevokeFinish` does.
+        if admin_replaced && self.revoke_complete(&p) {
             self.store.remove_state(PROGRESS);
             self.revoke_ticket = None;
         } else {
