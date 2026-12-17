@@ -444,12 +444,17 @@ mod tests {
 
     #[test]
     fn upload_installs_newer_lists_only() {
+        use vault_core::SecureRandom;
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let dir = tmp().join("upload");
         std::fs::create_dir_all(&dir).unwrap();
         let signer = ReleaseSigner::generate(&mut OsRandom).unwrap();
         let key_text = signer.public_key().to_text();
-        let make = |date: u64, salt: u64| {
+        let make = |date: u64| {
+            // Different contents on every call.
+            let mut salt = [0u8; 8];
+            OsRandom.fill(&mut salt).unwrap();
+            let salt = u64::from_le_bytes(salt);
             let keys: Vec<u64> = (0..500u64)
                 .map(|i| breach::key_of(&format!("{salt}-{i}")))
                 .collect();
@@ -473,7 +478,7 @@ mod tests {
         };
         let installed = || std::fs::read(dir.join(FILE_NAME)).unwrap();
 
-        let first = make(20, 1);
+        let first = make(20);
         send(&first).unwrap();
         assert_eq!(installed(), first.0);
         #[cfg(unix)]
@@ -488,17 +493,17 @@ mod tests {
         // The same bytes again change nothing.
         send(&first).unwrap();
         // Older, or the same date with other contents: refused.
-        for other in [make(19, 2), make(20, 2)] {
+        for other in [make(19), make(20)] {
             assert!(send(&other).unwrap_err().contains("not newer"));
             assert_eq!(installed(), first.0);
         }
         // A bad signature keeps the old list.
-        let mut bad = make(30, 3);
+        let mut bad = make(30);
         bad.2[0] ^= 1;
         assert!(send(&bad).is_err());
         assert_eq!(installed(), first.0);
         // Too little, or too much, is refused.
-        let (file, sums, sig) = make(30, 3);
+        let (file, sums, sig) = make(30);
         let mut u = Upload::begin(&dir, file.len() as u64, sums.clone(), sig.clone()).unwrap();
         u.push(&file[..10]).unwrap();
         assert!(u.commit_with(&key_text).unwrap_err().contains("incomplete"));
@@ -506,7 +511,7 @@ mod tests {
         assert!(u.push(&file).is_err());
         drop(u);
         assert!(!dir.join(TMP_NAME).exists());
-        let newer = make(30, 3);
+        let newer = make(30);
         send(&newer).unwrap();
         assert_eq!(installed(), newer.0);
         assert!(open_with(&dir, &key_text, RACY).unwrap().is_some());
