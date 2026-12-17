@@ -6,6 +6,62 @@
 
 use std::collections::BTreeMap;
 
+use crate::item::{CustomField, FieldKind, ItemData};
+
+/// A finding the person can dismiss for one item. Kept in the item as the
+/// hidden field `Vault health dismissed <reason>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Likely breached.
+    Breached,
+    /// Reused password.
+    Reused,
+    /// Weak password.
+    Weak,
+    /// Old password.
+    Old,
+    /// Two-step sign-in available (and "website but no one-time code").
+    TwoStep,
+}
+
+impl Reason {
+    /// The name of the item field that records the dismissal.
+    pub fn field(self) -> &'static str {
+        match self {
+            Reason::Breached => "Vault health dismissed breached",
+            Reason::Reused => "Vault health dismissed reused",
+            Reason::Weak => "Vault health dismissed weak",
+            Reason::Old => "Vault health dismissed old",
+            Reason::TwoStep => "Vault health dismissed two-step",
+        }
+    }
+
+    /// Whether this finding was dismissed on `item`.
+    pub fn is_dismissed(self, item: &ItemData) -> bool {
+        item.fields.iter().any(|f| f.name == self.field())
+    }
+
+    /// Record the dismissal on `item` (the caller saves it).
+    pub fn dismiss(self, item: &mut ItemData) {
+        if !self.is_dismissed(item) {
+            item.fields.push(CustomField {
+                name: self.field().to_owned(),
+                value: "yes".to_owned(),
+                kind: FieldKind::Hidden,
+            });
+        }
+    }
+}
+
+/// The part of a stored password whose strength the health check judges.
+/// zxcvbn's cost grows much faster than the length (half a second for 100
+/// look-alike symbols), and the caller answers nothing else meanwhile; 32
+/// characters take milliseconds and are plenty to tell a weak one.
+pub fn judged(p: &str) -> &str {
+    const MOST: usize = 32;
+    p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
+}
+
 /// A password counts as old after this long (seconds).
 pub const OLD_AFTER: u64 = 365 * 86_400;
 

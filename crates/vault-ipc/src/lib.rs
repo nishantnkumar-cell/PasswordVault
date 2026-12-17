@@ -27,6 +27,8 @@ pub use vault_core::{ItemId, SlotId};
 
 /// Largest frame accepted in either direction.
 pub const MAX_FRAME: usize = 16 << 20;
+/// Largest piece of a breach list in one request.
+pub const FILTER_CHUNK: usize = 1 << 20;
 
 /// Secret text that is zeroized when dropped.
 pub type Secret = Zeroizing<String>;
@@ -544,6 +546,19 @@ pub enum Request {
         add: Vec<SentSend>,
         remove: Vec<String>,
     },
+    /// Start handing `vaultd` a downloaded breach list (`pwned.svf`, `size`
+    /// bytes) with the release's signed checksums (vault-health.md 5). Then
+    /// the file in [`Request::HealthFilterChunk`]s, then
+    /// [`Request::HealthFilterCommit`]. Full clients only.
+    HealthFilterBegin {
+        size: u64,
+        sums: Vec<u8>,
+        sig: Vec<u8>,
+    },
+    /// The next part of the file, at most [`FILTER_CHUNK`] bytes.
+    HealthFilterChunk { data: Vec<u8> },
+    /// Verify the received file and install it, unless it is not newer.
+    HealthFilterCommit,
 }
 
 /// What a website asked about checking who the user is.

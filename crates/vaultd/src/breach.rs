@@ -3,19 +3,19 @@
 //! `SHA256SUMS.txt.sig` beside it. It is read with positioned reads (not
 //! mapped, because the daemon runs under `mlockall`); the file is checked
 //! against the signed checksums before any lookup, and the page cache is
-//! dropped after each run. Downloading it is the client's job; nothing here
-//! touches the network.
+//! dropped after each run. Downloading it is the client's job; it hands the
+//! file over in pieces ([`Upload`]). Nothing here touches the network.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use vault_core::breach::{self, Checker, FILE_NAME};
 use vault_core::fuse::{FuseError, ReadAt};
-use vault_core::release::{FileHasher, ReleasePublicKey};
-use vault_ipc::BreachState;
+use vault_core::release::{FileHasher, ReleasePublicKey, parse_sums};
+use vault_ipc::{BreachState, FILTER_CHUNK};
 
 /// The release public key, built in from the committed file.
 const RELEASE_KEY: &str = include_str!("../../../contrib/release/release-signing.pub");
@@ -246,12 +246,123 @@ fn verify_file(
     }))
 }
 
+/// Largest filter accepted: the release asset limit.
+const MAX_FILTER: u64 = 2 << 30;
+const MAX_SUMS: usize = 64 << 10;
+const MAX_SIG: usize = 8 << 10;
+const TMP_NAME: &str = "pwned.svf.tmp";
+
+/// A breach list being received. The temporary file is removed when this is
+/// dropped without [`Upload::commit`] having renamed it into place.
+pub struct Upload {
+    dir: PathBuf,
+    file: File,
+    left: u64,
+    sums: Vec<u8>,
+    sig: Vec<u8>,
+}
+
+impl Upload {
+    /// Make the temporary file (mode 0600) for `size` bytes.
+    pub fn begin(dir: &Path, size: u64, sums: Vec<u8>, sig: Vec<u8>) -> Result<Upload, String> {
+        if size == 0 || size > MAX_FILTER || sums.len() > MAX_SUMS || sig.len() > MAX_SIG {
+            return Err("that is not a breach list: the size is wrong".into());
+        }
+        let path = dir.join(TMP_NAME);
+        let _ = std::fs::remove_file(&path);
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let file = o.open(&path).map_err(write_error)?;
+        Ok(Upload {
+            dir: dir.to_path_buf(),
+            file,
+            left: size,
+            sums,
+            sig,
+        })
+    }
+
+    /// Append the next piece.
+    pub fn push(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() > FILTER_CHUNK || data.len() as u64 > self.left {
+            return Err("more of the breach list arrived than announced".into());
+        }
+        self.file.write_all(data).map_err(write_error)?;
+        self.left -= data.len() as u64;
+        Ok(())
+    }
+
+    /// Verify the received file against the signed checksums and rename it
+    /// over the installed one. An older list, or a different one of the same
+    /// date, is refused; the installed bytes again are a no-op.
+    pub fn commit(self) -> Result<(), String> {
+        self.commit_with(RELEASE_KEY)
+    }
+
+    fn commit_with(mut self, key_text: &str) -> Result<(), String> {
+        if self.left != 0 {
+            return Err("the breach list is incomplete".into());
+        }
+        self.file.sync_all().map_err(write_error)?;
+        std::io::Seek::rewind(&mut self.file).map_err(|e| e.to_string())?;
+        let meta = self.file.metadata().map_err(|e| e.to_string())?;
+        let new = verify_file(&mut self.file, &meta, key_text, &self.sums, &self.sig)?;
+        // An installed list that does not verify protects nothing, so it can
+        // be replaced whatever its date says.
+        if let Ok(Some(old)) = open_with(&self.dir, key_text, RACY) {
+            let old_sums = std::fs::read(self.dir.join(SUMS_NAME)).map_err(|e| e.to_string())?;
+            if listed_hash(&old_sums) == listed_hash(&self.sums) {
+                return Ok(());
+            }
+            breach::check_newer(Some(&old.checker.info()), &new.checker.info())
+                .map_err(|e| e.to_string())?;
+        }
+        drop(new);
+        // Close the cached handle to the old file (Windows cannot replace an
+        // open one).
+        *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        for (name, bytes) in [(SUMS_NAME, &self.sums), (SIG_NAME, &self.sig)] {
+            let tmp = self.dir.join(format!("{name}.tmp"));
+            std::fs::write(&tmp, bytes)
+                .and_then(|()| std::fs::rename(&tmp, self.dir.join(name)))
+                .map_err(write_error)?;
+        }
+        std::fs::rename(self.dir.join(TMP_NAME), self.dir.join(FILE_NAME)).map_err(write_error)
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        // After a successful commit there is nothing left under this name.
+        let _ = std::fs::remove_file(self.dir.join(TMP_NAME));
+    }
+}
+
+fn write_error(e: std::io::Error) -> String {
+    format!("cannot save the breach list: {e}")
+}
+
+/// The filter's checksum as listed in verified checksum text.
+fn listed_hash(sums: &[u8]) -> Option<[u8; 32]> {
+    let text = std::str::from_utf8(sums).ok()?;
+    let entries = parse_sums(text).ok()?;
+    entries
+        .iter()
+        .find(|e| e.name == FILE_NAME)
+        .map(|e| e.sha256)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vault_core::OsRandom;
     use vault_core::fuse::build;
     use vault_core::release::ReleaseSigner;
+
+    /// The cache has one slot and the counter is global: one test at a time.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     fn tmp() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!(
@@ -267,6 +378,7 @@ mod tests {
 
     #[test]
     fn missing_unsigned_and_good() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let dir = tmp();
         let signer = ReleaseSigner::generate(&mut OsRandom).unwrap();
         let key_text = signer.public_key().to_text();
@@ -327,6 +439,77 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         std::fs::write(dir.join(FILE_NAME), &bad).unwrap();
         assert!(open_with(&dir, &key_text, Duration::ZERO).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_installs_newer_lists_only() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tmp().join("upload");
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer = ReleaseSigner::generate(&mut OsRandom).unwrap();
+        let key_text = signer.public_key().to_text();
+        let make = |date: u64, salt: u64| {
+            let keys: Vec<u64> = (0..500u64)
+                .map(|i| breach::key_of(&format!("{salt}-{i}")))
+                .collect();
+            let file = build(&keys, date).unwrap();
+            let mut h = FileHasher::new();
+            h.update(&file);
+            let sums = format!(
+                "{}  {FILE_NAME}\n",
+                data_encoding::HEXLOWER.encode(&h.finish())
+            )
+            .into_bytes();
+            let sig = signer.sign(&sums).unwrap();
+            (file, sums, sig)
+        };
+        let send = |(file, sums, sig): &(Vec<u8>, Vec<u8>, Vec<u8>)| {
+            let mut u = Upload::begin(&dir, file.len() as u64, sums.clone(), sig.clone())?;
+            for part in file.chunks(100) {
+                u.push(part)?;
+            }
+            u.commit_with(&key_text)
+        };
+        let installed = || std::fs::read(dir.join(FILE_NAME)).unwrap();
+
+        let first = make(20, 1);
+        send(&first).unwrap();
+        assert_eq!(installed(), first.0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(FILE_NAME))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // The same bytes again change nothing.
+        send(&first).unwrap();
+        // Older, or the same date with other contents: refused.
+        for other in [make(19, 2), make(20, 2)] {
+            assert!(send(&other).unwrap_err().contains("not newer"));
+            assert_eq!(installed(), first.0);
+        }
+        // A bad signature keeps the old list.
+        let mut bad = make(30, 3);
+        bad.2[0] ^= 1;
+        assert!(send(&bad).is_err());
+        assert_eq!(installed(), first.0);
+        // Too little, or too much, is refused.
+        let (file, sums, sig) = make(30, 3);
+        let mut u = Upload::begin(&dir, file.len() as u64, sums.clone(), sig.clone()).unwrap();
+        u.push(&file[..10]).unwrap();
+        assert!(u.commit_with(&key_text).unwrap_err().contains("incomplete"));
+        let mut u = Upload::begin(&dir, 5, sums, sig).unwrap();
+        assert!(u.push(&file).is_err());
+        drop(u);
+        assert!(!dir.join(TMP_NAME).exists());
+        let newer = make(30, 3);
+        send(&newer).unwrap();
+        assert_eq!(installed(), newer.0);
+        assert!(open_with(&dir, &key_text, RACY).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

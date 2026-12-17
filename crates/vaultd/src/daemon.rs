@@ -36,6 +36,8 @@ use vault_core::identity::Identity;
 /// Relying party ID for FIDO2 credentials created by this daemon.
 pub const RP_ID: &str = vault_hw::RP_ID;
 
+const NO_UPLOAD: &str = "no breach list is being sent";
+
 /// Failed attempts allowed before backoff starts.
 const FREE_ATTEMPTS: u32 = 3;
 /// Longest wait between attempts.
@@ -77,6 +79,8 @@ pub struct Daemon {
     app_allowed: BTreeMap<String, u64>,
     /// Programs declined in the approval window, and when.
     app_declined: HashMap<String, Instant>,
+    /// A breach list a client is streaming in.
+    filter_upload: Option<crate::breach::Upload>,
     /// Shared collections, open while the vault is unlocked.
     shared: crate::shared::Shared,
     shared_check: Option<Instant>,
@@ -383,6 +387,7 @@ impl Daemon {
             parked: None,
             app_allowed: BTreeMap::new(),
             app_declined: HashMap::new(),
+            filter_upload: None,
             shared: crate::shared::Shared::new(Path::new(".")),
             shared_check: None,
             reuse_limit: phishing::Limiter::new(REUSE_PER_SITE, REUSE_OVERALL, LIMIT_WINDOW),
@@ -3856,6 +3861,32 @@ impl Daemon {
                     conflict_sites: plan.conflict_sites,
                 })
             }
+            Request::HealthFilterBegin { size, sums, sig } => {
+                // Dropping the old one first removes its temporary file
+                // before the new one is made under the same name.
+                self.filter_upload = None;
+                self.filter_upload = Some(crate::breach::Upload::begin(
+                    &self.health_dir(),
+                    size,
+                    sums,
+                    sig,
+                )?);
+                Ok(Response::Ok)
+            }
+            Request::HealthFilterChunk { data } => {
+                let upload = self.filter_upload.as_mut().ok_or(NO_UPLOAD)?;
+                if let Err(m) = upload.push(&data) {
+                    self.filter_upload = None;
+                    return Err(m);
+                }
+                Ok(Response::Ok)
+            }
+            Request::HealthFilterCommit => {
+                // Under the daemon lock (about a second of hashing), so no
+                // other upload can touch the temporary file meanwhile.
+                self.filter_upload.take().ok_or(NO_UPLOAD)?.commit()?;
+                Ok(Response::Ok)
+            }
             Request::SyncNow => {
                 self.vault()?;
                 self.sync_shared(true);
@@ -4206,14 +4237,7 @@ fn check_new_password(p: &str) -> R<()> {
     ))
 }
 
-/// The part of a stored password whose strength the health check judges.
-/// zxcvbn's cost grows much faster than the length (half a second for 100
-/// look-alike symbols), and the daemon answers nothing else meanwhile; 32
-/// characters take milliseconds and are plenty to tell a weak one.
-pub(crate) fn judged(p: &str) -> &str {
-    const MOST: usize = 32;
-    p.char_indices().nth(MOST).map_or(p, |(i, _)| &p[..i])
-}
+pub(crate) use vault_core::health::judged;
 
 fn is_system_record(data: &[u8]) -> bool {
     data.first() == Some(&vault_core::item::SYSTEM_RECORD_SCHEMA)

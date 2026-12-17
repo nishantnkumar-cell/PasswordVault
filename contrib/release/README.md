@@ -95,31 +95,36 @@ attestation (`gh attestation verify`) for the first release with the new key.
 The offline breach check reads one file, `pwned.svf`: an 8-bit binary fuse
 filter over the SHA-1 hashes of Have I Been Pwned's Pwned Passwords (about
 1.1 GB, about 1 in 256 false positives; docs/design/vault-health.md). It is a
-release asset listed in the release's signed `SHA256SUMS.txt`, so it is covered
+release asset listed in that release's signed `SHA256SUMS.txt`, so it is covered
 by `SHA256SUMS.txt.sig` (ML-DSA-65 + Ed25519). `vaultd` refuses a copy whose
 signature or SHA-256 does not match, and one that is not newer than the
 installed list.
 
-Building it (quarterly, on a machine with about 16 GB of memory: the builder needs about 13
-bytes per password, measured 3.9 GiB and 3.5 minutes for 300 million, so about
-13 GiB for the full 1 billion. GitHub's standard runners (16 GB) are too
-small for comfort, so it is a manual step until a larger runner is set up):
+`.github/workflows/breach-filter.yml` builds it quarterly (or by hand from the
+Actions tab, on main) and publishes it as its own release
+`breach-list-YYYY-MM-DD`, not marked latest, with `pwned.svf`, `SHA256SUMS.txt`
+and `SHA256SUMS.txt.sig`. It needs the `RELEASE_SIGNING_SEED` secret. It has not
+been run yet: the download is about 40 GB and the build needs about 13 bytes per
+password (measured 3.9 GiB and 3.5 minutes for 300 million, so about 13 GiB for
+1 billion), close to what a standard runner has, so it adds swap.
+
+To build it yourself:
 
 ```sh
-# 1. Download every prefix with the official downloader (no passwords involved):
-#      haveibeenpwned-downloader pwned-dir          (writes one file per prefix)
-#    Lines are SUFFIX:COUNT in files named by the 5-digit prefix, so use --prefixed;
-#    with `-s false`-style single-file output use the files as they are.
+# 1. Download every prefix (no passwords involved), one file per prefix, for
+#    example with PwnedPasswordsDownloader: `haveibeenpwned-downloader ranges`,
+#    then delete the sha1.index file it writes. Or fetch the whole range API
+#    with curl, as the workflow does.
 # 2. Build. --date is the download time as Unix seconds; the same download and
 #    date always give the same bytes (the header holds the SHA-256 of the sorted
 #    key list so anyone can check their build against the published one).
 cargo build --release --locked -p breach-filter
-target/release/breach-filter --from pwned-dir --prefixed --date "$(date +%s)" --out pwned.svf
-# 3. Add pwned.svf to the release assets before SHA256SUMS.txt is made, so it is
-#    listed and signed with the other files.
+target/release/breach-filter --from ranges --prefixed --date "$(date +%s)" --out pwned.svf
 ```
 
-Attribution (CC BY 4.0, Troy Hunt) goes in the release notes and About page.
-Nothing in this path, or in the app, sends a password, hash or prefix anywhere.
-`vaultd` looks for `pwned.svf`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` in its
-data directory (installing them from the client is the next slice).
+A file you built yourself is not signed with the release key, so `vaultd` will
+not install it.
+
+Attribution (CC BY 4.0, Troy Hunt) is in the release notes and on the Health
+page. Nothing in this path, or in the app, sends a password, hash or prefix
+anywhere. `vault health install DIR` hands `vaultd` the three files.

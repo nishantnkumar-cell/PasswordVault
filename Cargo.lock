@@ -7823,6 +7823,7 @@ dependencies = [
  "vault-import",
  "vault-ipc",
  "zeroize",
+ "zxcvbn",
 ]
 
 [[package]]

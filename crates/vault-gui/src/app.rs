@@ -22,6 +22,7 @@ use crate::theme::{self, Icon};
 
 mod cloud;
 mod codes;
+mod health;
 mod keys;
 mod sends;
 mod setup;
@@ -178,6 +179,12 @@ impl Clip for SystemClip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Status,
+    /// The Health page's report.
+    Health,
+    /// Dismiss a finding: read the item, then save it with the mark.
+    HealthDismiss(ItemId, vault_core::health::Reason),
+    /// The item with the mark was saved.
+    HealthSaved,
     Init,
     Pair,
     Unlock,
@@ -270,6 +277,8 @@ pub enum View {
     Trash,
     /// Secure sends made from this vault.
     Sent,
+    /// Reused, weak, old and likely breached passwords.
+    Health,
 }
 
 /// Which items the list shows.
@@ -825,6 +834,7 @@ pub struct App {
     /// Programs allowed to use app passwords, from the last listing.
     app_approvals: Vec<vault_ipc::AppApproval>,
     /// Items in the trash, from the last listing.
+    health: Option<vault_ipc::HealthReport>,
     trash: Vec<vault_ipc::TrashedItem>,
     /// Hours picked on the quick unlock form; `None` until first shown.
     quick_hours: Option<u32>,
@@ -898,6 +908,7 @@ impl App {
             sharing: sharing::SharingPage::default(),
             sends: sends::SendsPage::default(),
             app_approvals: Vec::new(),
+            health: None,
             trash: Vec::new(),
             quick_hours: None,
             copied: None,
@@ -969,6 +980,7 @@ impl App {
         self.export = None;
         self.pgp = keys::PgpTools::default();
         self.generated = None;
+        self.health = None;
         self.slots.clear();
         self.slot_form = SlotForm::default();
         self.new_recovery = None;
@@ -1078,6 +1090,16 @@ impl App {
         };
         match (op, r) {
             (Op::Status, Response::Status(s)) => self.on_status(s),
+            (Op::Health, Response::Health(r)) => self.health = Some(r),
+            (Op::HealthDismiss(id, reason), Response::Item { mut item, .. }) => {
+                reason.dismiss(&mut item);
+                self.act(
+                    "Dismissing…",
+                    Op::HealthSaved,
+                    Request::PutItem { id: Some(id), item },
+                );
+            }
+            (Op::HealthSaved, Response::ItemSaved { .. }) => self.check_health(),
             (op @ (Op::Init | Op::SetupSlot(_) | Op::SetupHello), r) => self.on_setup_result(op, r),
             (op @ (Op::ImportKey | Op::ExportKey(_) | Op::Pgp), r) => self.on_key_result(op, r),
             (Op::Pair, Response::Paired { token }) => {
@@ -2216,6 +2238,14 @@ impl App {
                     });
                 });
             }
+            View::Health => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.health_page(ui);
+                    });
+                });
+            }
             View::Trash => {
                 egui::CentralPanel::default().frame(page).show(ui, |ui| {
                     self.messages(ui);
@@ -2247,6 +2277,9 @@ impl App {
         }
         if v == View::Trash {
             self.send(Op::ListTrash, Request::ListTrash);
+        }
+        if v == View::Health {
+            self.check_health();
         }
         if v == View::Sync {
             self.cloud_refresh();
@@ -2559,6 +2592,7 @@ impl App {
                 });
                 ui.add_space(2.0);
                 for (v, icon, name) in [
+                    (View::Health, Icon::Shield, "Health"),
                     (View::Generator, Icon::Dice, "Generator"),
                     (View::Import, Icon::Import, "Import"),
                     (View::Slots, Icon::Shield, "Unlock methods"),
