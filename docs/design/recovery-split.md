@@ -1,6 +1,6 @@
 # Split recovery (k-of-n shares among trusted people)
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **Designed**; slice 1 of section 10 is **built** (`crates/vault-core/src/shamir.rs`: GF(256), split, combine, share encode/parse, printed form, with the section 9 test vectors). The rest is not built. Index and shared building blocks: [README.md](README.md).
 
 A person gives pieces ("shares") of a recovery secret to trusted people, such
 as a partner, a sibling and a friend. Any `k` of the `n` holders together can

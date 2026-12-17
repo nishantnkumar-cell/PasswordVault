@@ -59,6 +59,17 @@ pub enum Error {
     /// A signed message (signal, registry record) did not verify: one or
     /// both signature halves are wrong, or the key is not the right kind.
     BadSignature,
+    /// A recovery share (recovery-split.md 2.1) is malformed, out of range,
+    /// or its checksum is wrong.
+    BadShare,
+    /// Fewer than `k` shares were given to combine.
+    TooFewShares,
+    /// The shares do not belong to one split: a duplicate `x`, or different
+    /// `k`, `n` or `set_id`.
+    ShareConflict,
+    /// Split parameters are out of range: `2 <= k <= n <= 10`
+    /// (recovery-split.md section 1).
+    BadSplit,
 }
 
 impl fmt::Display for Error {
@@ -97,6 +108,12 @@ impl fmt::Display for Error {
             }
             Error::AlreadyMember => "that person is already a member",
             Error::BadSignature => "signature does not verify",
+            Error::BadShare => "recovery share is malformed or its checksum is wrong",
+            Error::TooFewShares => "not enough shares to rebuild the secret",
+            Error::ShareConflict => {
+                "shares do not belong to one split: duplicate x, or different k, n or set_id"
+            }
+            Error::BadSplit => "split parameters out of range: 2 <= k <= n <= 10",
         };
         f.write_str(s)
     }

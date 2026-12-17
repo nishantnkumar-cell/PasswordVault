@@ -34,6 +34,7 @@ mod rng;
 mod secret;
 pub mod send;
 pub mod sheet;
+pub mod shamir;
 pub mod signal;
 pub mod totp;
 pub mod travel;
