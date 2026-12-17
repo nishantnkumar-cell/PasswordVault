@@ -102,7 +102,8 @@ impl Daemon {
         let before = pins.len();
         for r in &records {
             if r.device_id != self.device && pins.len() < MAX_PINS {
-                pins.entry(r.device_id).or_insert_with(|| r.device_pub.clone());
+                pins.entry(r.device_id)
+                    .or_insert_with(|| r.device_pub.clone());
             }
         }
         if pins.len() != before {
@@ -155,8 +156,11 @@ impl Daemon {
             }
         }
         // A key named as some device's is that device's only.
-        let named: Vec<([u8; 32], u64)> =
-            l.revocations.iter().map(|r| (r.target_fp, r.target)).collect();
+        let named: Vec<([u8; 32], u64)> = l
+            .revocations
+            .iter()
+            .map(|r| (r.target_fp, r.target))
+            .collect();
         let fp_of = |id: u64| key(id).map(|k| k.fingerprint());
         let foreign = |signer: u64| {
             fp_of(signer).is_some_and(|fp| named.iter().any(|(f, t)| *f == fp && *t != signer))
@@ -705,7 +709,9 @@ impl Daemon {
                 auth,
             };
             out.push((d.setting_name(), d.sign(key).map_err(e)?));
-            after.decisions.retain(|x| !(x.target == *t && x.decider == me));
+            after
+                .decisions
+                .retain(|x| !(x.target == *t && x.decider == me));
             after.decisions.push(d);
         }
         let _ = self.store.snapshot("resolve-dispute");

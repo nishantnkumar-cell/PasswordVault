@@ -318,8 +318,9 @@ Two copies of one vault (same `vault_id`), edited on different devices, merge in
 
 Vault-wide settings that every device should have, such as cloud sync's server and keys (docs/cloud-sync.md), live in the encrypted body as named `Setting` records. The value is opaque to `vault-core`; callers encode it (vaultd: postcard of `vault_ipc::CloudSettings` under the name `cloud-sync`). Values are inside the body's encryption and are not wrapped per item.
 
-- **Changes.** Setting a value stores `stamp` = the previous stamp of that name + 1 and the writer's device ID. Removing it stores an empty value the same way, so the removal is kept.
+- **Changes.** Setting a value stores `stamp` = the previous stamp of that name + 1 (saturating at 2^64-1, never wrapping) and the writer's device ID. Removing it stores an empty value the same way, so the removal is kept.
 - **Merging.** For each name, the record with the higher `(stamp, device, value)` wins (compared in that order, value bytewise). Merging is commutative and idempotent; a removal beats an older value, and two changes at once settle on the same record on every device.
+- **Signed settings.** The stamp is not authenticated: anyone with the vault key can write any stamp. So the registry (`device/`), revocation (`device-revoked/`) and decision (`device-decision/`) settings (8.4) merge by what they say instead: a value that verifies (a registry record under its own key; a revocation or decision under the key in the merged registry record of its signer) beats one that does not, and a removal never verifies; then the higher epoch (`key_epoch` for a registry record), then a registry record's later `last_seen`; only between equals does `(stamp, device, value)` decide. A copy from someone holding the vault key can so not remove or replace a revocation. Registry names are merged first, so the others are checked against the merged registry. Pruning (8.4) removes records on each device by the same rule, so it converges once every device has pruned.
 - **Reading.** A reader drops duplicate names (keeping the winner) and refuses a body with an empty or over-long name or an over-long value.
 - **Versions.** A body without `settings` ("body v3") opens with no settings. Writers write that older encoding as long as the vault has no settings at all, so earlier program versions keep opening it; once any setting is stored (cloud sync), the body has the field and earlier versions cannot open the file, as with `retired_keys`.
 
@@ -535,15 +536,37 @@ device-decision/<16 hex target>/<16 hex decider>  written only by the decider
   sig: the decider's device key, context secret-vault/device-decision/v1
 ```
 
-Names are lower-case hex only. A reader verifies each record with the device
-key in the signer's own registry record and ignores what does not verify (a
-signer with no registry record included); a revocation of oneself is
-malformed. A new record's epoch is one more than every record's; an epoch
-that cannot grow is refused. A device's state is computed the same way on
-every device (design 4.5, with one reading made explicit: a decision is
-undermined by a revocation of or by its target at the same or a higher
-epoch that it does not list in `settles`). Up to 4 records per target are
-kept; an older one is deleted only if deleting it changes no device's state.
+Names are lower-case hex only. An epoch above 2^32-1 is malformed. A reader
+(`vaultd`) verifies each record with the device key it **pinned** for the
+signer's id the first time it read a registry record for it (state file
+`revocation-keys`; its own id always uses its own key) and ignores what does
+not verify: a registry record whose key differs from the pin is not used,
+and a key that a revocation names as `target_fp` signs only under that
+target's id. Records are verified before anything is capped; a signer with
+more than 256 records is not read at all, and every device its record names
+mention (and the signer) is disputed until a decision settles it (never
+active). A revocation of oneself, and a decision about oneself, are
+malformed or ignored.
+
+A device's state is computed the same way on every device (design 4.5),
+with these readings made explicit:
+
+- Records are taken in by epoch, oldest first. A device's records at a
+  higher epoch than the one at which a decision revoked it are ignored,
+  until a later decision keeps it: a revoked device cannot answer.
+- A decision is undermined by a revocation of or by its target at the same
+  or a higher epoch that it does not list in `settles`.
+- A decision made by a device that a decision at the same epoch revokes is
+  a dispute (both were written without seeing each other).
+- A revocation is answered (not live) once a decision about its target
+  holds, or a holding decision about its revoker lists it in `settles`.
+
+A new record about devices `about` gets an epoch one more than every record
+taken in that they did not sign, skipping epochs at which they signed one;
+an epoch that cannot grow is refused, naming the signer that stops it. Up to
+4 records per target are kept; older ones of a target are deleted together
+only if that changes no device's state and no record's being ignored (at
+most 32 targets per write).
 
 An item marked as exposed to a revoked device carries a hidden custom field
 `Vault exposed <16 hex device id>` whose value is the revocation time

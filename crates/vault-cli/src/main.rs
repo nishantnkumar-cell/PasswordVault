@@ -473,7 +473,8 @@ fn devices(rest: &[String]) {
 /// `vault devices resolve ID=keep|revoke[,ID=..] --keep SLOT[,SLOT..]`
 /// (docs/design/device-management.md 4.5).
 fn devices_resolve(c: &mut Client, rest: &[String]) {
-    let usage = "usage: vault devices resolve ID=keep|revoke[,ID=keep|revoke..] --keep SLOT[,SLOT..]";
+    let usage =
+        "usage: vault devices resolve ID=keep|revoke[,ID=keep|revoke..] --keep SLOT[,SLOT..]";
     let spec = rest
         .first()
         .filter(|a| !a.starts_with("--"))
@@ -491,7 +492,9 @@ fn devices_resolve(c: &mut Client, rest: &[String]) {
             .collect();
         let d = match hits.as_slice() {
             [d] => *d,
-            [] => die(format!("no device with id {id}; `vault devices` lists them")),
+            [] => die(format!(
+                "no device with id {id}; `vault devices` lists them"
+            )),
             _ => die(format!("the id prefix {id} is ambiguous")),
         };
         let keep = match verdict {
@@ -505,7 +508,10 @@ fn devices_resolve(c: &mut Client, rest: &[String]) {
     for (_, k, n) in &decisions {
         println!("  {n}: {}", if *k { "keep" } else { "revoke" });
     }
-    if !ask("Record these decisions? [y/N]: ").trim().eq_ignore_ascii_case("y") {
+    if !ask("Record these decisions? [y/N]: ")
+        .trim()
+        .eq_ignore_ascii_case("y")
+    {
         die("nothing was changed");
     }
     let keep = prompt_keep(c, &slots);
@@ -614,7 +620,10 @@ fn devices_revoke(c: &mut Client, rest: &[String]) {
     }
     let Some(r) = out.report else { return };
     if r.unfinished {
-        println!("The revoke of {} is NOT finished; what was done so far:", r.name);
+        println!(
+            "The revoke of {} is NOT finished; what was done so far:",
+            r.name
+        );
     } else if r.not_done.len() > 1 {
         // The notice line is always there; anything else is a gap.
         println!("Revoked {}, with gaps listed below.", r.name);

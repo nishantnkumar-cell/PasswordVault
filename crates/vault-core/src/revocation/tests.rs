@@ -104,7 +104,10 @@ fn states_follow_the_records() {
         ),
         (
             "D answers at B's epoch with a decision revoking B (review 5c)",
-            ledger(&[rd.clone()], &[dd.clone(), dec(B, D, 1, Verdict::Revoke, &[(B, 1)])]),
+            ledger(
+                &[rd.clone()],
+                &[dd.clone(), dec(B, D, 1, Verdict::Revoke, &[(B, 1)])],
+            ),
             vec![(D, Disputed), (B, Disputed)],
         ),
         (
@@ -121,7 +124,10 @@ fn states_follow_the_records() {
         ),
         (
             "a decision about its own decider is ignored (review 5a)",
-            ledger(&[rd.clone()], &[dd.clone(), dec(D, D, 2, Verdict::Keep, &[(B, 1)])]),
+            ledger(
+                &[rd.clone()],
+                &[dd.clone(), dec(D, D, 2, Verdict::Keep, &[(B, 1)])],
+            ),
             vec![(D, SettledRevoked)],
         ),
         (
@@ -243,7 +249,9 @@ fn epochs_count_up_and_never_wrap() {
     let (r, d) = revoke(D, B, 7);
     assert_eq!(ledger(&[r], &[d]).analyze().next_epoch(&[]), Some(8));
     assert_eq!(
-        ledger(&[rev(D, B, MAX_EPOCH)], &[]).analyze().next_epoch(&[]),
+        ledger(&[rev(D, B, MAX_EPOCH)], &[])
+            .analyze()
+            .next_epoch(&[]),
         None
     );
 }
@@ -270,7 +278,10 @@ fn a_record_at_the_highest_epoch_does_not_block_a_revoke() {
         auth: 1,
     });
     let sig = d.sign_for(SignContext::DeviceRevoke, &forged).unwrap();
-    forged = format::encode(&Signed { record: forged, sig });
+    forged = format::encode(&Signed {
+        record: forged,
+        sig,
+    });
     assert_eq!(
         DeviceRevocation::open(&revocation_name(B, D), &forged, &d.public()).err(),
         Some(Error::Malformed)
@@ -301,7 +312,13 @@ fn thousands_of_records_are_cheap_and_taint_is_never_active() {
     let mut decs = Vec::new();
     for i in 0..4000u64 {
         revs.push(rev(1000 + i % 50, 2000 + i, 1 + i % 300));
-        decs.push(dec(1000 + i % 50, 3000 + i, 1 + i % 300, Verdict::Keep, &[]));
+        decs.push(dec(
+            1000 + i % 50,
+            3000 + i,
+            1 + i % 300,
+            Verdict::Keep,
+            &[],
+        ));
     }
     let (r, d) = revoke(D, B, 400);
     revs.push(r);
@@ -370,7 +387,9 @@ fn pruning_keeps_the_deciding_records() {
     assert!(!gone.contains(&revocation_name(B, D)));
 
     // Thousands of records prune quickly.
-    let revs: Vec<_> = (0..3000u64).map(|i| rev(100 + i % 500, 5000 + i, 1 + i)).collect();
+    let revs: Vec<_> = (0..3000u64)
+        .map(|i| rev(100 + i % 500, 5000 + i, 1 + i))
+        .collect();
     let start = std::time::Instant::now();
     let _ = ledger(&revs, &[]).prunable();
     assert!(start.elapsed() < std::time::Duration::from_secs(10));

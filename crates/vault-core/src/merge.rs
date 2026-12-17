@@ -3,11 +3,11 @@
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::registry;
-use crate::revocation;
 use crate::clock::{Clock, Order};
 use crate::crypto;
 use crate::format::{self, MAX_SLOTS, SlotId};
+use crate::registry;
+use crate::revocation;
 use crate::rng::{self, SecureRandom};
 use crate::secret::Key;
 use crate::vault::{ItemId, ItemRecord, Setting, Vault, item_data_aad, item_key_aad, to_key};

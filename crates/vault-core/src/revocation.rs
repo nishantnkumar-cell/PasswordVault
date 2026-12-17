@@ -443,7 +443,10 @@ impl Index {
             return None;
         }
         let undermined = self.of(t).chain(self.by(t)).any(|r| {
-            r.epoch >= m && !top.iter().any(|d| d.settles.contains(&(r.revoker, r.epoch)))
+            r.epoch >= m
+                && !top
+                    .iter()
+                    .any(|d| d.settles.contains(&(r.revoker, r.epoch)))
         });
         (!undermined).then_some(v)
     }

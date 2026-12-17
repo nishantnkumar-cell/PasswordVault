@@ -28,9 +28,17 @@ to work yet.
   [Revoke a lost device](user-guide/10-sync.md#revoke-a-lost-device).
 - `vault devices` now shows each device's id and whether it is revoked or
   disputed. Two devices that revoke each other are both shown as disputed and
-  nothing is rotated; resolving a dispute is not built yet.
+  nothing is rotated until you settle it with **`vault devices resolve
+  ID=keep|revoke --keep SLOT,...`** (password and a second factor). A device
+  that is revoked can no longer answer with records of its own.
 - If the server cannot be reached, the keys still change and the revoke is
-  listed as unfinished until you run it again. An interrupted revoke resumes.
+  listed as unfinished until you run it again (also until the server's admin
+  key is replaced). An interrupted revoke resumes; `vault devices revoke ID
+  --abandon` gives it up. The output says plainly when a revoke is not
+  finished and which collections still have the old access.
+- On the vault's own server mailbox, every access that no device you still
+  trust claims is removed too: a device on an older version may need to
+  join again.
 - Not yet: replacing your sharing identity (the revoked device still knows
   it), the safety-code check for vaults with no second factor, the notice that
   makes other devices sync at once, and the button in the desktop and phone

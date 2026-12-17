@@ -5,16 +5,24 @@ and list; crash-safe key files: the key file is sealed under a new vault key
 and the old file kept as `device-key-prev` until the vault is saved; revoke
 device (4.2) in `vaultd` and `vault devices revoke`: password plus a
 hardware factor or the recovery code, the contest check and dispute
-records, revocation and decision records and the 4.5 state on every device,
-server access and collection access replaced, vault key rotated, owned
-collections re-keyed, items marked exposed, a `revoke-in-progress` record
-that resumes; the registry record now carries `cloud_device`). Not built:
-the safety-code path of strong authentication, resolving a dispute, step 7
-(identity succession), steps 5 and 8 (no travel collections, split
-recovery or emergency access exist yet), the revocation notice of step 11,
-resume at unlock (a revoke resumes when run again, because steps 3 and 4
-need the client and the credentials), the standby-keys cache and the
-signal replay-counter store. Original status: **Designed**. Index and shared building blocks: [README.md](README.md).
+records, revocation and decision records and the 4.5 state on every device
+(reading rules made explicit in format.md 8.4: signer keys pinned per id,
+records of a revoked device ignored, epochs bounded, floods never active,
+signed settings merged by content), resolving a dispute (`vault devices
+resolve`, password plus a second factor), server access (every own-mailbox
+access no trusted record claims) and collection access replaced, vault key
+rotated, owned collections re-keyed, items marked exposed, a
+`revoke-in-progress` record written before the records that resumes, lasts
+until the admin key is replaced and can be abandoned; the registry record
+now carries `cloud_device`). Not built: the safety-code path of strong
+authentication, step 7 (identity succession), steps 5 and 8 (no travel
+collections, split recovery or emergency access exist yet), the revocation
+notice of step 11, changing the password as part of a revoke of a lost
+device (the report says to change it), re-trusting a device whose key
+changed (records under a changed key are refused), resume at unlock (a
+revoke resumes when run again, because steps 3 and 4 need the client and
+the credentials), the standby-keys cache and the signal replay-counter
+store. Original status: **Designed**. Index and shared building blocks: [README.md](README.md).
 
 One list of the devices that hold the vault, when each was last seen, and a
 **Revoke** that cuts a lost device off and rotates every key it knew. This

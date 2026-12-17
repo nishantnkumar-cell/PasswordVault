@@ -3888,11 +3888,8 @@ fn records_under_a_swapped_key_or_a_flood_do_not_undo_a_revoke() {
         at: 0,
         auth: Auth::Hardware,
     };
-    v.set_setting(
-        &decision_name(d_id, b_id),
-        Some(&keep_d.sign(&dk).unwrap()),
-    )
-    .unwrap();
+    v.set_setting(&decision_name(d_id, b_id), Some(&keep_d.sign(&dk).unwrap()))
+        .unwrap();
     // A flood under a made-up signer naming A and B.
     let flooder = 0x0f0f_0f0f_0f0f_0f0f;
     for i in 0..300u64 {

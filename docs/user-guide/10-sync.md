@@ -165,10 +165,22 @@ server cannot be reached, the keys still change and `vault devices` says
 whose entry is from an older version has no server id in it: find it with
 `vault cloud devices` and add `--server-id ID`.
 
-If the device you revoke has revoked yours (or it revokes yours in answer),
-nothing is rotated: both are shown as **disputed** on every device. Resolving
-a dispute is not built yet; if you no longer hold one of the devices, change
-your password and use `vault revoke` from a device you hold.
+If the device you revoke has revoked yours first, nothing is rotated: both
+are shown as **disputed** on every device. Settle it from a device you hold:
+
+```sh
+vault devices resolve 3f2a=revoke --keep PASSWORD-SLOT,RECOVERY-SLOT
+vault devices revoke 3f2a --keep PASSWORD-SLOT,RECOVERY-SLOT   # then cut it off
+```
+
+`ID=keep` keeps a device instead; list several with commas. A device cannot
+decide about itself. Once a device is revoked, records it writes later are
+ignored, so it cannot undo the revoke by answering.
+
+To give up a revoke that is not finished (its records stay):
+`vault devices revoke 3f2a --abandon`. When you revoke a lost device and
+keep your password slot, change your password afterwards: the device may
+know it.
 
 Not done yet: your sharing identity is not replaced (the revoked device
 still knows it, so it can open shared collection copies it gets hold of; its
