@@ -17,6 +17,7 @@ mod clock;
 pub mod collection;
 mod crypto;
 pub mod device;
+pub mod emergency;
 mod error;
 mod format;
 pub mod fuse;

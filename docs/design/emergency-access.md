@@ -1,6 +1,10 @@
 # Emergency access
 
-Status: **Designed**, not built. Index and shared building blocks: [README.md](README.md).
+Status: **Slice 1 built** — the box, package and copy types, the copy
+builder with its allow-list, vectors and the contents test are in
+`crates/vault-core/src/emergency.rs`; the rest (server, client, owner and
+grantee sides, CLI, GUI, phones, docs) is designed, not built. Index and
+shared building blocks: [README.md](README.md).
 
 A trusted person (the **grantee**) can ask for access to the owner's vault.
 If the owner does not refuse within a waiting period (30 days), the
