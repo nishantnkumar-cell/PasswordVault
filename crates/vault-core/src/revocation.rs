@@ -374,7 +374,7 @@ pub struct Ledger {
     /// Signers with more than [`MAX_PER_SIGNER`] records, none of which
     /// were read, with the devices their records' names mention (the
     /// signer too). Until a decision revokes the signer, each of these
-    /// devices is disputed unless a decision revokes it: never active.
+    /// devices is disputed unless a decision settles it: never active.
     pub flooded: BTreeMap<u64, BTreeSet<u64>>,
 }
 
@@ -697,7 +697,9 @@ impl Analysis {
 
     /// Device `t`'s state.
     pub fn state(&self, t: u64) -> State {
-        if self.tainted.contains(&t) && self.holds(t) != Some(Verdict::Revoke) {
+        // Named by records that could not be read: disputed until a
+        // decision settles it either way (never active).
+        if self.tainted.contains(&t) && self.holds(t).is_none() {
             return State::Disputed;
         }
         if self.index.disagree(t) || self.mutual(t) {

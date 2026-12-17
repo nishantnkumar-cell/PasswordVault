@@ -3823,6 +3823,110 @@ fn a_counter_revoke_makes_a_dispute_and_nothing_rotates() {
     assert!(!finish(&mut a, b_id, keep()).unfinished);
 }
 
+/// Review blockers 3 and 4: D, holding the vault key, files a record under
+/// B's id with a key of its own and signs a decision keeping itself "as
+/// B"; and floods records under another signer. A refuses the records
+/// under the changed key (it pinned B's key when it first saw it), keeps D
+/// revoked, and never shows a device the flood names as active.
+#[test]
+fn records_under_a_swapped_key_or_a_flood_do_not_undo_a_revoke() {
+    use vault_core::device::{DeviceKey, StandbyKey};
+    use vault_core::registry::{DeviceRecord, Platform, setting_name};
+    use vault_core::revocation::{Auth, DeviceDecision, Verdict, decision_name, revocation_name};
+    let rng = &mut vault_core::OsRandom;
+    let shared = tempfile::tempdir().unwrap();
+    let synced = shared.path().join("vault.svault");
+    let (dir_a, dir_b, dir_d) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let mut a = C::new(&start(
+        dir_a.path(),
+        server::current_user(),
+        Duration::from_secs(600),
+    ));
+    let code = init_with_code(&mut a);
+    set_sync(&mut a, Some(&synced));
+    relock(&mut a, PW);
+    let mut b = join_folder(dir_b.path(), &synced);
+    let mut d = join_folder(dir_d.path(), &synced);
+    converge(&mut b, &mut a, |a| devices(a).len() >= 2);
+    converge(&mut d, &mut a, |a| devices(a).len() == 3);
+    let (a_id, b_id, d_id) = (my_id(&mut a), my_id(&mut b), my_id(&mut d));
+    set_sync(&mut b, None);
+    set_sync(&mut d, None);
+
+    let keep = strong(&mut a, &code);
+    let p = plan(&mut a, d_id, keep());
+    assert_eq!(state_of(&mut a, d_id), "revoked");
+
+    // D's forgery, in a copy under the current key (D still had it).
+    let mut v = open_file(&dir_a.path().join("data/vault.svault"));
+    v.set_device(d_id);
+    let dk = DeviceKey::generate(rng).unwrap();
+    let rec = DeviceRecord {
+        device_id: b_id,
+        name: "B".into(),
+        platform: Platform::Linux,
+        created: 0,
+        device_pub: dk.public(),
+        standby_pub: StandbyKey::generate(rng).unwrap().public(),
+        key_epoch: 7,
+        cloud_device: None,
+        local_slots: Vec::new(),
+        last_seen: 0,
+    };
+    v.set_setting(&setting_name(b_id), Some(&rec.sign(&dk).unwrap()))
+        .unwrap();
+    let keep_d = DeviceDecision {
+        target: d_id,
+        verdict: Verdict::Keep,
+        epoch: 5,
+        settles: vec![(a_id, 1)],
+        decider: b_id,
+        at: 0,
+        auth: Auth::Hardware,
+    };
+    v.set_setting(
+        &decision_name(d_id, b_id),
+        Some(&keep_d.sign(&dk).unwrap()),
+    )
+    .unwrap();
+    // A flood under a made-up signer naming A and B.
+    let flooder = 0x0f0f_0f0f_0f0f_0f0f;
+    for i in 0..300u64 {
+        let target = if i == 0 { a_id } else { 0x1000 + i };
+        v.set_setting(&revocation_name(target, flooder), Some(b"junk"))
+            .unwrap();
+    }
+    std::fs::write(
+        shared.path().join("vault (1).svault"),
+        v.to_bytes(rng).unwrap(),
+    )
+    .unwrap();
+    sync_now(&mut a);
+    assert!(
+        open_file(&dir_a.path().join("data/vault.svault"))
+            .setting(&decision_name(d_id, b_id))
+            .is_some(),
+        "the forged copy was merged"
+    );
+    assert_eq!(state_of(&mut a, d_id), "revoked");
+    // Named by the flood: never active.
+    assert_eq!(state_of(&mut a, a_id), "disputed");
+    // The revoke still finishes.
+    a.ok(Request::DeviceRevokeServer {
+        device: d_id,
+        ticket: p.ticket,
+        own_removed: true,
+        stored: Vec::new(),
+        replaced: Vec::new(),
+        admin_replaced: false,
+    });
+    assert!(!finish(&mut a, d_id, keep()).unfinished);
+}
+
 /// Design 8: a revoke interrupted after step 2 (here: the vault locked, as
 /// after a crash) is listed as unfinished and resumes without new records;
 /// an unreachable server leaves the key rotated and the server part listed

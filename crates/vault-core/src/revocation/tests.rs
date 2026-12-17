@@ -324,6 +324,10 @@ fn thousands_of_records_are_cheap_and_taint_is_never_active() {
     assert_eq!(a.state(E), Disputed);
     // Settled revoked stays revoked even when tainted.
     assert_eq!(a.state(D), SettledRevoked);
+    // A decision keeping a device the flood names settles it.
+    let mut kept = l.clone();
+    kept.decisions.push(dec(A, B, 450, Verdict::Keep, &[]));
+    assert_eq!(kept.state(A), Kept);
     // Once the flooding signer is revoked, what it names is read as usual.
     let (r, d) = revoke(E, B, 500);
     l.revocations.push(r);
