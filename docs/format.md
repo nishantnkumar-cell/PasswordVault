@@ -318,6 +318,22 @@ Two copies of one vault (same `vault_id`), edited on different devices, merge in
 
 Vault-wide settings that every device should have, such as cloud sync's server and keys (docs/cloud-sync.md), live in the encrypted body as named `Setting` records. The value is opaque to `vault-core`; callers encode it (vaultd: postcard of `vault_ipc::CloudSettings` under the name `cloud-sync`). Values are inside the body's encryption and are not wrapped per item.
 
+The setting `sends` lists the secure sends this vault made (docs/design/secure-send.md 4.1): `postcard(Vec<SentSend>)`, at most 50, never the link key or the passphrase.
+
+```
+SentSend {
+    send_id: String,           // 22 base64url characters
+    created: u64,              // Unix seconds
+    expires: u64,              // Unix seconds
+    views: u32,                // views allowed when made
+    note: String,              // the sender's, at most 128 bytes
+    what: Option<SentField>,   // None: typed text or a file
+}
+SentField { item: [u8; 16], field: String }   // field at most 64 bytes; empty: the whole item
+```
+
+The server's list is the authority on which sends are live: records it no longer has, and expired ones, are dropped. The setting merges as one value like any other, so of two devices' changes made without syncing only one is kept; a send whose record was lost is still listed and can be deleted, without its note.
+
 - **Changes.** Setting a value stores `stamp` = the previous stamp of that name + 1 and the writer's device ID. Removing it stores an empty value the same way, so the removal is kept.
 - **Merging.** For each name, the record with the higher `(stamp, device, value)` wins (compared in that order, value bytewise). Merging is commutative and idempotent; a removal beats an older value, and two changes at once settle on the same record on every device.
 - **Reading.** A reader drops duplicate names (keeping the winner) and refuses a body with an empty or over-long name or an over-long value.
@@ -410,6 +426,7 @@ vault/travel-recovery/v1/kem  vault/travel-recovery-fp/v1
 
 Activity log (8.6):
 vault/log-entry/v1  vault/log-genesis/v1  vault/log-segment-id/v1
+vault/log-mirror/v1
 
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
@@ -587,7 +604,75 @@ Notes made while locked are `postcard((PendingNote { time, event, ok, extra
 (<= 24 bytes) }, sig))`, signed with the standby key (context
 `secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
 they cannot carry an item or collection id. Built in
-`vault-core::actlog`. `vaultd` writes the segments (not the notes made while locked yet): entries go into the open segment, which is signed and put into the vault with the next write and at lock. The checkpoint `log-head` in the state directory is `postcard(segment_no, next_seq, head)`.
+`vault-core::actlog`.
+
+`vaultd` writes the segments: entries go into the open segment, which is
+signed and put into the vault with the next write, at lock, and 6 hours
+after its oldest unwritten entry; it is sealed at 256 entries or 24 hours.
+Only a record whose item id is the segment id of the device and number it
+names is read as a segment. Local files in the state directory, none
+synced:
+
+- `log-head`: `postcard(segment_no, next_seq, head)`, rewritten at every
+  append.
+- `log-mirror`: `"VLOGM\0\0\x01"` then records `u32 LE len || key_id[16]
+  || nonce[24] || commit[32] || ciphertext`, one per entry not yet in a
+  written vault file. The key is `HKDF-SHA256(ikm = vault_key ||
+  device_secret, salt = vault_id, info = "vault/log-mirror/v1" || u64 LE
+  device_id)`, where `device_secret = HKDF-SHA256(ikm = device key seed,
+  info = "vault/device/v1/" || "log-mirror")` (8.2), so the vault key
+  alone does not open it; used with
+  the commitment construction of 4.4 (`K_enc`, `K_commit`); AAD
+  `"vault/log-mirror/v1" || u64 LE device_id || u64 LE seq`; plaintext
+  `postcard(LogEntry)`. `key_id` is the first 16 bytes of the vault key's
+  retired-key fingerprint (`HMAC(vault_key, "vault/retired/v1" ||
+  vault_id)`). Records are consecutive entries; the reader finds the
+  first `seq` from `log-head` (its `next_seq` minus the record count) or
+  the vault's next `seq`. At most 4,096 records. Removed after a write
+  that holds them. A file without the magic is renamed `log-mirror.bad`
+  (kept, not read) and logged; a file that cannot be read is left alone.
+- `log-pending`: `"VLOGP\0\0\x01" || u64 LE dropped` then signed notes,
+  each `u32 LE len || postcard((PendingNote, sig))` (at most 8,192
+  bytes), at most 1,000 (older ones are dropped and counted). Removed at
+  unlock only after the standby key checked the notes and they were
+  mirrored; kept for a later unlock when the standby key does not open.
+- `log-settings`: the privacy settings this device applied, in the
+  setting's encoding below.
+
+At unlock the mirror, then the notes are appended to the chain. A note
+becomes an entry with its own time, no item, no collection, no client,
+and `extra = 0xFF 'L' || note.extra` ("recorded while locked").
+
+`extra` by event: unlock and failed unlock: one factor kind byte
+(1 password, 2 FIDO2, 3 TPM, 4 phone passkey, 5 recovery code, 6 quick
+unlock). Lock: one reason byte (1 idle, 2 suspend or screen lock, 3
+panic, 4 by hand, 5 `vaultd` stopped). Settings changed: the first 8 bytes
+of SHA-256 of the setting name; for the log's own setting, then the old
+and the new values, each `u8 full_detail || u16 LE keep_days` (14 bytes).
+Log cleared: 16 bytes `u64 LE was || u64 LE now` for a rollback of
+this device's own log (`log-head` ahead of the vault), or 9 bytes `kind ||
+u64 LE count` with kind 1 pending notes dropped, 2 pending notes refused
+(signature), 3 mirror records that did not open, 4 `log-head` missing
+(count = the next seq taken up from the vault), 5 mirror file set aside
+(count = its size).
+
+Numbering: a device never reuses a segment id or a seq. A new segment
+gets a number above every record filed under the device (records that do
+not verify count only up to 2^20 above what the device knows it wrote) and
+above `log-head`'s. When no filed record verifies with the device's key
+(the key changed) the chain carries on from `log-head`, or after the
+highest seq a filed record claims (up to 2^28 past `log-head`). When
+`log-head` is ahead of the vault after the mirror is read (a rollback),
+the open segment is closed and a new one starts at `log-head`'s `next_seq`
+with `prev = log-head.head`; the lost entries show as a gap.
+
+Privacy settings: vault setting `activity-log`, `postcard(LogSettings {
+version 1, full_detail: bool, keep_days: u16 })` with `keep_days` 30, 90
+or 365; any other value reads as the default (full detail, 90 days). This
+is what a device last *set*; each device applies, from it, only what logs
+more or keeps longer than what it applied before (kept in `log-settings`);
+less detail or a shorter time is applied on a device only when its user
+confirms it there with a full unlock method, and is set only that way.
 
 ## 9. Test vectors
 

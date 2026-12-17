@@ -56,7 +56,10 @@ pub fn run(daemon: crate::server::Shared) {
         }
     };
     let r = watch(&conn, |ev| {
-        daemon.lock().unwrap_or_else(|p| p.into_inner()).lock();
+        daemon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .lock_because(vault_core::actlog::lock_reason::SUSPEND);
         eprintln!("vaultd: locked ({ev:?})");
     });
     if let Err(e) = r {

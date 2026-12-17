@@ -93,7 +93,7 @@ private struct TabLayout: View {
 
 private enum SidebarEntry: Hashable {
     case category(Category)
-    case codes, generator, settings
+    case codes, health, generator, settings
 }
 
 private struct SplitLayout: View {
@@ -120,6 +120,7 @@ private struct SplitLayout: View {
                 Section("Tools") {
                     // "Codes", as on the iPhone tab bar; "One-Time Codes" above is the item filter.
                     Label("Codes", systemImage: "clock").tag(SidebarEntry.codes)
+                    Label("Health", systemImage: "heart.text.square").tag(SidebarEntry.health)
                     Label("Generator", systemImage: "dice").tag(SidebarEntry.generator)
                     Label("Settings", systemImage: "gearshape").tag(SidebarEntry.settings)
                 }
@@ -135,6 +136,7 @@ private struct SplitLayout: View {
                         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
                         .searchFocused($searching)
                 case .codes?: CodesView()
+                case .health?: NavigationStack { HealthView() }
                 case .generator?: GeneratorView()
                 case .settings?: NavigationStack { SettingsView() }
                 case nil: Text("Pick a category").foregroundStyle(.secondary)

@@ -14,6 +14,71 @@ to work yet.
 
 ## Unreleased
 
+### Send from the desktop app
+
+- An item now has **Send…**: a one-time encrypted link for one field, the
+  whole item as text, text you type, or a file up to 1 MiB, with 1 to 10
+  views, an expiry of 1 hour to 7 days and a passphrase (on by default for
+  passwords and other hidden values). The link is shown once. The **Sent** page lists live sends and
+  deletes them. It needs cloud sync. See
+  [Send a secret](user-guide/05-desktop-app.md#send-a-secret).
+- The vault now remembers each send (your note, what it held, never the
+  link's key), so the desktop app and `vault send --list` show it. `--note`
+  is now kept.
+
+### Password health pages and breach list install
+
+- The desktop, Android and iPhone/iPad apps have a **Health** page: reused,
+  weak and old passwords and sites where you can turn on two-step sign-in,
+  with **Change password** and **Dismiss** for each. The desktop page also
+  shows likely breached passwords. See
+  [Password health](user-guide/03-items.md#password-health).
+- **`vault health install FOLDER`** installs a downloaded breach list after
+  checking its signature; an older or altered list is refused.
+- A quarterly workflow to build, sign and publish the list is in place but has
+  not run, so **no list is published yet**.
+- Not yet: downloading the list from inside the apps, breach checks on phones,
+  and shared collections on the phone page. The pages have not been tried by
+  hand on Windows, macOS, an Android device or an iPhone.
+
+### Activity log: every device, failed unlocks, privacy settings
+
+- The desktop app has an **Activity** page (sidebar, under Tools): one
+  timeline of what each of your devices did with the vault, newest first,
+  with filters for device, event, item and failed attempts, and each
+  device's status (intact, gap, broken or unverified, in red when it is a
+  problem). See
+  [Desktop app: Activity](user-guide/05-desktop-app.md#activity).
+- **Other devices' logs are checked** with the key in their signed entry
+  in the device list, and show the device's name. That key is trusted the
+  first time it is seen, so their logs read "chain intact", not "intact":
+  compare the device's safety code in `vault devices`. A registered device
+  with no log reads "missing or never written".
+- Locks say why (idle, suspend or screen lock, by hand, `vaultd`
+  stopped), and pairing a program with your password logs an unlock.
+- **Failed unlocks are logged**, also while the vault is locked: each
+  wrong password is noted, signed with this device's standby key, and
+  joins the log at the next unlock with its own time ("recorded while
+  locked"). The notes hold no item or collection.
+- Entries made since the last save are kept in an **encrypted** file next
+  to the vault, so a crash or power cut loses none, and someone with the
+  disk cannot see which items you opened. The log is also written 6 hours
+  after its oldest unsaved entry if nothing else saved the vault.
+- **Privacy settings** (synced): *full detail* (the default: items
+  opened, fills and codes, with the item) or *unlocks only*; keep entries
+  for 30, 90 (default) or 365 days. Older entries are deleted at unlock.
+  Logging less or keeping less asks for your master password, and your
+  other devices keep the old setting until you confirm the change on each
+  of them (`vault activity --confirm`, or **Use these** on the Activity
+  page), so someone who only has the vault key cannot switch the log off.
+  `vault activity --settings`, `--detail full|unlocks`, `--keep 30|90|365`,
+  or the Activity page. See
+  [Troubleshooting](user-guide/08-troubleshooting.md#the-signed-activity-log-of-every-device).
+- Same on Linux, Windows and macOS. Not yet: travel-collection handling,
+  *Clear history*, phone apps; a device that replaced its keys shows its
+  older segments as unverified (the device list does not keep old keys
+  yet). Format: [format.md section 8.6](format.md#86-activity-log-segments).
+
 ### Travel mode (groundwork)
 
 - Nothing changes for you yet. The core library can now make **travel
@@ -51,7 +116,7 @@ to work yet.
   item reads, fills and exports inside the vault, written with the vault's
   next save. `vault activity --all-devices` shows it with its status,
   `--export FILE` saves it and `--verify FILE` checks it
-  ([format.md section 8.5](format.md#85-activity-log-segments)).
+  ([format.md section 8.6](format.md#86-activity-log-segments)).
   Other devices' logs show as unverified until the device registry exists.
 
 ### Device keys (groundwork)

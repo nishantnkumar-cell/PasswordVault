@@ -482,16 +482,28 @@ pub struct Link {
     pub passphrase: bool,
 }
 
+impl Drop for Link {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.link_key);
+    }
+}
+
 impl Link {
     /// The link text (the key is in the fragment, which browsers never send).
-    pub fn to_url(&self) -> String {
-        format!(
-            "{}/s/{}#1.{}{}",
-            self.server.trim_end_matches('/'),
-            BASE64URL_NOPAD.encode(&self.send_id),
-            BASE64URL_NOPAD.encode(&self.link_key),
-            if self.passphrase { ".p" } else { "" }
-        )
+    pub fn to_url(&self) -> Zeroizing<String> {
+        let server = self.server.trim_end_matches('/');
+        // Room for all of it, so no copy of the key is left in an outgrown
+        // buffer or in a temporary string.
+        let mut url = Zeroizing::new(String::with_capacity(server.len() + 80));
+        url.push_str(server);
+        url.push_str("/s/");
+        BASE64URL_NOPAD.encode_append(&self.send_id, &mut url);
+        url.push_str("#1.");
+        BASE64URL_NOPAD.encode_append(&self.link_key, &mut url);
+        if self.passphrase {
+            url.push_str(".p");
+        }
+        url
     }
 
     /// Parse a link; anything else is [`Error::Malformed`].
@@ -510,9 +522,11 @@ impl Link {
             Some(_) => return Err(Error::Malformed),
         };
         let dec = |s: &str, n: usize| {
-            let v = BASE64URL_NOPAD
-                .decode(s.as_bytes())
-                .map_err(|_| Error::Malformed)?;
+            let v = Zeroizing::new(
+                BASE64URL_NOPAD
+                    .decode(s.as_bytes())
+                    .map_err(|_| Error::Malformed)?,
+            );
             (v.len() == n).then_some(v).ok_or(Error::Malformed)
         };
         if !server.starts_with("https://") && !server.starts_with("http://127.0.0.1") {
@@ -520,8 +534,8 @@ impl Link {
         }
         Ok(Link {
             server: server.to_string(),
-            send_id: dec(id, ID_LEN)?.try_into().expect("16"),
-            link_key: dec(key, KEY_LEN)?.try_into().expect("32"),
+            send_id: dec(id, ID_LEN)?.as_slice().try_into().expect("16"),
+            link_key: dec(key, KEY_LEN)?.as_slice().try_into().expect("32"),
             passphrase,
         })
     }

@@ -225,16 +225,14 @@ fn link_round_trip_and_rejects() {
     let u = l.to_url();
     assert!(u.ends_with(".p") && u.contains("/s/") && u.contains("#1."));
     assert_eq!(Link::parse(&u).unwrap(), l);
-    let plain = Link {
-        passphrase: false,
-        ..l.clone()
-    };
+    let mut plain = l.clone();
+    plain.passphrase = false;
     assert_eq!(Link::parse(&plain.to_url()).unwrap(), plain);
     for (n, bad) in [
         u.replace("#1.", "#2."),
         u.replace("https", "http"),
         u.split('#').next().unwrap().to_string(),
-        format!("{u}.x"),
+        format!("{}.x", u.as_str()),
         u.replace(".p", ".q"),
         u.replace("#1.", "#1.AA"),
     ]

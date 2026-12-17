@@ -188,17 +188,35 @@ password's SHA-1 hash to Have I Been Pwned, has been **removed**: the vault
 never sends passwords, hashes of them or parts of hashes anywhere. Using it
 now prints an error that says so.
 
-**Breach list.** If `pwned.svf` (about 1.1 GB, built from Have I Been Pwned's
-Pwned Passwords and signed with the project's release key) is installed next
-to the vault with its `SHA256SUMS.txt` and `.sig`, `vault health` also shows
-**likely breached** logins. Each password is looked up on your computer; nothing
-is sent. About 1 in 256 passwords that were never leaked is flagged too, so a
-hit says "likely", and changing a flagged password is still safe. Without the
-file, `vault health` says "Breach list: not installed". A file whose signature
-or checksum does not match is refused and reported. Each login in the list
-comes with a **change password** link
-(`https://<site>/.well-known/change-password`) that you open yourself; the app
-never visits it. The desktop app does not have a health page yet.
+**The Health page.** **Health** (in the sidebar of the desktop and iPad apps, a
+tab on Android, and **Settings > Password Health** on iPhone) shows the same check by group: reused, weak, old, two-step available
+and, on the desktop, likely breached. **Change password** opens
+`https://<site>/.well-known/change-password` in your browser (**Open site** opens
+the saved address, for sites without that page); the app itself never visits it.
+On the desktop, click a title to open the item. **Dismiss** hides that one
+finding for that one item, on every device and in `vault health`; it is kept in
+the item as a hidden field `Vault health dismissed <reason>`, which you can
+delete to see the finding again. Dismissing edits the item, so for a login with
+no password history it also resets the "not changed in a year" clock. The phone
+page covers your own items, not shared collections.
+
+**Breach list.** The list is `pwned.svf` (about 1.1 GB, built from Have I Been
+Pwned's Pwned Passwords, CC BY 4.0), signed with the project's release key.
+Download `pwned.svf`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` from a
+`breach-list-...` release into one folder, then run
+
+```sh
+vault health install FOLDER
+```
+
+The app does not download it for you yet, the phone apps do not check breaches
+yet, and no list has been published so far. `vaultd` checks the signature and
+checksum and keeps the old list if they do not match or if the new one is not
+newer. With a list installed, **likely breached** logins are shown; each password
+is looked up on your computer and nothing is sent. About 1 in 256 passwords that
+were never leaked is flagged too, so a hit says "likely", and changing a flagged
+password is still safe. Without the file, `vault health` says "Breach list: not
+installed".
 
 ## Websites and matching
 

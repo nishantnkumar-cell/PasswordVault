@@ -258,6 +258,22 @@ final class VaultModel {
         return id
     }
 
+    // MARK: Password health
+
+    /// Password health of this person's own items; nil when locked.
+    func health() async -> HealthSummary? {
+        guard let s = session else { return nil }
+        return await Task.detached { s.health() }.value
+    }
+
+    /// Hide one health finding for one item, and save.
+    func dismissHealth(_ id: String, reason: HealthReason) throws {
+        guard let s = session else { return }
+        mergeFolder(s, password: nil)
+        try s.dismissHealth(id: id, reason: reason)
+        try persist(s)
+    }
+
     // MARK: Passkeys (the AutoFill extension, iOS's passkey sheets)
 
     func passkeys(for rpId: String, allow: [Data]) -> [PasskeyIdentity] {

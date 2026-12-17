@@ -8,7 +8,7 @@ mod send;
 mod share;
 
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -69,6 +69,8 @@ ITEMS                          ID may be any unique prefix of an item ID
   import bitwarden|csv|apple|zoho FILE    import an unencrypted export (delete the file afterwards)
   health                       reused, weak and old passwords and logins without a one-time
                                code; checked inside vaultd, nothing sent over the network
+  health install DIR           install a downloaded breach list (pwned.svf and its
+                               SHA256SUMS.txt and .sig)
 
 ONE-TIME CODES                 two-step sign-in codes, like an authenticator app
   code add [--qr IMAGE] [--to ID] [--title T] [--account A] [--replace]
@@ -125,6 +127,11 @@ BACKUPS
   activity --all-devices       the synced, signed log of every device, with its chain status
   activity --export FILE       the signed log as JSON, for an investigation
   activity --verify FILE       check an exported log (chain, signatures, gaps)
+  activity --settings          the log's privacy settings
+  activity [--detail full|unlocks] [--keep 30|90|365]
+                               change them (synced; logging less or keeping
+                               less asks for your master password)
+  activity --confirm           use here what another device set
 
 SYNC                           keep one vault on several devices. Pick ONE way (`vault sync` explains):
   1. A FOLDER                  you already use OneDrive, Google Drive, Dropbox or Syncthing
@@ -156,6 +163,7 @@ CLOUD SYNC                     ways 2 and 3 above (user guide, chapters 15 and 1
   share card [--name NAME]     your sharing card, to send to whoever makes a shared collection
   share list                   shared collections you belong to, with members and safety codes
   send ITEM [--field NAME] [--views N] [--expires 24h] [--passphrase|--no-passphrase|--own-passphrase]
+       [--note WHO]
   send --text - | --file PATH [same options]
                                a one-time encrypted link for someone without Secret Vault (needs
                                cloud sync; the key stays in the link, a passphrase is on by default
@@ -305,12 +313,14 @@ fn health_report(args: &[String]) {
     if args.iter().any(|a| a == "--online") {
         die(
             "--online was removed: the vault never sends passwords, hashes or hash prefixes \
-             over the network. `vault health` checks everything offline; an offline breach \
-             list is coming (docs/user-guide/03-items.md#password-health)",
+             over the network. `vault health` checks everything offline, with a breach list \
+             you can install (docs/user-guide/03-items.md#password-health)",
         );
     }
-    if let Some(a) = args.first() {
-        die(format!("unknown option {a}; usage: vault health"));
+    match args {
+        [] => {}
+        [cmd, dir] if cmd == "install" => return health_install(Path::new(dir)),
+        _ => die("usage: vault health\n       vault health install DIR"),
     }
     let r = match Client::connect().try_call(Request::Health) {
         Response::Health(r) => r,
@@ -349,8 +359,9 @@ fn health_report(args: &[String]) {
     println!();
     match &r.breach {
         vault_ipc::BreachState::NotInstalled => println!(
-            "Breach list: not installed, so breaches were not checked. Install the signed \
-             pwned.svf from a release (docs/user-guide/03-items.md#password-health)."
+            "Breach list: not installed, so breaches were not checked. Download it from a \
+             release and run `vault health install DIR` \
+             (docs/user-guide/03-items.md#password-health)."
         ),
         vault_ipc::BreachState::Unusable(why) => {
             println!("Breach list: cannot be used ({why}), so breaches were not checked.");
@@ -383,6 +394,34 @@ fn health_report(args: &[String]) {
             println!("Change password for {}: {u}", i.title);
         }
     }
+}
+
+/// `vault health install DIR`: hand `vaultd` a downloaded breach list. It
+/// checks the release signature and keeps the old list unless this is newer.
+fn health_install(dir: &Path) {
+    use std::io::Read;
+    let read = |name: &str| {
+        let p = dir.join(name);
+        std::fs::read(&p).unwrap_or_else(|e| die(format!("cannot read {}: {e}", p.display())))
+    };
+    let (sums, sig) = (read("SHA256SUMS.txt"), read("SHA256SUMS.txt.sig"));
+    let path = dir.join(vault_core::breach::FILE_NAME);
+    let cannot = |e: std::io::Error| -> ! { die(format!("cannot read {}: {e}", path.display())) };
+    let mut file = std::fs::File::open(&path).unwrap_or_else(|e| cannot(e));
+    let size = file.metadata().unwrap_or_else(|e| cannot(e)).len();
+    let mut daemon = Client::connect();
+    daemon.call(Request::HealthFilterBegin { size, sums, sig });
+    let mut buf = vec![0; vault_ipc::FILTER_CHUNK];
+    loop {
+        match file.read(&mut buf).unwrap_or_else(|e| cannot(e)) {
+            0 => break,
+            n => daemon.call(Request::HealthFilterChunk {
+                data: buf[..n].to_vec(),
+            }),
+        };
+    }
+    daemon.call(Request::HealthFilterCommit);
+    println!("Breach list installed.");
 }
 
 /// A Unix time as `YYYY-MM-DD` (UTC).
@@ -1465,6 +1504,79 @@ fn main() {
             }
         }
         "devices" => devices(rest),
+        "activity"
+            if rest.iter().any(|a| a == "--settings" || a == "--confirm")
+                || flag_value(rest, "--detail").is_some()
+                || flag_value(rest, "--keep").is_some() =>
+        {
+            let mut c = Client::connect();
+            let Response::ActivitySettings {
+                full_detail,
+                keep_days,
+                pending,
+            } = c.call(Request::ActivitySettings)
+            else {
+                die("unexpected response")
+            };
+            let confirm = rest.iter().any(|a| a == "--confirm");
+            let (base_detail, base_keep) = match (confirm, pending) {
+                (true, Some(p)) => p,
+                (true, None) => die("no settings from another device are waiting"),
+                _ => (full_detail, keep_days),
+            };
+            let detail = match flag_value(rest, "--detail").as_deref() {
+                None => base_detail,
+                Some("full") => true,
+                Some("unlocks") => false,
+                Some(_) => die("--detail is full or unlocks"),
+            };
+            let keep = match flag_value(rest, "--keep") {
+                None => base_keep,
+                Some(k) => k
+                    .parse()
+                    .ok()
+                    .filter(|k| vault_core::actlog::KEEP_CHOICES.contains(k))
+                    .unwrap_or_else(|| die("--keep is 30, 90 or 365 (days)")),
+            };
+            let (full_detail, keep_days, pending) = if (detail, keep) != (full_detail, keep_days) {
+                let set = |proof| Request::SetActivitySettings {
+                    full_detail: detail,
+                    keep_days: keep,
+                    proof,
+                };
+                let mut r = c.try_call(set(None));
+                if matches!(&r, Response::Error(m) if m.contains("master password")) {
+                    let password = secret("Master password (to log less or keep less): ");
+                    r = c.try_call(set(Some(UnlockMethod::Password { password })));
+                }
+                match r {
+                    Response::ActivitySettings {
+                        full_detail,
+                        keep_days,
+                        pending,
+                    } => (full_detail, keep_days, pending),
+                    Response::Error(m) => die(m),
+                    _ => die("unexpected response"),
+                }
+            } else {
+                (full_detail, keep_days, pending)
+            };
+            let words = |full: bool| {
+                if full {
+                    "full (item events, with the item)"
+                } else {
+                    "unlocks only (no item events, no items named)"
+                }
+            };
+            println!("detail: {}\nkeep:   {keep_days} days", words(full_detail));
+            if let Some((d, k)) = pending {
+                println!(
+                    "another device set: {}, {k} days. It logs less or keeps less, so it \
+                     is not used here until you confirm it: vault activity --confirm",
+                    words(d)
+                );
+            }
+        }
         "activity" if flag_value(rest, "--verify").is_some() => {
             verify_activity(&flag_value(rest, "--verify").unwrap_or_default());
         }
@@ -1485,8 +1597,12 @@ fn main() {
             let mut lines: Vec<(u64, u64, String, &vault_ipc::LogLine)> = Vec::new();
             for d in &devices {
                 println!(
-                    "device {:016x}{}: {}",
+                    "device {:016x}{}{}: {}",
                     d.device_id,
+                    d.name
+                        .as_ref()
+                        .map(|n| format!(" \"{n}\""))
+                        .unwrap_or_default(),
                     if d.own { " (this one)" } else { "" },
                     d.status
                 );
@@ -1502,12 +1618,17 @@ fn main() {
                     (None, None) => String::new(),
                 };
                 println!(
-                    "{}  {:08x}  {:<22} {}{}{}",
+                    "{}  {:08x}  {:<22} {}{}{}{}",
                     utc(e.time),
                     dev & 0xffff_ffff,
                     e.event,
                     e.client,
                     what,
+                    if e.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{}]", e.detail)
+                    },
                     if e.ok { "" } else { "  (failed)" }
                 );
             }
@@ -2477,8 +2598,19 @@ fn verify_activity(file: &str) {
         } else if !r.gaps.is_empty() {
             bad = true;
             format!("gap (seq {:?})", r.gaps)
+        } else if !r.foreign.is_empty() {
+            bad = true;
+            format!(
+                "unverified (segments {:?} signed by another key), {} entries checked",
+                r.foreign,
+                r.entries.len()
+            )
         } else {
-            format!("intact, {} entries", r.entries.len())
+            format!(
+                "chain intact, {} entries; signatures match the key in the file, which \
+                 is not verified (compare its safety code in `vault devices`)",
+                r.entries.len()
+            )
         };
         println!("device {id:016x}: {status}");
     }

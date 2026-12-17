@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::device::{DeviceKey, DevicePublic, StandbyKey, StandbyPublic};
 use crate::error::Error;
@@ -224,7 +225,7 @@ impl LogSegment {
         let mut head = first.prev;
         for (i, e) in entries.iter().enumerate() {
             e.check()?;
-            if e.seq != first_seq + i as u64 || e.prev != head {
+            if first_seq.checked_add(i as u64) != Some(e.seq) || e.prev != head {
                 return Err(Error::Malformed);
             }
             head = entry_hash(vault_id, device_id, e)?;
@@ -358,6 +359,7 @@ impl Chain {
         client: &str,
         extra: &[u8],
     ) -> Result<LogEntry, Error> {
+        let next = self.next_seq.checked_add(1).ok_or(Error::Malformed)?;
         let mut client: String = client.chars().filter(|c| !c.is_control()).collect();
         while client.len() > MAX_CLIENT {
             client.pop();
@@ -378,7 +380,7 @@ impl Chain {
         };
         e.check()?;
         self.head = entry_hash(&self.vault_id, self.device_id, &e)?;
-        self.next_seq += 1;
+        self.next_seq = next;
         Ok(e)
     }
 }
@@ -395,30 +397,74 @@ pub struct Verified {
     pub pruned: bool,
     /// Segments that did not verify, by number.
     pub bad: Vec<u64>,
+    /// Segments signed by a key not in `keys` (an earlier key of the device,
+    /// or a forgery: the two cannot be told apart), by number. Not checked,
+    /// and their entries are not shown.
+    pub foreign: Vec<u64>,
+    /// Segments not checked: the signature-check budget was spent, or too
+    /// many before them had bad signatures. Not shown.
+    pub unchecked: Vec<u64>,
+    /// Signature checks made.
+    pub checks: usize,
 }
+
+/// Bad signatures after which the rest of a device's segments are not
+/// checked: forged bulk costs at most this many signature checks.
+pub const MAX_BAD: usize = 8;
 
 /// Verify one device's segments (5, "Verify"): each signed by a device key
 /// the registry lists for that device (`keys`, current or previous),
 /// chains intact, consecutive segments linked. Segments may come in any
-/// order. `fp_genesis` gives the genesis for a device key fingerprint, to
-/// tell a pruned start from the real one.
+/// order. No limit on the work: see [`verify_device_log_bounded`].
 pub fn verify_device_log(
+    vault_id: &[u8; 16],
+    device_id: u64,
+    segments: Vec<LogSegment>,
+    keys: &[DevicePublic],
+) -> Verified {
+    verify_device_log_bounded(vault_id, device_id, segments, keys, usize::MAX)
+}
+
+/// [`verify_device_log`] with at most `budget` signature checks, and none
+/// after [`MAX_BAD`] bad signatures; segments past either limit are listed
+/// in `unchecked`.
+pub fn verify_device_log_bounded(
     vault_id: &[u8; 16],
     device_id: u64,
     mut segments: Vec<LogSegment>,
     keys: &[DevicePublic],
+    mut budget: usize,
 ) -> Verified {
     segments.sort_by_key(|s| s.segment_no);
     let mut out = Verified::default();
+    let mut bad_sigs = 0;
     let mut last: Option<(u64, [u8; 32])> = None; // (next seq, head)
     for s in segments {
         let key = keys.iter().find(|k| k.fingerprint() == s.device_fp);
-        let ok = s.device_id == device_id && key.is_some_and(|k| s.verify(vault_id, k).is_ok());
-        if !ok {
+        if s.device_id != device_id {
+            out.bad.push(s.segment_no);
+            continue;
+        }
+        let Some(key) = key else {
+            out.foreign.push(s.segment_no);
+            continue;
+        };
+        if budget == 0 || bad_sigs >= MAX_BAD {
+            out.unchecked.push(s.segment_no);
+            continue;
+        }
+        budget -= 1;
+        out.checks += 1;
+        if s.verify(vault_id, key).is_err() {
+            bad_sigs += 1;
             out.bad.push(s.segment_no);
             continue;
         }
         let first = &s.entries[0];
+        let Some(next_after) = first.seq.checked_add(s.entries.len() as u64) else {
+            out.bad.push(s.segment_no);
+            continue;
+        };
         match last {
             None => {
                 out.pruned =
@@ -436,7 +482,7 @@ pub fn verify_device_log(
                 }
             }
         }
-        last = Some((first.seq + s.entries.len() as u64, s.head));
+        last = Some((next_after, s.head));
         out.entries.extend(s.entries);
     }
     out
@@ -521,6 +567,410 @@ impl PendingNote {
         Ok(note)
     }
 }
+
+/// Factor kind bytes, the `extra` of unlock and failed-unlock entries (3.5).
+pub mod factor {
+    /// Master password alone.
+    pub const PASSWORD: u8 = 1;
+    /// Password and a FIDO2 security key.
+    pub const FIDO2: u8 = 2;
+    /// Password and this device's TPM.
+    pub const TPM: u8 = 3;
+    /// Password and a phone passkey.
+    pub const PASSKEY: u8 = 4;
+    /// Recovery code.
+    pub const RECOVERY: u8 = 5;
+    /// Quick unlock (Windows Hello, Touch ID).
+    pub const QUICK: u8 = 6;
+}
+
+/// Why a lock happened, the `extra` byte of a lock entry (3.5).
+pub mod lock_reason {
+    /// The idle timeout.
+    pub const IDLE: u8 = 1;
+    /// The computer suspended, or its screen or session locked.
+    pub const SUSPEND: u8 = 2;
+    /// A panic lock.
+    pub const PANIC: u8 = 3;
+    /// Asked for (`vault lock`, the Lock button).
+    pub const MANUAL: u8 = 4;
+    /// `vaultd` was told to stop.
+    pub const STOPPED: u8 = 5;
+}
+
+/// What a "log cleared" entry (event 50) is about: its `extra` is one of
+/// these bytes and a `u64` LE count, or (16 bytes, no kind byte) the
+/// rollback `(was, now)` next-seq pair.
+pub mod cleared {
+    /// Pending notes dropped because more than [`super::MAX_PENDING`] were kept.
+    pub const PENDING_DROPPED: u8 = 1;
+    /// Pending notes refused: their standby-key signature did not check.
+    pub const PENDING_REFUSED: u8 = 2;
+    /// Mirror records that did not open (another key, damaged, or out of
+    /// order): those entries are lost.
+    pub const MIRROR_LOST: u8 = 3;
+    /// The local checkpoint was missing: the chain was taken up from the
+    /// synced log (count = the next seq).
+    pub const HEAD_RESTORED: u8 = 4;
+    /// The mirror file did not start with its magic and was set aside as
+    /// `log-mirror.bad` (count = its size in bytes).
+    pub const MIRROR_UNREADABLE: u8 = 5;
+
+    /// The `extra` bytes for `kind` and `n`.
+    pub fn extra(kind: u8, n: u64) -> Vec<u8> {
+        let mut v = vec![kind];
+        v.extend_from_slice(&n.to_le_bytes());
+        v
+    }
+}
+
+/// Marks a folded-in pending note's `extra` as "recorded while locked"
+/// (3.4): the entry's `extra` is this prefix and then the note's own.
+pub const LOCKED_MARK: [u8; 2] = [0xff, b'L'];
+
+/// Whether an entry was made from a note recorded while locked.
+pub fn recorded_while_locked(e: &LogEntry) -> bool {
+    PENDING_EVENTS.contains(&e.event) && e.extra.starts_with(&LOCKED_MARK)
+}
+
+impl Chain {
+    /// Append a note recorded while locked, keeping its time and marking it.
+    pub fn append_pending(&mut self, n: &PendingNote) -> Result<LogEntry, Error> {
+        n.check()?;
+        let mut extra = LOCKED_MARK.to_vec();
+        extra.extend_from_slice(&n.extra);
+        self.append(n.time, n.event, n.ok, None, None, "", &extra)
+    }
+}
+
+// ---- log-mirror (3.4) ----
+
+/// The mirror file's first 8 bytes.
+pub const MIRROR_MAGIC: [u8; 8] = *b"VLOGM\0\0\x01";
+/// Most mirror records read or kept; past this the daemon stops mirroring
+/// (the entries stay in memory and reach the vault with the next write).
+pub const MAX_MIRROR_RECORDS: usize = 4096;
+const MIRROR_LABEL: &[u8] = b"vault/log-mirror/v1";
+/// key_id, nonce, commitment, and the tag.
+const MIRROR_OVERHEAD: usize = 16 + crate::crypto::NONCE_LEN + 32 + crate::crypto::TAG_LEN;
+
+/// The key the local mirror of not-yet-written entries is encrypted under,
+/// derived from the vault key (3.4). Only exists while the vault is open.
+pub struct MirrorKey {
+    key_id: [u8; 16],
+    key: crate::secret::Key,
+    device_id: u64,
+}
+
+impl crate::Vault {
+    /// The mirror key of `device_id` under the current vault key and this
+    /// device's key: `HKDF(ikm = vault_key || device_secret, salt =
+    /// vault_id, info = "vault/log-mirror/v1" || u64 LE device_id)`, where
+    /// `device_secret` is derived from the device key's seed (label
+    /// `vault/device/v1/log-mirror`), so the vault key alone does not open
+    /// it. Its `key_id` is the first 16 bytes of the vault key's
+    /// retired-key fingerprint.
+    pub fn log_mirror_key(&self, device_id: u64, device_key: &DeviceKey) -> MirrorKey {
+        let fp = self.key_fingerprint(&self.vault_key);
+        let mut key_id = [0u8; 16];
+        key_id.copy_from_slice(&fp[..16]);
+        let mut ikm = Zeroizing::new([0u8; 64]);
+        ikm[..32].copy_from_slice(self.vault_key.as_bytes());
+        ikm[32..].copy_from_slice(&device_key.log_mirror_secret()[..]);
+        MirrorKey {
+            key_id,
+            key: crate::crypto::hkdf(
+                &ikm[..],
+                Some(&self.vault_id),
+                &[MIRROR_LABEL, &device_id.to_le_bytes()],
+            ),
+            device_id,
+        }
+    }
+}
+
+/// One record of the mirror file, still encrypted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorRecord {
+    /// Which vault key it is under.
+    pub key_id: [u8; 16],
+    nonce: [u8; crate::crypto::NONCE_LEN],
+    commit: [u8; 32],
+    ciphertext: Vec<u8>,
+}
+
+fn mirror_aad(device_id: u64, seq: u64) -> Vec<u8> {
+    let mut aad = MIRROR_LABEL.to_vec();
+    aad.extend_from_slice(&device_id.to_le_bytes());
+    aad.extend_from_slice(&seq.to_le_bytes());
+    aad
+}
+
+impl MirrorKey {
+    /// Which vault key this is (compared with [`MirrorRecord::key_id`]).
+    pub fn key_id(&self) -> [u8; 16] {
+        self.key_id
+    }
+
+    /// One record for `e`, ready to append to the file:
+    /// `u32 LE len || key_id || nonce || commit || AEAD(postcard(e))`, AAD
+    /// `"vault/log-mirror/v1" || u64 LE device_id || u64 LE seq`.
+    pub fn seal(&self, rng: &mut dyn crate::SecureRandom, e: &LogEntry) -> Result<Vec<u8>, Error> {
+        e.check()?;
+        let pt = Zeroizing::new(postcard::to_allocvec(e).map_err(|_| Error::Malformed)?);
+        let s = crate::crypto::seal(rng, &self.key, &mirror_aad(self.device_id, e.seq), &pt)?;
+        let len = 16 + s.nonce.len() + 32 + s.ciphertext.len();
+        let mut out = Vec::with_capacity(4 + len);
+        out.extend_from_slice(&(len as u32).to_le_bytes());
+        out.extend_from_slice(&self.key_id);
+        out.extend_from_slice(&s.nonce);
+        out.extend_from_slice(&s.commit);
+        out.extend_from_slice(&s.ciphertext);
+        Ok(out)
+    }
+
+    /// Open a record that should hold entry `seq` of this key's device.
+    /// A record of another device or another `seq` fails its AAD.
+    pub fn open(&self, r: &MirrorRecord, seq: u64) -> Result<LogEntry, Error> {
+        if r.key_id != self.key_id {
+            return Err(Error::DifferentKey);
+        }
+        let pt = crate::crypto::open(
+            &self.key,
+            &r.nonce,
+            &r.commit,
+            &r.ciphertext,
+            &mirror_aad(self.device_id, seq),
+        )
+        .map_err(|_| Error::CorruptItem)?;
+        let e: LogEntry = crate::format::decode_canonical(pt.as_slice())?;
+        e.check()?;
+        if e.seq != seq {
+            return Err(Error::CorruptItem);
+        }
+        Ok(e)
+    }
+}
+
+/// What [`parse_mirror`] read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedMirror {
+    /// The records, at most [`MAX_MIRROR_RECORDS`].
+    pub records: Vec<MirrorRecord>,
+    /// The file does not start with [`MIRROR_MAGIC`]: nothing was read.
+    pub bad_magic: bool,
+    /// Bytes after the last whole record (a torn append, a malformed
+    /// length, or records past the cap).
+    pub trailing: usize,
+}
+
+/// Read the mirror file's records, at most [`MAX_MIRROR_RECORDS`]. A torn
+/// last record (a crash while appending) and anything after a malformed
+/// length are left out and counted in `trailing`.
+pub fn parse_mirror(file: &[u8]) -> ParsedMirror {
+    let mut p = ParsedMirror::default();
+    let Some(mut rest) = file.strip_prefix(&MIRROR_MAGIC[..]) else {
+        p.bad_magic = !file.is_empty();
+        p.trailing = file.len();
+        return p;
+    };
+    let out = &mut p.records;
+    while out.len() < MAX_MIRROR_RECORDS && rest.len() >= 4 {
+        let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        if !(MIRROR_OVERHEAD..=MIRROR_OVERHEAD + MAX_ENTRY).contains(&len) || rest.len() < 4 + len {
+            break;
+        }
+        let r = &rest[4..4 + len];
+        let mut nonce = [0u8; crate::crypto::NONCE_LEN];
+        nonce.copy_from_slice(&r[16..16 + crate::crypto::NONCE_LEN]);
+        let c = 16 + crate::crypto::NONCE_LEN;
+        let mut key_id = [0u8; 16];
+        key_id.copy_from_slice(&r[..16]);
+        let mut commit = [0u8; 32];
+        commit.copy_from_slice(&r[c..c + 32]);
+        out.push(MirrorRecord {
+            key_id,
+            nonce,
+            commit,
+            ciphertext: r[c + 32..].to_vec(),
+        });
+        rest = &rest[4 + len..];
+    }
+    p.trailing = rest.len();
+    p
+}
+
+// ---- log-pending (3.4) ----
+
+/// The pending-notes file's first 8 bytes; then `u64 LE dropped` and the
+/// signed notes, each `u32 LE len || note`.
+pub const PENDING_MAGIC: [u8; 8] = *b"VLOGP\0\0\x01";
+/// Largest signed note kept (a note and its ML-DSA-65 + Ed25519 signature).
+const MAX_SIGNED_NOTE: usize = 8192;
+
+/// The pending-notes file, decoded. The notes are not checked here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingFile {
+    /// Notes dropped so far because the file was full.
+    pub dropped: u64,
+    /// The signed notes, oldest first, at most [`MAX_PENDING`].
+    pub notes: Vec<Vec<u8>>,
+}
+
+impl PendingFile {
+    /// Decode a file. Anything after a malformed record is left out; records
+    /// over [`MAX_PENDING`] count as dropped (oldest first).
+    pub fn parse(b: &[u8]) -> PendingFile {
+        let mut f = PendingFile::default();
+        let Some(rest) = b.strip_prefix(&PENDING_MAGIC[..]) else {
+            return f;
+        };
+        let Some((d, mut rest)) = rest.split_first_chunk::<8>() else {
+            return f;
+        };
+        f.dropped = u64::from_le_bytes(*d);
+        while rest.len() >= 4 {
+            let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+            if len == 0 || len > MAX_SIGNED_NOTE || rest.len() < 4 + len {
+                break;
+            }
+            f.notes.push(rest[4..4 + len].to_vec());
+            if f.notes.len() > MAX_PENDING {
+                f.notes.remove(0);
+                f.dropped = f.dropped.saturating_add(1);
+            }
+            rest = &rest[4 + len..];
+        }
+        f
+    }
+
+    /// Add a signed note, dropping the oldest when full.
+    pub fn push(&mut self, signed: Vec<u8>) {
+        if signed.is_empty() || signed.len() > MAX_SIGNED_NOTE {
+            return;
+        }
+        self.notes.push(signed);
+        while self.notes.len() > MAX_PENDING {
+            self.notes.remove(0);
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// The file bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = PENDING_MAGIC.to_vec();
+        out.extend_from_slice(&self.dropped.to_le_bytes());
+        for n in &self.notes {
+            out.extend_from_slice(&(n.len() as u32).to_le_bytes());
+            out.extend_from_slice(n);
+        }
+        out
+    }
+}
+
+// ---- Privacy settings (2) ----
+
+/// The vault setting holding [`LogSettings`].
+pub const SETTINGS_NAME: &str = "activity-log";
+/// Retention choices, in days.
+pub const KEEP_CHOICES: [u16; 3] = [30, 90, 365];
+/// Default retention.
+pub const DEFAULT_KEEP: u16 = 90;
+
+/// The synced privacy settings of the log (2): detail and retention.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogSettings {
+    /// Format version, 1.
+    pub version: u8,
+    /// Item ids and item events are logged (the default); otherwise item
+    /// events (10 to 13) are not logged and no entry names an item.
+    pub full_detail: bool,
+    /// Days segments are kept: 30, 90 or 365.
+    pub keep_days: u16,
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        LogSettings {
+            version: 1,
+            full_detail: true,
+            keep_days: DEFAULT_KEEP,
+        }
+    }
+}
+
+impl LogSettings {
+    /// Read the setting's value. Anything malformed, or a retention that is
+    /// not one of the choices, is the default: a value written by someone
+    /// else cannot shorten retention below 30 days or lengthen it past 365.
+    pub fn from_setting(b: Option<&[u8]>) -> LogSettings {
+        b.and_then(|b| crate::format::decode_canonical::<LogSettings>(b).ok())
+            .filter(|s| s.version == 1 && KEEP_CHOICES.contains(&s.keep_days))
+            .unwrap_or_default()
+    }
+
+    /// The setting's value; `None` if `keep_days` is not a choice.
+    pub fn to_setting(&self) -> Option<Vec<u8>> {
+        (self.version == 1 && KEEP_CHOICES.contains(&self.keep_days))
+            .then(|| crate::format::encode(self))
+    }
+
+    /// Whether events of this kind are logged at this detail.
+    pub fn logs(&self, event: u16) -> bool {
+        self.full_detail
+            || !matches!(
+                event,
+                event::ITEM_OPENED | event::FILL | event::TOTP | event::KEY_USE
+            )
+    }
+}
+
+impl LogSettings {
+    /// Whether going from `self` to `new` logs less (no item events where
+    /// there were) or keeps entries for a shorter time. A reduction is only
+    /// made with the master password, and only applied on a device after
+    /// its user confirmed it there: someone with the vault key could
+    /// otherwise blind or erase every device's log by syncing a setting.
+    pub fn reduced_by(&self, new: &LogSettings) -> bool {
+        (self.full_detail && !new.full_detail) || new.keep_days < self.keep_days
+    }
+
+    /// What a device applies of a synced setting without asking: in each
+    /// dimension the more detailed and the longer of the two.
+    pub fn without_reductions(&self, synced: &LogSettings) -> LogSettings {
+        LogSettings {
+            version: 1,
+            full_detail: self.full_detail || synced.full_detail,
+            keep_days: self.keep_days.max(synced.keep_days),
+        }
+    }
+}
+
+/// The `extra` of a "settings changed" entry for the log's own settings:
+/// [`setting_hash`] of [`SETTINGS_NAME`], then the old and the new values,
+/// each `u8 full_detail || u16 LE keep_days`.
+pub fn settings_change_extra(old: &LogSettings, new: &LogSettings) -> Vec<u8> {
+    let mut v = setting_hash(SETTINGS_NAME).to_vec();
+    for s in [old, new] {
+        v.push(u8::from(s.full_detail));
+        v.extend_from_slice(&s.keep_days.to_le_bytes());
+    }
+    v
+}
+
+/// The first 8 bytes of SHA-256 of a setting name, the `extra` of a
+/// "settings changed" entry (3.5).
+pub fn setting_hash(name: &str) -> [u8; 8] {
+    let full = h(&[name.as_bytes()]);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&full[..8]);
+    out
+}
+
+/// Per-device log budget (5): segments past it are pruned, oldest first.
+pub const DEVICE_BUDGET: usize = 128 * 1024;
+/// Log budget for all devices together (5).
+pub const TOTAL_BUDGET: usize = 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -659,7 +1109,8 @@ mod tests {
                 .unwrap()
                 .public()],
         );
-        assert_eq!(v.bad.len(), 3);
+        assert_eq!(v.foreign.len(), 3);
+        assert!(v.entries.is_empty() && v.bad.is_empty());
         // Filed under another device.
         let v = verify_device_log(&VID, 10, all, &keys);
         assert_eq!(v.bad.len(), 3);
@@ -723,5 +1174,165 @@ mod tests {
             ..n
         };
         assert!(long.sign(&k, &VID, 9).is_err());
+    }
+
+    #[test]
+    fn mirror_records_are_bound_to_device_seq_and_key() {
+        let mut rng = crate::rng::OsRandom;
+        let v = crate::Vault::new(&mut rng).unwrap();
+        let key = DeviceKey::generate(&mut rng).unwrap();
+        let (_, es) = chain_of(&key, 3);
+        let mk = v.log_mirror_key(9, &key);
+        let mut file = MIRROR_MAGIC.to_vec();
+        for e in &es {
+            file.extend(mk.seal(&mut rng, e).unwrap());
+        }
+        // Item ids are not in the file in the clear.
+        for e in &es {
+            let id = e.item.unwrap();
+            assert!(!file.windows(16).any(|w| w == id));
+        }
+        let recs = parse_mirror(&file).records;
+        assert_eq!(recs.len(), 3);
+        for (i, r) in recs.iter().enumerate() {
+            assert_eq!(mk.open(r, i as u64).unwrap(), es[i]);
+        }
+        // Another seq, another device, another vault key: refused.
+        assert!(mk.open(&recs[0], 1).is_err());
+        assert!(v.log_mirror_key(10, &key).open(&recs[0], 0).is_err());
+        // The vault key alone does not open it: another device key's
+        // secret gives another key under the same key id.
+        let thief = DeviceKey::generate(&mut rng).unwrap();
+        let wrong = v.log_mirror_key(9, &thief);
+        assert_eq!(wrong.key_id(), mk.key_id());
+        assert!(wrong.open(&recs[0], 0).is_err());
+        let other = crate::Vault::new(&mut rng).unwrap().log_mirror_key(9, &key);
+        assert_ne!(other.key_id(), mk.key_id());
+        assert_eq!(other.open(&recs[0], 0), Err(Error::DifferentKey));
+        // A torn last record is left out; a wrong magic has none.
+        let torn = parse_mirror(&file[..file.len() - 3]);
+        assert_eq!(torn.records.len(), 2);
+        assert!(torn.trailing > 0 && !torn.bad_magic);
+        let junk = parse_mirror(&file[1..]);
+        assert!(junk.records.is_empty() && junk.bad_magic);
+        assert!(!parse_mirror(b"").bad_magic);
+        let mut flip = file.clone();
+        let n = flip.len();
+        flip[n - 1] ^= 1;
+        assert!(mk.open(&parse_mirror(&flip).records[2], 2).is_err());
+    }
+
+    #[test]
+    fn pending_file_keeps_the_newest_and_counts_the_dropped() {
+        let mut f = PendingFile::default();
+        for i in 0..(MAX_PENDING + 5) {
+            f.push(vec![1, (i % 251) as u8]);
+        }
+        assert_eq!(f.notes.len(), MAX_PENDING);
+        assert_eq!(f.dropped, 5);
+        let back = PendingFile::parse(&f.to_bytes());
+        assert_eq!(back, f);
+        // Torn tail and junk.
+        let b = f.to_bytes();
+        assert_eq!(
+            PendingFile::parse(&b[..b.len() - 1]).notes.len(),
+            MAX_PENDING - 1
+        );
+        assert_eq!(PendingFile::parse(b"junk"), PendingFile::default());
+        f.push(vec![0; MAX_SIGNED_NOTE + 1]);
+        assert_eq!(f.dropped, 5);
+    }
+
+    #[test]
+    fn pending_notes_fold_in_marked_with_their_time() {
+        let key = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
+        let mut c = Chain::start(VID, 9, &key.public().fingerprint());
+        let n = PendingNote {
+            time: 77,
+            event: event::UNLOCK_FAILED,
+            ok: false,
+            extra: vec![factor::PASSWORD],
+        };
+        let e = c.append_pending(&n).unwrap();
+        assert_eq!(e.time, 77);
+        assert!(e.item.is_none() && e.vault.is_none());
+        assert!(recorded_while_locked(&e));
+        assert_eq!(&e.extra[2..], &[factor::PASSWORD]);
+        let bad = PendingNote {
+            event: event::FILL,
+            ..n
+        };
+        assert!(c.append_pending(&bad).is_err());
+    }
+
+    #[test]
+    fn settings_refuse_odd_values() {
+        let d = LogSettings::default();
+        assert!(d.full_detail && d.keep_days == 90);
+        let s = LogSettings {
+            version: 1,
+            full_detail: false,
+            keep_days: 30,
+        };
+        assert_eq!(LogSettings::from_setting(s.to_setting().as_deref()), s);
+        let odd = LogSettings { keep_days: 1, ..s };
+        assert!(odd.to_setting().is_none());
+        assert_eq!(
+            LogSettings::from_setting(Some(&crate::format::encode(&odd))),
+            d
+        );
+        assert_eq!(LogSettings::from_setting(Some(b"x")), d);
+        assert!(!s.logs(event::FILL) && s.logs(event::UNLOCK) && d.logs(event::FILL));
+    }
+
+    #[test]
+    fn verification_stops_after_repeated_bad_signatures_and_at_the_budget() {
+        let key = DeviceKey::generate(&mut crate::rng::OsRandom).unwrap();
+        let (_, es) = chain_of(&key, 20);
+        let mut segs: Vec<LogSegment> = (0..20)
+            .map(|i| LogSegment::seal(&key, &VID, 9, i as u64, es[i..i + 1].to_vec()).unwrap())
+            .collect();
+        for s in segs.iter_mut().take(15) {
+            s.sig[0] ^= 1;
+        }
+        let keys = [key.public()];
+        let v = verify_device_log(&VID, 9, segs.clone(), &keys);
+        assert_eq!(v.bad.len(), MAX_BAD);
+        assert_eq!(v.unchecked.len(), 20 - MAX_BAD);
+        assert!(v.entries.is_empty());
+        let v = verify_device_log_bounded(&VID, 9, segs[15..].to_vec(), &keys, 2);
+        assert_eq!((v.entries.len(), v.unchecked.len()), (2, 3));
+    }
+
+    #[test]
+    fn a_chain_at_the_end_of_seq_refuses_rather_than_wraps() {
+        let mut c = Chain::start(VID, 9, &[1; 32]);
+        c.next_seq = u64::MAX;
+        assert!(c.append(1, event::LOCK, true, None, None, "", b"").is_err());
+        assert_eq!(c.next_seq, u64::MAX);
+    }
+
+    #[test]
+    fn reductions_are_told_apart_from_increases() {
+        let d = LogSettings::default();
+        let less = LogSettings {
+            full_detail: false,
+            ..d
+        };
+        let shorter = LogSettings { keep_days: 30, ..d };
+        let longer = LogSettings {
+            keep_days: 365,
+            ..d
+        };
+        assert!(d.reduced_by(&less) && d.reduced_by(&shorter) && !d.reduced_by(&longer));
+        assert!(!d.reduced_by(&d));
+        let mixed = LogSettings {
+            full_detail: false,
+            keep_days: 365,
+            ..d
+        };
+        let applied = d.without_reductions(&mixed);
+        assert!(applied.full_detail && applied.keep_days == 365);
+        assert_eq!(settings_change_extra(&d, &less).len(), 14);
     }
 }

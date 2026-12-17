@@ -5,11 +5,11 @@
 use std::io::Read;
 
 use vault_cloud::flows;
-use vault_core::OsRandom;
 use vault_core::send::{self, Content, Kind, Passphrase};
-use vault_ipc::{CloudInfo, Request, Response};
+use vault_ipc::SentField;
 use zeroize::Zeroizing;
 
+use crate::cloud::call;
 use crate::{Client, die, get, item_id, secret, unix_now};
 
 fn flag(rest: &[String], name: &str) -> Option<String> {
@@ -22,13 +22,6 @@ fn flag(rest: &[String], name: &str) -> Option<String> {
 
 fn has(rest: &[String], name: &str) -> bool {
     rest.iter().any(|a| a == name)
-}
-
-fn cloud_info(c: &mut Client) -> CloudInfo {
-    match c.call(Request::CloudGet) {
-        Response::Cloud(i) => i,
-        _ => die("unexpected response"),
-    }
 }
 
 /// `90m`, `24h`, `7d`: one hour to seven days.
@@ -64,8 +57,7 @@ pub fn send(rest: &[String]) {
     }
     if let Some(id) = flag(rest, "--delete") {
         let mut c = Client::connect();
-        let i = cloud_info(&mut c);
-        flows::send_delete(&i, &id).unwrap_or_else(|e| die(e));
+        flows::send_delete(&mut call(&mut c), &id).unwrap_or_else(|e| die(e));
         println!("Deleted. The link no longer works.");
         return;
     }
@@ -87,10 +79,10 @@ pub fn send(rest: &[String]) {
             .unwrap_or_else(|| die("--views is 1 to 10"))
     });
     let secs = flag(rest, "--expires").map_or(24 * 3600, |v| parse_expiry(&v));
-    let note = flag(rest, "--note");
+    let note = flag(rest, "--note").unwrap_or_default();
 
     let mut c = Client::connect();
-    let info = cloud_info(&mut c);
+    let mut what = None;
 
     // What to send; remember whether it is a password (decision 8 of
     // docs/design/README.md: a passphrase by default for passwords).
@@ -113,6 +105,10 @@ pub fn send(rest: &[String]) {
             if value.is_empty() {
                 die("that field is empty");
             }
+            what = Some(SentField {
+                item: id,
+                field: f.clone(),
+            });
             (
                 Kind::Text,
                 String::new(),
@@ -159,40 +155,42 @@ pub fn send(rest: &[String]) {
         Passphrase::None
     };
 
-    let server = flows::send_server(&info).unwrap_or_else(|e| die(e));
-    let created = send::create(
-        &mut OsRandom,
-        &server,
-        Content {
-            kind,
-            name: &name,
-            mime,
-            body: &body,
+    let made = flows::send_new(
+        &mut call(&mut c),
+        flows::NewSend {
+            content: Content {
+                kind,
+                name: &name,
+                mime,
+                body: &body,
+            },
+            passphrase: pass,
+            views,
+            seconds: secs,
+            note,
+            what,
         },
-        pass,
     )
-    .unwrap_or_else(|e| die(format!("could not seal the send: {e}")));
-    let expires = unix_now() + secs;
-    flows::send_create(&info, &created, views, expires).unwrap_or_else(|e| die(e));
+    .unwrap_or_else(|e| die(e));
 
     println!(
         "Link (works {views} time{}, until {}):",
         if views == 1 { "" } else { "s" },
         until(secs)
     );
-    println!("  {}", created.link.to_url());
-    if let Some(p) = &created.passphrase {
+    println!("  {}", made.link.as_str());
+    if let Some(p) = &made.passphrase {
         println!("Passphrase (give it another way, for example by phone):");
         println!("  {}", p.as_str());
     } else {
         println!("No passphrase: anyone with the whole link can open it.");
     }
-    if let Some(n) = note {
-        println!("Note: {n}");
-    }
     println!(
         "This is shown once and not kept. Delete early with `vault send --list` and `--delete ID`."
     );
+    if let Some(w) = made.warning {
+        eprintln!("{w}");
+    }
 }
 
 fn until(secs: u64) -> String {
@@ -205,27 +203,36 @@ fn until(secs: u64) -> String {
 
 fn list() {
     let mut c = Client::connect();
-    let info = cloud_info(&mut c);
-    let list = flows::sends(&info).unwrap_or_else(|e| die(e));
-    if list.is_empty() {
+    let list = flows::sent(&mut call(&mut c)).unwrap_or_else(|e| die(e));
+    // As before the vault kept notes: no server, no list, and it fails.
+    if let Some(e) = list.error {
+        die(e);
+    }
+    if list.entries.is_empty() {
         println!("No live sends.");
         return;
     }
-    println!("{:<24} {:<8} {:<7} EXPIRES IN", "ID", "VIEWS", "WRONG");
+    println!(
+        "{:<24} {:<8} {:<7} {:<11} NOTE",
+        "ID", "VIEWS", "WRONG", "EXPIRES IN"
+    );
     let now = unix_now();
-    for s in list {
-        let left = s.expires.saturating_sub(now);
+    for s in list.entries {
+        let Some(i) = &s.server else { continue };
+        let views = if i.opened {
+            "opened".into()
+        } else {
+            i.views_left.to_string()
+        };
+        let (fails, expires) = (i.fails, i.expires);
         println!(
-            "{:<24} {:<8} {:<7} {}h{}",
+            "{:<24} {:<8} {:<7} {:<11} {}{}",
             s.id,
-            if s.opened {
-                "opened".into()
-            } else {
-                s.views_left.to_string()
-            },
-            s.fails,
-            left / 3600,
-            if s.fails > 0 {
+            views,
+            fails,
+            format!("{}h", expires.saturating_sub(now) / 3600),
+            s.record.as_ref().map_or("", |r| r.note.as_str()),
+            if fails > 0 {
                 "   (wrong passphrase tries: consider deleting)"
             } else {
                 ""

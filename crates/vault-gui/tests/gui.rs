@@ -1719,3 +1719,53 @@ fn sharing_page_makes_a_card_and_explains_what_it_needs() {
     }
     assert!(said, "no error for a personal link");
 }
+
+#[test]
+fn health_page_lists_reused_passwords_and_dismisses_them() {
+    let dir = tempdir();
+    let clip = FakeClip::default();
+    let mut h = created(&dir, Duration::from_secs(300), clip.clone());
+    let csv = dir.join("export.csv");
+    let shared = "y".repeat(16);
+    std::fs::write(
+        &csv,
+        format!(
+            "name,url,username,password\nShop,https://shop.example,bob,{shared}\n\
+             Bank,https://bank.example,bob,{shared}\n"
+        ),
+    )
+    .unwrap();
+    click(&mut h, "Import");
+    h.get_by_role_and_label(
+        Role::RadioButton,
+        "Chrome, Edge, Firefox or Apple Passwords (.csv)",
+    )
+    .click();
+    h.step();
+    type_into(&mut h, Role::TextInput, "File", &csv.display().to_string());
+    // The page's button, not the sidebar row of the same name.
+    h.get_all_by_role_and_label(Role::Button, "Import")
+        .last()
+        .unwrap()
+        .click();
+    h.step();
+    settle(&mut h);
+
+    click(&mut h, "Health");
+    settle(&mut h);
+    assert!(h.query_by_label("Checked 2 logins.").is_some());
+    assert!(h.query_by_label("Reused (1)").is_some());
+    assert!(
+        h.query_by_label_contains("Download the breach list")
+            .is_some()
+    );
+    // With one of the two dismissed there is no group left to show.
+    h.get_all_by_role_and_label(Role::Button, "Dismiss")
+        .next()
+        .unwrap()
+        .click();
+    h.step();
+    settle(&mut h);
+    assert!(h.query_by_label("Reused (1)").is_none());
+    assert!(h.query_by_label("Checked 2 logins.").is_some());
+}

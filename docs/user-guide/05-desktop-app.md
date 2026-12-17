@@ -577,6 +577,29 @@ with.
 
 On Linux and macOS the app can be captured like any other window for now.
 
+## Send a secret
+
+**Send…** on an item makes a one-time link for someone who does not use
+Secret Vault. It needs [cloud sync](15-cloud-sync.md): the encrypted text
+waits on your own sync server, and the key is only in the link.
+
+1. Open the item and press **Send…**.
+2. Choose **What**: one field, the whole item as text, text you type, or a
+   file up to 1 MiB. The whole item leaves out the one-time code's setup key.
+3. Choose how many times the link works (1 to 10) and after how many hours it
+   expires (1 to 168; 24 to start with).
+4. Leave **Ask for a passphrase** ticked for anything secret (it starts ticked
+   for passwords, card numbers and codes, PINs, hidden fields and secure
+   notes). Type your own, or leave the box empty to get four words.
+5. Add a note for yourself, such as who it is for, and press **Create link**.
+6. Copy the link and send it. Give the passphrase another way, for example by
+   phone. Both are shown only now.
+
+The **Sent** page on the left lists your live links with your note, the views
+left and when they expire. **Delete now** stops a link at once. If the list
+says someone has tried wrong passphrases, delete it and make a new one. SSH
+and OpenPGP keys and passkeys have no **Send…** button.
+
 ## Generator
 
 ![The Generator page with three random words picked](images/desktop-generator-styles.png)
@@ -815,6 +838,27 @@ in the vault through the Secret Service
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | App passwords page | Yes | Not shown | Not shown |
+
+## Activity
+
+**Activity** (sidebar, under Tools) shows what each of your devices did
+with the vault, newest first: unlocks and failed attempts, items opened,
+fills, exports and changes of unlock methods, with the device, the item's
+title and the program that asked. Filter by device, kind of event, item or
+program, or show failed attempts only. At the top, each device's log has a
+status; anything but *intact* is shown in red (what each means is in
+[Troubleshooting](08-troubleshooting.md#the-signed-activity-log-of-every-device)).
+
+Your own device's log shows *intact* in green; another device's shows
+*chain intact* in amber, because its key is trusted the first time it is
+seen (compare its safety code in the device list); anything else is red.
+
+Under **Privacy** choose *full detail* or *unlocks only*, and how long
+entries are kept (30, 90 or 365 days), then **Save**. Logging less or
+keeping less asks for your master password. The choice is synced to your
+other devices; where it logs less, each of them shows it as waiting until
+you press **Use these** and confirm with your master password there. The page shows at most the newest 500 matching
+entries; narrow the filters to see older ones.
 
 ## Good to know
 

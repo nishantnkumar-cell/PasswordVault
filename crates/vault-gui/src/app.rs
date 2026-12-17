@@ -20,9 +20,12 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::client::{Backend, Failure, Paths, Phone, SystemPhone, Work};
 use crate::theme::{self, Icon};
 
+mod activity;
 mod cloud;
 mod codes;
+mod health;
 mod keys;
+mod sends;
 mod setup;
 mod sharing;
 
@@ -177,6 +180,12 @@ impl Clip for SystemClip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Status,
+    /// The Health page's report.
+    Health,
+    /// Dismiss a finding: read the item, then save it with the mark.
+    HealthDismiss(ItemId, vault_core::health::Reason),
+    /// The item with the mark was saved.
+    HealthSaved,
     Init,
     Pair,
     Unlock,
@@ -228,6 +237,17 @@ enum Op {
     ListTrash,
     /// Restore, delete for good, or empty (the notice says which).
     TrashAction(&'static str),
+    /// Make a secure send; the link comes back beside the answer.
+    /// The number is the Sent page's epoch: an answer from before a lock is
+    /// ignored.
+    SendCreate(u32),
+    /// Read the sends for the Sent page.
+    SentList(u32),
+    SentDelete(u32),
+    /// Every device's activity log (ActivityAll).
+    ActivityAll,
+    /// The activity log's privacy settings (read or saved).
+    ActivitySettings,
 }
 
 /// Which screen is showing.
@@ -260,6 +280,12 @@ pub enum View {
     Apps,
     /// Deleted items, kept 30 days.
     Trash,
+    /// Secure sends made from this vault.
+    Sent,
+    /// Reused, weak, old and likely breached passwords.
+    Health,
+    /// Every device's signed activity log.
+    Activity,
 }
 
 /// Which items the list shows.
@@ -811,9 +837,12 @@ pub struct App {
     sync_path: String,
     cloud: cloud::CloudPage,
     sharing: sharing::SharingPage,
+    sends: sends::SendsPage,
+    activity: activity::ActivityPage,
     /// Programs allowed to use app passwords, from the last listing.
     app_approvals: Vec<vault_ipc::AppApproval>,
     /// Items in the trash, from the last listing.
+    health: Option<vault_ipc::HealthReport>,
     trash: Vec<vault_ipc::TrashedItem>,
     /// Hours picked on the quick unlock form; `None` until first shown.
     quick_hours: Option<u32>,
@@ -885,7 +914,10 @@ impl App {
             sync_path: String::new(),
             cloud: cloud::CloudPage::default(),
             sharing: sharing::SharingPage::default(),
+            sends: sends::SendsPage::default(),
+            activity: activity::ActivityPage::default(),
             app_approvals: Vec::new(),
+            health: None,
             trash: Vec::new(),
             quick_hours: None,
             copied: None,
@@ -957,6 +989,7 @@ impl App {
         self.export = None;
         self.pgp = keys::PgpTools::default();
         self.generated = None;
+        self.health = None;
         self.slots.clear();
         self.slot_form = SlotForm::default();
         self.new_recovery = None;
@@ -965,6 +998,8 @@ impl App {
         self.pending_copy = None;
         self.cloud.wipe();
         self.sharing.wipe();
+        self.sends.wipe();
+        self.activity.wipe();
         self.clear_clipboard();
     }
 
@@ -1029,6 +1064,11 @@ impl App {
     }
 
     fn on_result(&mut self, op: Op, r: Result<Response, Failure>) {
+        if let Op::SendCreate(n) | Op::SentList(n) | Op::SentDelete(n) = op
+            && !self.sends.answered(n)
+        {
+            return;
+        }
         if !matches!(op, Op::Status | Op::Totp(_)) {
             self.busy = None;
         }
@@ -1060,6 +1100,16 @@ impl App {
         };
         match (op, r) {
             (Op::Status, Response::Status(s)) => self.on_status(s),
+            (Op::Health, Response::Health(r)) => self.health = Some(r),
+            (Op::HealthDismiss(id, reason), Response::Item { mut item, .. }) => {
+                reason.dismiss(&mut item);
+                self.act(
+                    "Dismissing…",
+                    Op::HealthSaved,
+                    Request::PutItem { id: Some(id), item },
+                );
+            }
+            (Op::HealthSaved, Response::ItemSaved { .. }) => self.check_health(),
             (op @ (Op::Init | Op::SetupSlot(_) | Op::SetupHello), r) => self.on_setup_result(op, r),
             (op @ (Op::ImportKey | Op::ExportKey(_) | Op::Pgp), r) => self.on_key_result(op, r),
             (Op::Pair, Response::Paired { token }) => {
@@ -1234,7 +1284,11 @@ impl App {
                 self.on_sharing_result(op, r)
             }
             (Op::AppApprovals, Response::AppApprovals(list)) => self.app_approvals = list,
+            (op @ (Op::SendCreate(_) | Op::SentList(_) | Op::SentDelete(_)), Response::Ok) => {
+                self.on_sends_result(op)
+            }
             (Op::ListTrash, Response::Trash(list)) => self.trash = list,
+            (op @ (Op::ActivityAll | Op::ActivitySettings), r) => self.on_activity_result(op, r),
             (Op::TrashAction(what), Response::Ok) => {
                 self.notice = Some(what.into());
                 self.send(Op::ListTrash, Request::ListTrash);
@@ -1290,7 +1344,7 @@ impl App {
             Screen::Unreachable(_) => STATUS_EVERY * 2,
             _ => STATUS_EVERY,
         };
-        if self.backend.in_flight() == 0 && self.status_sent.is_none_or(|t| t.elapsed() >= every) {
+        if self.backend.queued() == 0 && self.status_sent.is_none_or(|t| t.elapsed() >= every) {
             self.refresh();
         }
         if let Some((_, at)) = &self.copied
@@ -1333,6 +1387,7 @@ impl App {
             self.error = Some(m);
         }
         self.tick(ui.ctx());
+        self.forget_send_inputs(ui.ctx());
         if self.screen == Screen::Unlocked {
             self.unlocked(ui);
             return;
@@ -2170,6 +2225,14 @@ impl App {
                     });
                 });
             }
+            View::Sent => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.sent_page(ui);
+                    });
+                });
+            }
             View::Pgp => {
                 egui::CentralPanel::default().frame(page).show(ui, |ui| {
                     self.messages(ui);
@@ -2186,6 +2249,14 @@ impl App {
                     });
                 });
             }
+            View::Health => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.health_page(ui);
+                    });
+                });
+            }
             View::Trash => {
                 egui::CentralPanel::default().frame(page).show(ui, |ui| {
                     self.messages(ui);
@@ -2194,10 +2265,19 @@ impl App {
                     });
                 });
             }
+            View::Activity => {
+                egui::CentralPanel::default().frame(page).show(ui, |ui| {
+                    self.messages(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.activity_page(ui);
+                    });
+                });
+            }
         }
         if self.palette.is_some() {
             self.palette(ui);
         }
+        self.send_dialog(ui);
     }
 
     /// Switch pages, dropping the last page's messages.
@@ -2217,8 +2297,17 @@ impl App {
         if v == View::Trash {
             self.send(Op::ListTrash, Request::ListTrash);
         }
+        if v == View::Health {
+            self.check_health();
+        }
+        if v == View::Activity {
+            self.activity_refresh();
+        }
         if v == View::Sync {
             self.cloud_refresh();
+        }
+        if v == View::Sent {
+            self.sends_refresh();
         }
         if v == View::Sharing {
             self.cloud_refresh();
@@ -2525,14 +2614,17 @@ impl App {
                 });
                 ui.add_space(2.0);
                 for (v, icon, name) in [
+                    (View::Health, Icon::Shield, "Health"),
                     (View::Generator, Icon::Dice, "Generator"),
                     (View::Import, Icon::Import, "Import"),
                     (View::Slots, Icon::Shield, "Unlock methods"),
                     (View::Sync, Icon::Sync, "Sync"),
                     (View::Sharing, Icon::Identity, "Sharing"),
+                    (View::Sent, Icon::ArrowRight, "Sent"),
                     (View::Pgp, Icon::Mail, "Encrypt and sign"),
                     (View::Apps, Icon::Key, "App passwords"),
                     (View::Trash, Icon::Trash, "Trash"),
+                    (View::Activity, Icon::Clock, "Activity"),
                 ] {
                     if v == View::Apps && !cfg!(target_os = "linux") {
                         continue;
@@ -2748,6 +2840,9 @@ impl App {
         let mut delete = false;
         let mut set_confirm = None;
         let mut export_pgp = None;
+        let mut send = false;
+        // Keys have their own export; passkeys cannot leave the vault.
+        let sendable = key.is_none() && item.kind != ItemKind::Passkey;
 
         // Edit and Delete sit right of the title when there is room, and
         // under it in a narrow window, so a long title wraps in readable lines.
@@ -2759,6 +2854,9 @@ impl App {
             }
             if theme::button(ui, Icon::Pencil, "Edit").clicked() {
                 edit = true;
+            }
+            if sendable && theme::button(ui, Icon::Export, "Send…").clicked() {
+                send = true;
             }
         };
         let w = ui.available_width();
@@ -3164,6 +3262,9 @@ impl App {
                 Request::SetKeyConfirm { id, confirm },
             );
         }
+        if send {
+            self.start_send();
+        }
         if edit {
             self.edit = self.open.as_ref().map(|(id, i)| Edit::from_item(*id, i));
         }
@@ -3268,6 +3369,7 @@ impl App {
             ("Import items", Action::Go(View::Import)),
             ("Unlock methods", Action::Go(View::Slots)),
             ("Sync devices", Action::Go(View::Sync)),
+            ("Sent links", Action::Go(View::Sent)),
             ("App passwords", Action::Go(View::Apps)),
             ("Lock now", Action::Lock),
         ] {
@@ -4673,6 +4775,13 @@ fn sync_example() -> &'static str {
     } else {
         "For example /home/you/Dropbox/vault.svault"
     }
+}
+
+/// Seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// "12 seconds ago", "5 minutes ago", "3 hours ago".

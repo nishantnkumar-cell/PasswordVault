@@ -39,6 +39,13 @@ struct SettingsView: View {
             if vault.sync.cloud == nil { syncSection }
             autofillSection
             Section {
+                // Not a tab: iOS fits five, and a sixth hides Search and
+                // Settings under "More". iPad has it in the sidebar too.
+                NavigationLink {
+                    HealthView()
+                } label: {
+                    Label("Password Health", systemImage: "heart.text.square")
+                }
                 NavigationLink {
                     UnlockMethodsView()
                 } label: {

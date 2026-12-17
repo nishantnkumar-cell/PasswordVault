@@ -1,6 +1,13 @@
 # Vault health (offline)
 
-Status: slices 1 (analysis) and 2/3 (filter in-tree `fuse.rs`, `breach.rs`, `tools/breach-filter`, 2FA list, change-password link, report and CLI states) are built; download/update hand-off, the release workflow and the pages are not. Index and shared building blocks: [README.md](README.md).
+Status: built: analysis, filter (`fuse.rs`, `breach.rs`, `tools/breach-filter`), 2FA list, change-password link, CLI report, chunked hand-off to `vaultd` with verification and no-downgrade (`vault health install DIR`), Health pages with Dismiss on the desktop, Android and iOS, and `.github/workflows/breach-filter.yml` (written, never run). Not built:
+
+- **Download / Update in the apps and `vault health download|update`** (section 5). Open decision: the app's TLS offers only X25519MLKEM768, and `api.github.com` and `github.com` refused that handshake on 2026-12-16 (the asset hosts accepted it). The post-quantum rule is not weakened meanwhile; the three files are downloaded by hand.
+- **The breach list on phones**: their pages show the other groups only.
+- **Exposed to a revoked device** and **Not checked** groups (the features they report on are not built).
+- **`vault health build-filter`** (section 5): a self-built file has no release signature, so `vaultd` would refuse it.
+
+The list is published as its own release `breach-list-YYYY-MM-DD` (not marked latest) with its own signed `SHA256SUMS.txt`, built from the whole range API. Dismiss reasons are `breached`, `reused`, `weak`, `old`, `two-step`; a reused group with fewer than two undismissed logins is not shown. The phone pages cover this person's own items, not shared collections. Index and shared building blocks: [README.md](README.md).
 
 Find weak, reused, old and breached passwords, and logins that could use
 two-step sign-in, **without sending anything about the passwords over the

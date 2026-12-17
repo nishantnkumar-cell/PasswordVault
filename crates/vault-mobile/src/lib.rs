@@ -21,10 +21,12 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod cloud;
+mod health;
 mod manage;
 mod passkeys;
 mod shared;
 pub use cloud::{CloudJoin, CloudSync, cloud_join, cloud_leave, cloud_server};
+pub use health::{HealthEntry, HealthGroup, HealthReason, HealthSummary};
 pub use manage::{ImportResult, KeyPublic, SshKeyKind};
 pub use passkeys::{CxfImport, PrfOutput};
 pub use shared::{MemberView, SharedInfo, SharedSync, SharingCard};

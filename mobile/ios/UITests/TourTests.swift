@@ -36,6 +36,7 @@ final class TourTests: XCTestCase {
         app.buttons["3 Words"].tap(); sleep(1); shot("generator-words")
         app.buttons["Apple Style"].tap(); sleep(1); shot("generator-apple")
         open("Settings"); shot("settings")
+        healthPage()
         settingsPage("Unlock Methods", title: "Unlock Methods", expect: "Change Master Password")
         settingsPage("Import from Another App", title: "Import", expect: "Choose Export File")
         tapScrolling(app.buttons["Lock Now"])
@@ -149,6 +150,18 @@ final class TourTests: XCTestCase {
     }
 
     /// Opens a Settings row that pushes a page, checks it, and goes back.
+    /// Password Health, inside Settings. iPad shows it beside the Settings
+    /// list, so there may be no back button.
+    private func healthPage() {
+        tapScrolling(app.buttons["Password Health"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Password Health"].waitForExistence(timeout: 10), "Health did not open")
+        shot("health")
+        let back = app.navigationBars.buttons.matching(
+            NSPredicate(format: "identifier == 'BackButton' OR label == 'Settings' OR label == 'Back'")
+        ).firstMatch
+        if back.waitForExistence(timeout: 3) { back.tap(); sleep(1) }
+    }
+
     private func settingsPage(_ label: String, title: String, expect: String) {
         tapScrolling(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch)
         XCTAssertTrue(app.buttons[expect].waitForExistence(timeout: 10))

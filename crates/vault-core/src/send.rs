@@ -3,7 +3,7 @@
 //! WebAssembly); this module adds what needs `vault-core`'s random source and
 //! word list: making a new send.
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::Error;
 use crate::generator;
@@ -65,22 +65,24 @@ pub fn create(
         Passphrase::Given(p) => Some(p),
     };
     let send_id = rng::array::<ID_LEN>(rng)?;
-    let link_key = rng::array::<KEY_LEN>(rng)?;
-    let sealed = seal(&SealInput {
+    let link_key = Zeroizing::new(rng::array::<KEY_LEN>(rng)?);
+    let mut input = SealInput {
         send_id,
-        link_key,
+        link_key: *link_key,
         passphrase: passphrase.as_ref().map(|p| p.as_str()),
         salt: rng::array(rng)?,
         argon: Argon::DEFAULT,
         nonce: rng::array(rng)?,
         content,
-    })
-    .map_err(map)?;
+    };
+    let sealed = seal(&input);
+    input.link_key.zeroize();
+    let sealed = sealed.map_err(map)?;
     Ok(Created {
         link: Link {
             server: server.trim_end_matches('/').to_string(),
             send_id,
-            link_key,
+            link_key: *link_key,
             passphrase: passphrase.is_some(),
         },
         open_hash: open_hash_hex(&sealed.open_token),
