@@ -1,11 +1,10 @@
 # Per-item re-authentication
 
-Status: **Ask again built** (slice 1: the grant table, every release path
-checks, `SetItemReauth`, `vault item reauth`, the GUI toggle). **Sealing still
-designed**, not built. Index and shared building blocks:
-[README.md](README.md).
-
-Status: **Seal core built** — `crates/vault-core/src/seal.rs` (envelope, KEKs, binding checks, vectors); `vaultd` wiring (plan steps 1, 3, 4) not built yet. Index and shared building blocks: [README.md](README.md).
+Status: **Ask again built** (slice 1: the grant table, every release path,
+`SetItemReauth`, `vault item reauth`, the GUI toggle; desktop and CLI only,
+phones do not check yet) and **seal core built** (`vault-core::seal`:
+envelope, KEKs, binding checks). Sealing in `vaultd` and on phones is not
+built. Index and shared building blocks: [README.md](README.md).
 
 Some items (a bank login, a crypto wallet seed, the email account that
 resets everything else) should need a fresh check every time, even while
