@@ -31,6 +31,7 @@ mod recovery;
 pub mod registry;
 pub mod release;
 mod rng;
+pub mod seal;
 mod secret;
 pub mod send;
 pub mod sheet;

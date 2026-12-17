@@ -26,6 +26,10 @@ pub enum Error {
     CorruptBody,
     /// An item did not decrypt.
     CorruptItem,
+    /// A sealed item's envelope opened, but it is bound to another item, or
+    /// to a kind or URL set the item no longer has: it was moved, or the
+    /// item changed around it (item-reauth.md 5.2).
+    ItemAltered,
     /// The slot's factor kind is reserved for a later format version, or the
     /// credential does not fit the slot.
     FactorMismatch,
@@ -88,6 +92,7 @@ impl fmt::Display for Error {
             Error::HeaderTampered => "header MAC mismatch",
             Error::CorruptBody => "corrupt body",
             Error::CorruptItem => "corrupt item",
+            Error::ItemAltered => "this sealed item was altered",
             Error::FactorMismatch => "factor does not fit this slot",
             Error::NotFound => "not found",
             Error::LastSlot => "would remove the last daily-use slot",

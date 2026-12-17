@@ -417,6 +417,9 @@ secret-vault/collection/v1 (signature context)
 Secure send (docs/design/secure-send.md 3; payload layout in 2.3):
 vault/send-key/v1      vault/send-open/v1
 
+Item seal (docs/design/item-reauth.md 4; envelope layout in 3.2):
+vault/item-seal-kek/v1  vault/item-seal-key/v1  vault/item-seal-aad/v1
+
 Device keys (8.2):
 vault/device/v1/ (prefix)  vault/standby/v1/ (prefix)  vault/device-fp/v1
 vault/standby-fp/v1  vault/device-seed-wrap/v1  vault/standby-seal/v1

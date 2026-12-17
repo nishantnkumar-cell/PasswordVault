@@ -15,8 +15,8 @@ pub(crate) const AEAD_XCHACHA20POLY1305: u8 = 1;
 pub(crate) const PREFIX_LEN: usize = 8 + 2 + 4;
 pub(crate) const MAX_HEADER_LEN: usize = 1 << 20;
 pub(crate) const MAX_SLOTS: usize = 32;
-const MAX_CREDENTIAL_ID: usize = 1023;
-const MAX_RP_ID: usize = 253;
+pub(crate) const MAX_CREDENTIAL_ID: usize = 1023;
+pub(crate) const MAX_RP_ID: usize = 253;
 const MAX_TPM_BLOB: usize = 4096;
 const MAX_PCRS: usize = 24;
 
