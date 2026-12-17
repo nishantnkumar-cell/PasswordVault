@@ -3172,9 +3172,9 @@ fn devices_publish_signed_registry_records() {
             .any(|d| d.name == "Work laptop" && !d.this_device)
     );
 
-    // Someone with the vault key edits A's record by hand: it no longer
-    // verifies and is not listed. A is locked first, so that it cannot write
-    // over the edit.
+    // Someone with the vault key edits A's record by hand, with a higher
+    // stamp: it no longer verifies, so the merge keeps the valid record
+    // (format.md 5.2, signed settings) and A is still listed.
     a.ok(Request::Lock);
     let mut v = open_file(&synced);
     let a_id = seen_by_a.iter().find(|d| d.this_device).unwrap().id;
@@ -3184,15 +3184,11 @@ fn devices_publish_signed_registry_records() {
     value[at] ^= 1;
     v.set_setting(&name, Some(&value)).unwrap();
     let edited = v.to_bytes(&mut vault_core::OsRandom).unwrap();
-    // B's own background sync may still write over it: put it back if so.
-    for _ in 0..10 {
-        std::fs::write(&synced, &edited).unwrap();
-        sync_now(&mut b);
-        if devices(&mut b).len() == 1 {
-            break;
-        }
-    }
-    assert_eq!(devices(&mut b).len(), 1);
+    std::fs::write(&synced, &edited).unwrap();
+    sync_now(&mut b);
+    let list = devices(&mut b);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|d| d.id == a_id && d.name == "Work laptop"));
 }
 
 /// A password made for one test, so no test depends on a fixed secret.
