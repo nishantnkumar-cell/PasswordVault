@@ -571,4 +571,58 @@ mod tests {
         let p = plan_prune(&segs, 90 * DAY, now);
         assert_eq!(p, vec![segs[40].id]);
     }
+
+    #[test]
+    fn writes_after_six_hours_and_seals_after_a_day_without_loss() {
+        let mut rng = vault_core::OsRandom;
+        let mut v = Vault::new(&mut rng).unwrap();
+        let key = DeviceKey::generate(&mut rng).unwrap();
+        let mut l = LogState::open(&v, 9, &key, &[], LogSettings::default(), 1000);
+        let t = 1000;
+        l.append(
+            &mut v,
+            &mut rng,
+            &key,
+            t,
+            event::UNLOCK,
+            true,
+            None,
+            None,
+            "x",
+            &[1],
+        )
+        .unwrap();
+        assert!(l.unwritten() && !l.write_due(t + WRITE_AFTER - 1) && l.write_due(t + WRITE_AFTER));
+        // A day later the open segment is sealed: put into the vault first.
+        let t2 = t + SEAL_AFTER;
+        l.append(
+            &mut v,
+            &mut rng,
+            &key,
+            t2,
+            event::LOCK,
+            true,
+            None,
+            None,
+            "x",
+            b"",
+        )
+        .unwrap();
+        assert_eq!(l.segment_no(), 1);
+        let found = find_segments(&v);
+        assert_eq!(found[&9].len(), 1, "segment 0 is in the vault");
+        assert_eq!(found[&9][0].seg.entries.len(), 1);
+        l.put(&mut v, &mut rng, &key);
+        l.written();
+        assert!(!l.unwritten());
+        let found = find_segments(&v);
+        assert_eq!(found[&9].len(), 2);
+        let segs: Vec<LogSegment> = found[&9].iter().map(|f| f.seg.clone()).collect();
+        let r = vault_core::actlog::verify_device_log(&v.vault_id(), 9, segs, &[key.public()]);
+        assert!(r.bad.is_empty() && r.gaps.is_empty() && !r.pruned);
+        assert_eq!(r.entries.len(), 2);
+        // Taken up again: carries on after the newest.
+        let again = LogState::open(&v, 9, &key, &found[&9], LogSettings::default(), t2 + 1);
+        assert_eq!(again.next_seq(), 2);
+    }
 }
