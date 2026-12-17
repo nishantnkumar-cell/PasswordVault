@@ -90,7 +90,52 @@ no item names, only what happened, when, and which paired program asked. It
 is a plain text file on your own computer, so anyone who controls your account
 can edit it: read it as a hint, not as proof. It keeps about the last 2,000
 entries. It is the same on Linux, Windows and macOS (macOS and Windows have
-no Secret Service entries). The desktop app does not show it yet.
+no Secret Service entries). The desktop app does not show it.
+
+### The signed activity log of every device
+
+Besides that local file, each device keeps a log inside the vault itself:
+signed with the device's own key, each entry chained to the one before,
+and synced, so every device can see what the others did. It records
+unlocks (with the method), failed unlock attempts (also those made while
+the vault was locked; they show as "recorded while locked"), locks, items
+opened, fills, exports and changes of unlock methods. It never holds
+passwords, page addresses or titles: the title is looked up when you look.
+
+```
+vault activity --all-devices
+device 1a2b3c4d5e6f7081 "Work laptop" (this one): intact
+device 99aa77bb66cc5544 "Home PC": intact
+2026-12-17 08:20:41  5e6f7081  unlock                 cli  [password]
+2026-12-17 08:19:03  5e6f7081  unlock failed            [password, recorded while locked]  (failed)
+```
+
+The status says whether a device's log checks out: **intact**; **gap**
+(entries missing in the middle); **broken** (an entry or signature was
+changed, or two devices share one id); **unverified** (no signed entry in
+the device list for it, or parts signed by a key the list does not hold,
+such as a device that replaced its keys); **no log** (an older version).
+Anything but intact deserves a look: someone with your vault key can
+delete a device's log, but not rewrite it unseen. "own log rolled back"
+means this device's newest entries disappeared from the vault (an old
+copy was synced over it, or someone deleted them).
+
+`vault activity --export FILE` saves the signed log for an investigation,
+and `vault activity --verify FILE` checks such a file.
+
+Privacy settings, synced to all your devices:
+
+```
+vault activity --settings
+vault activity --detail unlocks     # or full (the default)
+vault activity --keep 30            # 30, 90 (the default) or 365 days
+```
+
+*Unlocks only* stops logging items opened, fills and codes, and no entry
+names an item; earlier entries are not rewritten. Entries older than the
+time you keep are deleted at the next unlock (the log then says "older
+history pruned"). Each device keeps at most about 128 KiB of log, and all
+devices together about 1 MiB; the oldest go first.
 
 ## Move the vault to another computer
 

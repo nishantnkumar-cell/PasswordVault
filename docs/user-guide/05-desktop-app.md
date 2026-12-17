@@ -816,6 +816,21 @@ in the vault through the Secret Service
 |---|---|---|---|
 | App passwords page | Yes | Not shown | Not shown |
 
+## Activity
+
+**Activity** (sidebar, under Tools) shows what each of your devices did
+with the vault, newest first: unlocks and failed attempts, items opened,
+fills, exports and changes of unlock methods, with the device, the item's
+title and the program that asked. Filter by device, kind of event, item or
+program, or show failed attempts only. At the top, each device's log has a
+status; anything but *intact* is shown in red (what each means is in
+[Troubleshooting](08-troubleshooting.md#the-signed-activity-log-of-every-device)).
+
+Under **Privacy** choose *full detail* or *unlocks only*, and how long
+entries are kept (30, 90 or 365 days), then **Save**. The choice is synced
+to your other devices. The page shows at most the newest 500 matching
+entries; narrow the filters to see older ones.
+
 ## Good to know
 
 ![A login with a long name and web address, wrapped](images/desktop-long-title.png)

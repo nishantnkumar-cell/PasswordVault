@@ -410,6 +410,7 @@ vault/travel-recovery/v1/kem  vault/travel-recovery-fp/v1
 
 Activity log (8.6):
 vault/log-entry/v1  vault/log-genesis/v1  vault/log-segment-id/v1
+vault/log-mirror/v1
 
 X-Wing box purposes (8.1):
 vault/share-wrap/v1    vault/share-return/v1  vault/emergency-key/v1
@@ -587,7 +588,49 @@ Notes made while locked are `postcard((PendingNote { time, event, ok, extra
 (<= 24 bytes) }, sig))`, signed with the standby key (context
 `secret-vault/log-pending/v1`) over `postcard(vault_id, device_id, note)`;
 they cannot carry an item or collection id. Built in
-`vault-core::actlog`. `vaultd` writes the segments (not the notes made while locked yet): entries go into the open segment, which is signed and put into the vault with the next write and at lock. The checkpoint `log-head` in the state directory is `postcard(segment_no, next_seq, head)`.
+`vault-core::actlog`.
+
+`vaultd` writes the segments: entries go into the open segment, which is
+signed and put into the vault with the next write, at lock, and 6 hours
+after its oldest unwritten entry; it is sealed at 256 entries or 24 hours.
+Only a record whose item id is the segment id of the device and number it
+names is read as a segment. Local files in the state directory, none
+synced:
+
+- `log-head`: `postcard(segment_no, next_seq, head)`, rewritten at every
+  append.
+- `log-mirror`: `"VLOGM\0\0\x01"` then records `u32 LE len || key_id[16]
+  || nonce[24] || commit[32] || ciphertext`, one per entry not yet in a
+  written vault file. The key is `HKDF-SHA256(ikm = vault_key, salt =
+  vault_id, info = "vault/log-mirror/v1" || u64 LE device_id)`, used with
+  the commitment construction of 4.4 (`K_enc`, `K_commit`); AAD
+  `"vault/log-mirror/v1" || u64 LE device_id || u64 LE seq`; plaintext
+  `postcard(LogEntry)`. `key_id` is the first 16 bytes of the vault key's
+  retired-key fingerprint (`HMAC(vault_key, "vault/retired/v1" ||
+  vault_id)`). Records are consecutive entries; the reader finds the
+  first `seq` from `log-head` (its `next_seq` minus the record count) or
+  the vault's next `seq`. At most 4,096 records. Removed after a write
+  that holds them.
+- `log-pending`: `"VLOGP\0\0\x01" || u64 LE dropped` then signed notes,
+  each `u32 LE len || postcard((PendingNote, sig))` (at most 8,192
+  bytes), at most 1,000 (older ones are dropped and counted).
+
+At unlock the mirror, then the notes are appended to the chain. A note
+becomes an entry with its own time, no item, no collection, no client,
+and `extra = 0xFF 'L' || note.extra` ("recorded while locked").
+
+`extra` by event: unlock and failed unlock: one factor kind byte
+(1 password, 2 FIDO2, 3 TPM, 4 phone passkey, 5 recovery code, 6 quick
+unlock). Settings changed: the first 8 bytes of SHA-256 of the setting
+name. Log cleared: 16 bytes `u64 LE was || u64 LE now` for a rollback of
+this device's own log (`log-head` ahead of the vault), or 9 bytes `kind ||
+u64 LE count` with kind 1 pending notes dropped, 2 pending notes refused
+(signature), 3 mirror records that did not open, 4 `log-head` missing
+(count = the next seq taken up from the vault).
+
+Privacy settings: vault setting `activity-log`, `postcard(LogSettings {
+version 1, full_detail: bool, keep_days: u16 })` with `keep_days` 30, 90
+or 365; any other value reads as the default (full detail, 90 days).
 
 ## 9. Test vectors
 
