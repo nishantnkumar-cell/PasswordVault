@@ -3310,6 +3310,214 @@ fn failed_unlocks_while_locked_join_the_chain() {
     );
 }
 
+fn own_log(c: &mut C) -> vault_ipc::DeviceLog {
+    activity(c).into_iter().find(|d| d.own).unwrap()
+}
+
+/// One unlocked daemon with device keys (they start at the first unlock).
+fn logging_daemon(dir: &Path, idle: Duration) -> C {
+    let mut c = C::new(&start(dir, server::current_user(), idle));
+    let Response::Initialized { token, .. } = c.ok(Request::Init {
+        password: s(PW),
+        client_name: "cli".into(),
+    }) else {
+        unreachable!()
+    };
+    c.token = Some(token);
+    c.ok(Request::Lock);
+    c.ok(Request::Unlock { method: pw() });
+    c
+}
+
+/// A device whose key changed (its key files lost, so new keys are made)
+/// carries on after its old segments: it never writes over them, and the
+/// old ones show as signed by a key it does not hold, not as intact.
+#[test]
+fn a_new_device_key_never_overwrites_older_log_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(600));
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::GetItem { id });
+    let old = own_log(&mut c);
+    assert!(!old.segments.is_empty());
+    c.ok(Request::Lock);
+    for f in ["device-key", "device-key-prev", "device-hw"] {
+        let _ = std::fs::remove_file(dir.path().join("state").join(f));
+    }
+    c.ok(Request::Unlock { method: pw() });
+    c.ok(Request::GetItem { id });
+    let now = own_log(&mut c);
+    for seg in &old.segments {
+        let s = vault_core::actlog::LogSegment::from_record(seg).unwrap();
+        assert!(
+            now.segments.iter().any(|n| n == seg)
+                || now.segments.iter().any(|n| {
+                    vault_core::actlog::LogSegment::from_record(n)
+                        .is_ok_and(|x| x.segment_no == s.segment_no && x.device_fp == s.device_fp)
+                }),
+            "segment {} of the old key was overwritten",
+            s.segment_no
+        );
+    }
+    assert!(now.status.starts_with("unverified"), "{}", now.status);
+    let max_old = old.entries.last().unwrap().seq;
+    assert!(
+        now.entries.iter().all(|e| e.seq > max_old),
+        "seqs are not reused"
+    );
+}
+
+/// A rolled-back vault (an older file and its generation put back) does
+/// not make the device reuse seqs or segment ids: it carries on from its
+/// checkpoint, so the lost entries show as a gap.
+#[test]
+fn a_rolled_back_log_carries_on_from_the_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(600));
+    let id = put(&mut c, None, "Bank");
+    c.ok(Request::GetItem { id });
+    c.ok(Request::Lock);
+    let vault = dir.path().join("data/vault.svault");
+    let gens = dir.path().join("state/generations");
+    let (old_vault, old_gens) = (
+        std::fs::read(&vault).unwrap(),
+        std::fs::read(&gens).unwrap(),
+    );
+    c.ok(Request::Unlock { method: pw() });
+    c.ok(Request::GetItem { id });
+    c.ok(Request::GetItem { id });
+    let before = own_log(&mut c);
+    let was = before.entries.last().unwrap().seq + 1;
+    c.ok(Request::Lock);
+    std::fs::write(&vault, old_vault).unwrap();
+    std::fs::write(&gens, old_gens).unwrap();
+    c.ok(Request::Unlock { method: pw() });
+    let d = own_log(&mut c);
+    let rb = d
+        .entries
+        .iter()
+        .find(|e| e.detail.starts_with("own log rolled back"))
+        .expect("rollback logged");
+    assert!(rb.seq >= was, "seq {} reused (was {was})", rb.seq);
+    assert!(d.status.starts_with("gap"), "{}", d.status);
+    let seqs: Vec<u64> = d.entries.iter().map(|e| e.seq).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+}
+
+/// "Lock fully" drops the log and the device key like a lock, so a failed
+/// unlock afterwards is a signed pending note, not lost.
+#[test]
+fn failed_unlocks_after_a_full_lock_are_noted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(600));
+    c.ok(Request::LockFully);
+    c.err(Request::Unlock { method: wrong_pw() });
+    assert!(dir.path().join("state/log-pending").exists());
+    c.ok(Request::Unlock { method: pw() });
+    let d = own_log(&mut c);
+    assert!(d.entries.iter().any(|e| e.event == "unlock failed"));
+}
+
+/// Idle locks say so, and an unlock by pairing is logged with the
+/// program's name.
+#[test]
+fn idle_locks_and_pairing_unlocks_are_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(4500));
+    assert!(!status(&mut c).unlocked);
+    let Response::Paired { .. } = c.ok(Request::Pair {
+        client_name: "new phone".into(),
+        scope: ClientScope::Full,
+        method: Some(pw()),
+    }) else {
+        unreachable!()
+    };
+    let d = own_log(&mut c);
+    assert!(
+        d.entries
+            .iter()
+            .any(|e| e.event == "lock" && e.detail == "idle"),
+        "{:?}",
+        d.entries
+    );
+    let last = d.entries.last().unwrap();
+    assert_eq!(
+        (
+            last.event.as_str(),
+            last.client.as_str(),
+            last.detail.as_str()
+        ),
+        ("unlock", "new phone", "password")
+    );
+}
+
+/// Notes made while locked stay on disk when the standby key cannot be
+/// opened at unlock (here: its TPM seal does not answer), and join the log
+/// at a later unlock that can check them.
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "no chip-sealed standby key on macOS")]
+fn pending_notes_wait_for_the_standby_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(600));
+    c.ok(Request::Lock);
+    c.err(Request::Unlock { method: wrong_pw() });
+    let pending = dir.path().join("state/log-pending");
+    assert!(pending.exists());
+    let sk = dir.path().join("state/standby-key");
+    let good = std::fs::read(&sk).unwrap();
+    let blob = vault_core::device::standby_seed_info(&good)
+        .unwrap()
+        .hw_blob;
+    assert_eq!(blob.len(), 64, "sealed by the (soft) TPM");
+    let at = good.windows(64).position(|w| w == blob).unwrap();
+    let mut bad = good.clone();
+    bad[at + 40] ^= 1;
+    std::fs::write(&sk, &bad).unwrap();
+    c.ok(Request::Unlock { method: pw() });
+    assert!(pending.exists(), "kept: the notes could not be checked");
+    assert!(
+        !own_log(&mut c)
+            .entries
+            .iter()
+            .any(|e| e.event == "unlock failed" || e.event == "log cleared")
+    );
+    c.ok(Request::Lock);
+    std::fs::write(&sk, &good).unwrap();
+    c.ok(Request::Unlock { method: pw() });
+    assert!(!pending.exists());
+    let d = own_log(&mut c);
+    assert!(
+        d.entries
+            .iter()
+            .any(|e| e.event == "unlock failed" && e.detail.contains("recorded while locked"))
+    );
+}
+
+/// A mirror file that is not one (wrong magic) is set aside, not read and
+/// not deleted, and that is logged.
+#[test]
+fn an_unreadable_mirror_is_set_aside_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = logging_daemon(dir.path(), Duration::from_secs(600));
+    c.ok(Request::Lock);
+    let mirror = dir.path().join("state/log-mirror");
+    std::fs::write(&mirror, b"not a mirror at all").unwrap();
+    c.ok(Request::Unlock { method: pw() });
+    assert_eq!(
+        std::fs::read(dir.path().join("state/log-mirror.bad")).unwrap(),
+        b"not a mirror at all"
+    );
+    let d = own_log(&mut c);
+    assert!(
+        d.entries
+            .iter()
+            .any(|e| e.detail.contains("not readable (19 bytes")),
+        "{:?}",
+        d.entries
+    );
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
@@ -3347,7 +3555,7 @@ fn the_mirror_recovers_entries_after_a_crash() {
     c.ok(Request::GetItem { id });
     let raw = std::fs::read(&mirror).unwrap();
     assert!(raw.starts_with(b"VLOGM\0\0\x01"));
-    assert_eq!(vault_core::actlog::parse_mirror(&raw).len(), 2);
+    assert_eq!(vault_core::actlog::parse_mirror(&raw).records.len(), 2);
     assert!(!raw.windows(16).any(|w| w == id));
 
     // "Crash": a second daemon on a copy of the files as they are now.
@@ -3414,7 +3622,8 @@ fn other_devices_logs_verify_through_the_registry() {
     converge(&mut a, &mut b, |b| {
         activity(b).iter().any(|d| {
             d.device_id == a_id
-                && d.status == "intact"
+                && d.status.starts_with("chain intact")
+                && d.status.contains("trust on first use")
                 && d.entries.iter().any(|e| e.event == "item opened")
         })
     });
@@ -3430,41 +3639,74 @@ fn other_devices_logs_verify_through_the_registry() {
         .unwrap();
     assert_eq!(opened.title.as_deref(), Some("Wifi"));
 
-    // Unlocks only: item reads are no longer logged, the change is.
-    let Response::ActivitySettings { keep_days, .. } = a.ok(Request::SetActivitySettings {
+    assert_eq!(own_log(&mut a).status, "intact");
+
+    // Less detail needs the master password; then item reads are no
+    // longer logged on A, and the change is, with old and new values.
+    let less = |proof| Request::SetActivitySettings {
         full_detail: false,
         keep_days: 30,
-    }) else {
+        proof,
+    };
+    assert!(a.err(less(None)).contains("master password"));
+    assert!(a.err(less(Some(wrong_pw()))).contains("wrong"));
+    let Response::ActivitySettings {
+        keep_days, pending, ..
+    } = a.ok(less(Some(pw())))
+    else {
         unreachable!()
     };
-    assert_eq!(keep_days, 30);
+    assert_eq!((keep_days, pending), (30, None));
     assert!(
         a.err(Request::SetActivitySettings {
             full_detail: false,
             keep_days: 7,
+            proof: Some(pw()),
         })
         .contains("30, 90 or 365")
     );
-    let n = activity(&mut a)
-        .into_iter()
-        .find(|d| d.own)
-        .unwrap()
-        .entries
-        .len();
+    let n = own_log(&mut a).entries.len();
     a.ok(Request::GetItem { id: x });
-    let d = activity(&mut a).into_iter().find(|d| d.own).unwrap();
+    let d = own_log(&mut a);
     assert_eq!(d.entries.len(), n);
-    assert_eq!(d.entries.last().unwrap().event, "settings");
-    // B takes the setting over.
+    let last = d.entries.last().unwrap();
+    assert_eq!(last.event, "settings");
+    assert_eq!(last.detail, "full detail, 90 days -> unlocks only, 30 days");
+
+    // B sees the reduction but does not apply it until its user confirms.
     converge(&mut a, &mut b, |b| {
         matches!(
             b.ok(Request::ActivitySettings),
             Response::ActivitySettings {
-                full_detail: false,
-                keep_days: 30
+                full_detail: true,
+                keep_days: 90,
+                pending: Some((false, 30)),
             }
         )
     });
+    b.ok(Request::GetItem { id: x });
+    assert_eq!(own_log(&mut b).entries.last().unwrap().event, "item opened");
+    b.ok(Request::Lock);
+    b.ok(Request::Unlock { method: pw() });
+    assert!(matches!(
+        b.ok(Request::ActivitySettings),
+        Response::ActivitySettings {
+            full_detail: true,
+            pending: Some(_),
+            ..
+        }
+    ));
+    assert!(b.err(less(None)).contains("master password"));
+    let Response::ActivitySettings {
+        full_detail,
+        pending,
+        ..
+    } = b.ok(less(Some(pw())))
+    else {
+        unreachable!()
+    };
+    assert!(!full_detail && pending.is_none());
+    assert_eq!(own_log(&mut b).entries.last().unwrap().event, "settings");
 }
 
 fn fresh_password() -> String {

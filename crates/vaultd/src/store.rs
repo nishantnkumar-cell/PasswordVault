@@ -318,6 +318,11 @@ impl Store {
         f.sync_data()
     }
 
+    /// Rename a raw state file (replacing `to`).
+    pub fn rename_state(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.state_dir.join(from), self.state_dir.join(to))
+    }
+
     /// The size of a raw state file, if it exists.
     pub fn state_len(&self, name: &str) -> Option<u64> {
         fs::metadata(self.state_dir.join(name))

@@ -391,7 +391,7 @@ impl Daemon {
     /// if it changed. Called periodically.
     pub fn tick(&mut self) {
         if self.vault.is_some() && self.last_activity.elapsed() >= self.idle {
-            self.lock();
+            self.lock_because(vault_core::actlog::lock_reason::IDLE);
         }
         if self.parked.is_some() && !self.quick_open() {
             self.parked = None;
@@ -692,8 +692,11 @@ impl Daemon {
         }
     }
 
-    /// Lock, and forget the quick unlock key too.
+    /// Lock, and forget the quick unlock key too. Goes through
+    /// [`Self::lock`], so the log is written and dropped with the device key
+    /// (later failed unlocks become signed pending notes).
     pub fn lock_fully(&mut self) {
+        self.lock();
         self.vault = None;
         self.parked = None;
         self.quick_until = None;
@@ -1641,12 +1644,31 @@ impl Daemon {
             Request::Unlock { method } => vec![activity::factor_of(method)],
             _ => Vec::new(),
         };
+        // Pairing with a factor unlocks too: logged under the new
+        // program's name.
+        let pairing = match &env.request {
+            Request::Pair {
+                client_name,
+                method: Some(m),
+                ..
+            } => Some((client_name.clone(), activity::factor_of(m))),
+            _ => None,
+        };
         // A lock is logged first: afterwards there is no log to add to.
         let locking = matches!(env.request, Request::Lock | Request::LockFully);
         if locking {
-            self.log_event("lock", true, None, &who, &[]);
+            self.log_event(
+                "lock",
+                true,
+                None,
+                &who,
+                &[vault_core::actlog::lock_reason::MANUAL],
+            );
         }
         let result = self.dispatch(env);
+        if let (Some((name, f)), true) = (&pairing, result.is_ok()) {
+            self.log_code(vault_core::actlog::event::UNLOCK, true, None, name, &[*f]);
+        }
         if let Some((name, on_failure)) = event {
             let ok = result.is_ok();
             if ok || on_failure {
@@ -3441,7 +3463,8 @@ impl Daemon {
             Request::SetActivitySettings {
                 full_detail,
                 keep_days,
-            } => self.set_activity_settings(full_detail, keep_days),
+                proof,
+            } => self.set_activity_settings(full_detail, keep_days, proof),
             Request::Activity { limit } => Ok(Response::Activity(
                 self.store.activity((limit as usize).clamp(1, 500)),
             )),

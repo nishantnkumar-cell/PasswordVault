@@ -538,9 +538,16 @@ pub enum Request {
     /// The activity log's privacy settings (docs/design/activity-log.md 2).
     /// Answers with `ActivitySettings`.
     ActivitySettings,
-    /// Change them: `keep_days` is 30, 90 or 365. Answers with
-    /// `ActivitySettings`. Full clients only.
-    SetActivitySettings { full_detail: bool, keep_days: u16 },
+    /// Change them, or confirm a change another device made: `keep_days`
+    /// is 30, 90 or 365. Less detail or a shorter time needs `proof` (the
+    /// master password, or another full unlock method), and is applied on
+    /// each other device only once confirmed there the same way. Answers
+    /// with `ActivitySettings`. Full clients only.
+    SetActivitySettings {
+        full_detail: bool,
+        keep_days: u16,
+        proof: Option<UnlockMethod>,
+    },
 }
 
 /// What a website asked about checking who the user is.
@@ -1179,9 +1186,15 @@ pub enum Response {
     Devices(Vec<DeviceInfo>),
     /// What [`Request::Health`] found.
     Health(HealthReport),
-    /// The activity log's privacy settings: item events with item ids
-    /// (`full_detail`) or unlocks only, and how many days are kept.
-    ActivitySettings { full_detail: bool, keep_days: u16 },
+    /// The activity log's privacy settings as applied on this device: item
+    /// events with item ids (`full_detail`) or unlocks only, and how many
+    /// days are kept. `pending`: settings synced from another device that
+    /// log less or keep less, not applied here until confirmed.
+    ActivitySettings {
+        full_detail: bool,
+        keep_days: u16,
+        pending: Option<(bool, u16)>,
+    },
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).

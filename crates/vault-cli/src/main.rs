@@ -127,7 +127,9 @@ BACKUPS
   activity --verify FILE       check an exported log (chain, signatures, gaps)
   activity --settings          the log's privacy settings
   activity [--detail full|unlocks] [--keep 30|90|365]
-                               change them (synced to your other devices)
+                               change them (synced; logging less or keeping
+                               less asks for your master password)
+  activity --confirm           use here what another device set
 
 SYNC                           keep one vault on several devices. Pick ONE way (`vault sync` explains):
   1. A FOLDER                  you already use OneDrive, Google Drive, Dropbox or Syncthing
@@ -1469,7 +1471,7 @@ fn main() {
         }
         "devices" => devices(rest),
         "activity"
-            if rest.iter().any(|a| a == "--settings")
+            if rest.iter().any(|a| a == "--settings" || a == "--confirm")
                 || flag_value(rest, "--detail").is_some()
                 || flag_value(rest, "--keep").is_some() =>
         {
@@ -1477,47 +1479,69 @@ fn main() {
             let Response::ActivitySettings {
                 full_detail,
                 keep_days,
+                pending,
             } = c.call(Request::ActivitySettings)
             else {
                 die("unexpected response")
             };
+            let confirm = rest.iter().any(|a| a == "--confirm");
+            let (base_detail, base_keep) = match (confirm, pending) {
+                (true, Some(p)) => p,
+                (true, None) => die("no settings from another device are waiting"),
+                _ => (full_detail, keep_days),
+            };
             let detail = match flag_value(rest, "--detail").as_deref() {
-                None => full_detail,
+                None => base_detail,
                 Some("full") => true,
                 Some("unlocks") => false,
                 Some(_) => die("--detail is full or unlocks"),
             };
             let keep = match flag_value(rest, "--keep") {
-                None => keep_days,
+                None => base_keep,
                 Some(k) => k
                     .parse()
                     .ok()
                     .filter(|k| vault_core::actlog::KEEP_CHOICES.contains(k))
                     .unwrap_or_else(|| die("--keep is 30, 90 or 365 (days)")),
             };
-            let (full_detail, keep_days) = if (detail, keep) != (full_detail, keep_days) {
-                let Response::ActivitySettings {
-                    full_detail,
-                    keep_days,
-                } = c.call(Request::SetActivitySettings {
+            let (full_detail, keep_days, pending) = if (detail, keep) != (full_detail, keep_days) {
+                let set = |proof| Request::SetActivitySettings {
                     full_detail: detail,
                     keep_days: keep,
-                })
-                else {
-                    die("unexpected response")
+                    proof,
                 };
-                (full_detail, keep_days)
+                let mut r = c.try_call(set(None));
+                if matches!(&r, Response::Error(m) if m.contains("master password")) {
+                    let password = secret("Master password (to log less or keep less): ");
+                    r = c.try_call(set(Some(UnlockMethod::Password { password })));
+                }
+                match r {
+                    Response::ActivitySettings {
+                        full_detail,
+                        keep_days,
+                        pending,
+                    } => (full_detail, keep_days, pending),
+                    Response::Error(m) => die(m),
+                    _ => die("unexpected response"),
+                }
             } else {
-                (full_detail, keep_days)
+                (full_detail, keep_days, pending)
             };
-            println!(
-                "detail: {}\nkeep:   {keep_days} days",
-                if full_detail {
+            let words = |full: bool| {
+                if full {
                     "full (item events, with the item)"
                 } else {
                     "unlocks only (no item events, no items named)"
                 }
-            );
+            };
+            println!("detail: {}\nkeep:   {keep_days} days", words(full_detail));
+            if let Some((d, k)) = pending {
+                println!(
+                    "another device set: {}, {k} days. It logs less or keeps less, so it \
+                     is not used here until you confirm it: vault activity --confirm",
+                    words(d)
+                );
+            }
         }
         "activity" if flag_value(rest, "--verify").is_some() => {
             verify_activity(&flag_value(rest, "--verify").unwrap_or_default());
@@ -2548,7 +2572,11 @@ fn verify_activity(file: &str) {
                 r.entries.len()
             )
         } else {
-            format!("intact, {} entries", r.entries.len())
+            format!(
+                "chain intact, {} entries; signatures match the key in the file, which \
+                 is not verified (compare its safety code in `vault devices`)",
+                r.entries.len()
+            )
         };
         println!("device {id:016x}: {status}");
     }

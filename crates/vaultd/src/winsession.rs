@@ -51,7 +51,9 @@ pub fn event(msg: u32, wparam: WPARAM) -> Option<Event> {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if let (Some(e), Some(d)) = (event(msg, wparam), DAEMON.get()) {
         eprintln!("vaultd: {e:?}, locking");
-        d.lock().unwrap_or_else(|p| p.into_inner()).lock();
+        d.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .lock_because(vault_core::actlog::lock_reason::SUSPEND);
     }
     if msg == WM_CLOSE {
         // Asked to close (taskkill without /f): drop the keys and exit, rather

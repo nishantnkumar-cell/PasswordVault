@@ -173,7 +173,9 @@ static LAST: AtomicU8 = AtomicU8::new(0);
 fn lock(e: Event) {
     if let Some(d) = DAEMON.get() {
         eprintln!("vaultd: {e:?}, locking");
-        d.lock().unwrap_or_else(|p| p.into_inner()).lock();
+        d.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .lock_because(vault_core::actlog::lock_reason::SUSPEND);
     }
 }
 

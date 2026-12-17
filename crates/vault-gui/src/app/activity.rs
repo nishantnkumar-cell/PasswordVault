@@ -4,7 +4,7 @@
 //! settings (detail and how long entries are kept).
 
 use eframe::egui::{self, RichText, Ui};
-use vault_ipc::{DeviceLog, Request, Response};
+use vault_ipc::{DeviceLog, Request, Response, Secret, UnlockMethod};
 
 use super::{App, Op, page_header};
 use crate::theme;
@@ -28,6 +28,11 @@ pub struct ActivityPage {
     pub failed_only: bool,
     /// A change of the settings is on its way.
     pub saving: bool,
+    /// Settings another device made that log less or keep less, waiting
+    /// for this device's user to confirm them.
+    pub pending: Option<(bool, u16)>,
+    /// The master password, asked to log less or keep less.
+    pub password: Secret,
 }
 
 impl ActivityPage {
@@ -37,9 +42,22 @@ impl ActivityPage {
     }
 }
 
-/// Whether a device's status is a problem to show in red.
-fn alarming(status: &str) -> bool {
-    !status.starts_with("intact") && !status.starts_with("no log")
+/// The colour of a device's status: green only for this device's own
+/// intact log; amber for another device's intact chain (its key is trust
+/// on first use); red for anything else, a missing log included.
+fn tone(status: &str) -> egui::Color32 {
+    if status.starts_with("intact") {
+        theme::OK
+    } else if status.starts_with("chain intact") {
+        theme::WARN
+    } else {
+        theme::ERROR
+    }
+}
+
+/// Whether going from `(full, keep)` to `new` logs less or keeps less.
+fn reduces(old: (bool, u16), new: (bool, u16)) -> bool {
+    (old.0 && !new.0) || new.1 < old.1
 }
 
 fn device_label(d: &DeviceLog) -> String {
@@ -81,8 +99,11 @@ impl App {
                 Response::ActivitySettings {
                     full_detail,
                     keep_days,
+                    pending,
                 },
             ) => {
+                self.activity.pending = pending;
+                self.activity.password = Secret::default();
                 if std::mem::take(&mut self.activity.saving) {
                     self.notice = Some("Activity log settings saved.".into());
                 }
@@ -125,12 +146,7 @@ impl App {
                     for d in list {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(device_label(d)).color(theme::INK));
-                            let colour = if alarming(&d.status) {
-                                theme::ERROR
-                            } else {
-                                theme::OK
-                            };
-                            ui.label(RichText::new(&d.status).color(colour));
+                            ui.label(RichText::new(&d.status).color(tone(&d.status)));
                         });
                     }
                 }
@@ -174,25 +190,56 @@ impl App {
                     .small()
                     .color(theme::MUTED),
                 );
+                if let Some((pd, pk)) = self.activity.pending {
+                    ui.add_space(6.0);
+                    ui.colored_label(
+                        theme::WARN,
+                        format!(
+                            "Another device set {}, {pk} days. That logs less or keeps less, \
+                             so it is not used here until you confirm it with your master \
+                             password.",
+                            if pd { "full detail" } else { "unlocks only" }
+                        ),
+                    );
+                    if ui.add_enabled(ok, egui::Button::new("Use these")).clicked() {
+                        *full = pd;
+                        *keep = pk;
+                    }
+                }
                 ui.add_space(6.0);
+                let now = self.activity.settings.unwrap_or((*full, *keep));
+                let less = reduces(now, (*full, *keep));
+                if less {
+                    ui.label("Logging less or keeping less needs your master password:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut *self.activity.password)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                }
                 let changed = Some((*full, *keep)) != self.activity.settings;
+                let ready = !less || !self.activity.password.is_empty();
                 if ui
-                    .add_enabled(ok && changed, egui::Button::new("Save"))
+                    .add_enabled(ok && changed && ready, egui::Button::new("Save"))
                     .clicked()
                 {
-                    save = Some((*full, *keep));
+                    save = Some((*full, *keep, less));
                 }
             });
             ui.add_space(12.0);
         }
-        if let Some((full_detail, keep_days)) = save {
+        if let Some((full_detail, keep_days, less)) = save {
             self.activity.saving = true;
+            let proof = less.then(|| UnlockMethod::Password {
+                password: std::mem::take(&mut self.activity.password),
+            });
             self.act(
                 "Saving…",
                 Op::ActivitySettings,
                 Request::SetActivitySettings {
                     full_detail,
                     keep_days,
+                    proof,
                 },
             );
         }
@@ -310,5 +357,20 @@ impl App {
             }
         });
         self.activity.devices = Some(devices);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_devices_intact_log_is_green() {
+        assert_eq!(tone("intact"), theme::OK);
+        assert_eq!(tone("chain intact; signatures match ..."), theme::WARN);
+        assert_eq!(tone("missing or never written: ..."), theme::ERROR);
+        assert_eq!(tone("gap: entries 3-5 are missing"), theme::ERROR);
+        assert!(reduces((true, 90), (false, 90)) && reduces((true, 90), (true, 30)));
+        assert!(!reduces((false, 30), (true, 365)));
     }
 }
