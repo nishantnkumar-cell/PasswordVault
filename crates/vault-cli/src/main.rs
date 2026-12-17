@@ -8,7 +8,7 @@ mod send;
 mod share;
 
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -309,8 +309,10 @@ fn health_report(args: &[String]) {
              list is coming (docs/user-guide/03-items.md#password-health)",
         );
     }
-    if let Some(a) = args.first() {
-        die(format!("unknown option {a}; usage: vault health"));
+    match args {
+        [] => {}
+        [cmd, dir] if cmd == "install" => return health_install(Path::new(dir)),
+        _ => die("usage: vault health\n       vault health install DIR"),
     }
     let r = match Client::connect().try_call(Request::Health) {
         Response::Health(r) => r,
@@ -349,8 +351,9 @@ fn health_report(args: &[String]) {
     println!();
     match &r.breach {
         vault_ipc::BreachState::NotInstalled => println!(
-            "Breach list: not installed, so breaches were not checked. Install the signed \
-             pwned.svf from a release (docs/user-guide/03-items.md#password-health)."
+            "Breach list: not installed, so breaches were not checked. Download it from a \
+             release and run `vault health install DIR` \
+             (docs/user-guide/03-items.md#password-health)."
         ),
         vault_ipc::BreachState::Unusable(why) => {
             println!("Breach list: cannot be used ({why}), so breaches were not checked.");
@@ -383,6 +386,34 @@ fn health_report(args: &[String]) {
             println!("Change password for {}: {u}", i.title);
         }
     }
+}
+
+/// `vault health install DIR`: hand `vaultd` a downloaded breach list. It
+/// checks the release signature and keeps the old list unless this is newer.
+fn health_install(dir: &Path) {
+    use std::io::Read;
+    let read = |name: &str| {
+        let p = dir.join(name);
+        std::fs::read(&p).unwrap_or_else(|e| die(format!("cannot read {}: {e}", p.display())))
+    };
+    let (sums, sig) = (read("SHA256SUMS.txt"), read("SHA256SUMS.txt.sig"));
+    let path = dir.join(vault_core::breach::FILE_NAME);
+    let cannot = |e: std::io::Error| -> ! { die(format!("cannot read {}: {e}", path.display())) };
+    let mut file = std::fs::File::open(&path).unwrap_or_else(|e| cannot(e));
+    let size = file.metadata().unwrap_or_else(|e| cannot(e)).len();
+    let mut daemon = Client::connect();
+    daemon.call(Request::HealthFilterBegin { size, sums, sig });
+    let mut buf = vec![0; vault_ipc::FILTER_CHUNK];
+    loop {
+        match file.read(&mut buf).unwrap_or_else(|e| cannot(e)) {
+            0 => break,
+            n => daemon.call(Request::HealthFilterChunk {
+                data: buf[..n].to_vec(),
+            }),
+        };
+    }
+    daemon.call(Request::HealthFilterCommit);
+    println!("Breach list installed.");
 }
 
 /// A Unix time as `YYYY-MM-DD` (UTC).

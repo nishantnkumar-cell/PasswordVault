@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use vault_core::health;
+use vault_core::health::{self, Reason};
 use vault_core::item::ItemData;
 use vault_core::{ItemId, OsRandom};
 use vault_ipc::{BreachState, HealthItem, HealthReport, Response};
@@ -106,14 +106,28 @@ impl HealthJob {
         };
         let list = |v: &[usize]| v.iter().map(name).collect::<Vec<_>>();
         // The decrypted items are wiped when `logins` drops at the end.
+        // What the person dismissed on an item is left out.
+        let keep = |v: &[usize], reason: Reason| {
+            v.iter()
+                .copied()
+                .filter(|&i| !reason.is_dismissed(&logins[i].1))
+                .collect::<Vec<_>>()
+        };
+        let shown = |v: &[usize], reason: Reason| list(&keep(v, reason));
         HealthReport {
             checked: u32::try_from(logins.len()).unwrap_or(u32::MAX),
-            reused: r.reused.iter().map(|g| list(g)).collect(),
-            weak: list(&r.weak),
-            old: list(&r.old),
-            no_code: list(&r.no_code),
-            breached: list(&breached),
-            twofa: list(&twofa),
+            reused: r
+                .reused
+                .iter()
+                .map(|g| keep(g, Reason::Reused))
+                .filter(|g| g.len() > 1)
+                .map(|g| list(&g))
+                .collect(),
+            weak: shown(&r.weak, Reason::Weak),
+            old: shown(&r.old, Reason::Old),
+            no_code: shown(&r.no_code, Reason::TwoStep),
+            breached: shown(&breached, Reason::Breached),
+            twofa: shown(&twofa, Reason::TwoStep),
             breach,
         }
     }

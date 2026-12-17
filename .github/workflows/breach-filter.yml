@@ -1,0 +1,122 @@
+# Builds the offline breach list (pwned.svf) from Have I Been Pwned's Pwned
+# Passwords and publishes it, every quarter, as its own release
+# `breach-list-YYYY-MM-DD` with a SHA256SUMS.txt signed by the release key
+# (docs/design/vault-health.md 5). The whole range API is downloaded (every
+# prefix), so nothing about anyone's passwords is sent. Without the
+# RELEASE_SIGNING_SEED secret nothing is published: vaultd refuses an
+# unsigned list. See contrib/release/README.md.
+name: Breach list
+
+on:
+  schedule:
+    # 04:17 UTC on the 2nd of January, April, July and October.
+    - cron: "17 4 2 1,4,7,10 *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: breach-list
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: 1.100.1
+      - run: cargo build --release --locked -p breach-filter
+      # The download is about 40 GB and the build needs about 13 GiB of memory.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 8G /breach-swap && sudo chmod 600 /breach-swap
+          sudo mkswap /breach-swap && sudo swapon /breach-swap
+          df -h . && free -h
+      - name: Download every range
+        run: |
+          echo "SOURCE_DATE=$(date -u +%s)" >> "$GITHUB_ENV"
+          mkdir ranges && cd ranges
+          hex='{0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F}'
+          curl --silent --show-error --fail --fail-early --parallel --parallel-max 128 \
+            --retry 10 --retry-all-errors --compressed --proto '=https' --tlsv1.2 \
+            "https://api.pwnedpasswords.com/range/$hex$hex$hex$hex$hex" -o '#1#2#3#4#5'
+          n=$(find . -type f -size +0 | wc -l)
+          test "$n" -eq 1048576 || { echo "only $n of 1048576 ranges" >&2; exit 1; }
+      - name: Build the list
+        run: |
+          mkdir dist
+          target/release/breach-filter --prefixed --from ranges --date "$SOURCE_DATE" --out dist/pwned.svf
+          rm -rf ranges
+          # A release asset must be under 2 GiB.
+          test "$(stat -c %s dist/pwned.svf)" -lt 2147483648
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: breach-list
+          path: dist/pwned.svf
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # For RELEASE_SIGNING_SEED, which only the signing step gets.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: 1.100.1
+      - run: sudo apt-get update && sudo apt-get install -y libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev pkg-config
+      - run: cargo build --release --locked -p vault-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: breach-list
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum -- pwned.svf > SHA256SUMS.txt
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_SEED: ${{ secrets.RELEASE_SIGNING_SEED }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_SEED" ]; then
+            echo "::error title=No release signing key::RELEASE_SIGNING_SEED is not set, so the breach list cannot be published"
+            exit 1
+          fi
+          vault=$PWD/target/release/vault
+          seed="$RUNNER_TEMP/release-signing.seed"
+          trap 'rm -f "$seed"' EXIT
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_SEED" > "$seed")
+          unset RELEASE_SIGNING_SEED
+          "$vault" release-key sign dist/SHA256SUMS.txt --seed-file "$seed" --out dist/SHA256SUMS.txt.sig
+          rm -f "$seed"
+          (cd dist && "$vault" verify-release SHA256SUMS.txt SHA256SUMS.txt.sig --all)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          day=$(date -u +%F)
+          {
+            echo "The offline breach list for \`vault health\`. Download all three files into one folder, then run \`vault health install FOLDER\`."
+            echo
+            echo "Built from [Pwned Passwords](https://haveibeenpwned.com/Passwords) by Troy Hunt / Have I Been Pwned, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The hashes were turned into a binary fuse filter; about 1 in 256 passwords that are not in the source list match it too."
+          } > notes.md
+          # Not "latest": that stays the newest version of the programs.
+          gh release create "breach-list-$day" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Breach list $day" --notes-file notes.md --latest=false
