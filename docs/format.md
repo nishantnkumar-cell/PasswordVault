@@ -601,8 +601,11 @@ synced:
   append.
 - `log-mirror`: `"VLOGM\0\0\x01"` then records `u32 LE len || key_id[16]
   || nonce[24] || commit[32] || ciphertext`, one per entry not yet in a
-  written vault file. The key is `HKDF-SHA256(ikm = vault_key, salt =
-  vault_id, info = "vault/log-mirror/v1" || u64 LE device_id)`, used with
+  written vault file. The key is `HKDF-SHA256(ikm = vault_key ||
+  device_secret, salt = vault_id, info = "vault/log-mirror/v1" || u64 LE
+  device_id)`, where `device_secret = HKDF-SHA256(ikm = device key seed,
+  info = "vault/device/v1/" || "log-mirror")` (8.2), so the vault key
+  alone does not open it; used with
   the commitment construction of 4.4 (`K_enc`, `K_commit`); AAD
   `"vault/log-mirror/v1" || u64 LE device_id || u64 LE seq`; plaintext
   `postcard(LogEntry)`. `key_id` is the first 16 bytes of the vault key's
@@ -610,10 +613,15 @@ synced:
   vault_id)`). Records are consecutive entries; the reader finds the
   first `seq` from `log-head` (its `next_seq` minus the record count) or
   the vault's next `seq`. At most 4,096 records. Removed after a write
-  that holds them.
+  that holds them. A file without the magic is renamed `log-mirror.bad`
+  (kept, not read) and logged; a file that cannot be read is left alone.
 - `log-pending`: `"VLOGP\0\0\x01" || u64 LE dropped` then signed notes,
   each `u32 LE len || postcard((PendingNote, sig))` (at most 8,192
-  bytes), at most 1,000 (older ones are dropped and counted).
+  bytes), at most 1,000 (older ones are dropped and counted). Removed at
+  unlock only after the standby key checked the notes and they were
+  mirrored; kept for a later unlock when the standby key does not open.
+- `log-settings`: the privacy settings this device applied, in the
+  setting's encoding below.
 
 At unlock the mirror, then the notes are appended to the chain. A note
 becomes an entry with its own time, no item, no collection, no client,
@@ -621,16 +629,34 @@ and `extra = 0xFF 'L' || note.extra` ("recorded while locked").
 
 `extra` by event: unlock and failed unlock: one factor kind byte
 (1 password, 2 FIDO2, 3 TPM, 4 phone passkey, 5 recovery code, 6 quick
-unlock). Settings changed: the first 8 bytes of SHA-256 of the setting
-name. Log cleared: 16 bytes `u64 LE was || u64 LE now` for a rollback of
+unlock). Lock: one reason byte (1 idle, 2 suspend or screen lock, 3
+panic, 4 by hand, 5 `vaultd` stopped). Settings changed: the first 8 bytes
+of SHA-256 of the setting name; for the log's own setting, then the old
+and the new values, each `u8 full_detail || u16 LE keep_days` (14 bytes).
+Log cleared: 16 bytes `u64 LE was || u64 LE now` for a rollback of
 this device's own log (`log-head` ahead of the vault), or 9 bytes `kind ||
 u64 LE count` with kind 1 pending notes dropped, 2 pending notes refused
 (signature), 3 mirror records that did not open, 4 `log-head` missing
-(count = the next seq taken up from the vault).
+(count = the next seq taken up from the vault), 5 mirror file set aside
+(count = its size).
+
+Numbering: a device never reuses a segment id or a seq. A new segment
+gets a number above every record filed under the device (records that do
+not verify count only up to 2^20 above what the device knows it wrote) and
+above `log-head`'s. When no filed record verifies with the device's key
+(the key changed) the chain carries on from `log-head`, or after the
+highest seq a filed record claims (up to 2^28 past `log-head`). When
+`log-head` is ahead of the vault after the mirror is read (a rollback),
+the open segment is closed and a new one starts at `log-head`'s `next_seq`
+with `prev = log-head.head`; the lost entries show as a gap.
 
 Privacy settings: vault setting `activity-log`, `postcard(LogSettings {
 version 1, full_detail: bool, keep_days: u16 })` with `keep_days` 30, 90
-or 365; any other value reads as the default (full detail, 90 days).
+or 365; any other value reads as the default (full detail, 90 days). This
+is what a device last *set*; each device applies, from it, only what logs
+more or keeps longer than what it applied before (kept in `log-settings`);
+less detail or a shorter time is applied on a device only when its user
+confirms it there with a full unlock method, and is set only that way.
 
 ## 9. Test vectors
 

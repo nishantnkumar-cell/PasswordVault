@@ -23,8 +23,12 @@ to work yet.
   problem). See
   [Desktop app: Activity](user-guide/05-desktop-app.md#activity).
 - **Other devices' logs are checked** with the key in their signed entry
-  in the device list, and show the device's name. A device that wrote no
-  log (an older version) is listed as such.
+  in the device list, and show the device's name. That key is trusted the
+  first time it is seen, so their logs read "chain intact", not "intact":
+  compare the device's safety code in `vault devices`. A registered device
+  with no log reads "missing or never written".
+- Locks say why (idle, suspend or screen lock, by hand, `vaultd`
+  stopped), and pairing a program with your password logs an unlock.
 - **Failed unlocks are logged**, also while the vault is locked: each
   wrong password is noted, signed with this device's standby key, and
   joins the log at the next unlock with its own time ("recorded while
@@ -36,6 +40,10 @@ to work yet.
 - **Privacy settings** (synced): *full detail* (the default: items
   opened, fills and codes, with the item) or *unlocks only*; keep entries
   for 30, 90 (default) or 365 days. Older entries are deleted at unlock.
+  Logging less or keeping less asks for your master password, and your
+  other devices keep the old setting until you confirm the change on each
+  of them (`vault activity --confirm`, or **Use these** on the Activity
+  page), so someone who only has the vault key cannot switch the log off.
   `vault activity --settings`, `--detail full|unlocks`, `--keep 30|90|365`,
   or the Activity page. See
   [Troubleshooting](user-guide/08-troubleshooting.md#the-signed-activity-log-of-every-device).

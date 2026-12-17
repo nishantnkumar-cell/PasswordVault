@@ -105,16 +105,21 @@ passwords, page addresses or titles: the title is looked up when you look.
 ```
 vault activity --all-devices
 device 1a2b3c4d5e6f7081 "Work laptop" (this one): intact
-device 99aa77bb66cc5544 "Home PC": intact
+device 99aa77bb66cc5544 "Home PC": chain intact; signatures match the device key in its registry record, which is not verified (...)
 2026-12-17 08:20:41  5e6f7081  unlock                 cli  [password]
 2026-12-17 08:19:03  5e6f7081  unlock failed            [password, recorded while locked]  (failed)
 ```
 
-The status says whether a device's log checks out: **intact**; **gap**
-(entries missing in the middle); **broken** (an entry or signature was
-changed, or two devices share one id); **unverified** (no signed entry in
-the device list for it, or parts signed by a key the list does not hold,
-such as a device that replaced its keys); **no log** (an older version).
+The status says whether a device's log checks out: **intact** (this
+device's own log, checked with its own key); **chain intact** (another
+device's log checks with the key in its entry in the device list; that key
+is trusted the first time it is seen, so compare the device's safety code
+in `vault devices` with the one the device itself shows); **gap** (entries
+missing in the middle); **broken** (an entry or signature was changed, or
+two devices share one id); **unverified** (no signed entry in the device
+list for it, or parts signed by a key it does not hold, such as a device
+that replaced its keys); **missing or never written** (a device in the
+list with no log: an older version, or its log was deleted).
 Anything but intact deserves a look: someone with your vault key can
 delete a device's log, but not rewrite it unseen. "own log rolled back"
 means this device's newest entries disappeared from the vault (an old
@@ -132,7 +137,13 @@ vault activity --keep 30            # 30, 90 (the default) or 365 days
 ```
 
 *Unlocks only* stops logging items opened, fills and codes, and no entry
-names an item; earlier entries are not rewritten. Entries older than the
+names an item; earlier entries are not rewritten. Logging less or keeping
+entries for a shorter time asks for your master password. Your other
+devices keep their setting until you confirm the change on each of them:
+`vault activity --settings` there shows it as waiting, and
+`vault activity --confirm` (with the master password) applies it. Longer
+times and more detail apply everywhere at the next unlock. Every change is
+itself logged, with the old and the new setting. Entries older than the
 time you keep are deleted at the next unlock (the log then says "older
 history pruned"). Each device keeps at most about 128 KiB of log, and all
 devices together about 1 MiB; the oldest go first.

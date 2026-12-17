@@ -826,9 +826,15 @@ program, or show failed attempts only. At the top, each device's log has a
 status; anything but *intact* is shown in red (what each means is in
 [Troubleshooting](08-troubleshooting.md#the-signed-activity-log-of-every-device)).
 
+Your own device's log shows *intact* in green; another device's shows
+*chain intact* in amber, because its key is trusted the first time it is
+seen (compare its safety code in the device list); anything else is red.
+
 Under **Privacy** choose *full detail* or *unlocks only*, and how long
-entries are kept (30, 90 or 365 days), then **Save**. The choice is synced
-to your other devices. The page shows at most the newest 500 matching
+entries are kept (30, 90 or 365 days), then **Save**. Logging less or
+keeping less asks for your master password. The choice is synced to your
+other devices; where it logs less, each of them shows it as waiting until
+you press **Use these** and confirm with your master password there. The page shows at most the newest 500 matching
 entries; narrow the filters to see older ones.
 
 ## Good to know

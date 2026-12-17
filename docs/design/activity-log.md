@@ -286,17 +286,27 @@ Nothing relies on classical public-key cryptography alone.
 >
 > **Decisions made while building** (to confirm): *Unlocks only* drops
 > item events (codes 10 to 13) and strips the item from every other
-> entry; other events are still logged. Pruning by *Keep* and the 128 KiB
-> device budget applies to every device's segments that verify, from the
-> old end only, never a device's newest segment, and stops at the first
-> segment that does not verify; segments that do not verify are never
-> pruned, so forged bulk can still fill the file (residual). Failed
-> unlocks counted as wrong guesses (not "too many attempts" refusals) are
-> logged, while locked as pending notes and while unlocked directly.
-> Mirror records are re-appended in order at unlock; ones already in the
-> vault (lower `seq`) are skipped; ones that do not open are counted in a
-> "log cleared" entry. Notes the standby key does not verify are refused
-> and counted. The `extra` encodings are in format.md 8.6.
+> entry; other events are still logged. Lowering detail or retention needs
+> a full unlock method (the master password), and a lower setting synced
+> from another device is applied on a device only once its user confirms
+> it there; until then the more detailed, longer setting stays, and every
+> device that applies a change logs the old and new values. Pruning by
+> *Keep* and the 128 KiB device budget applies to every device's segments
+> that verify, from the old end, never a device's newest *verified*
+> segment; segments that do not verify are never pruned but are stepped
+> over, so forged bulk can still take up room (residual). A device never
+> reuses a segment id or a seq: after a key change it numbers above every
+> filed record and carries on from `log-head`; after a rollback it starts
+> a new segment from `log-head` (format.md 8.6). Other devices' logs are
+> checked with the key in their registry record, which is trust on first
+> use, so they show as "chain intact", never "intact". Signature checks are
+> bounded per device and in all, and stop for a device after 8 bad ones.
+> The mirror key mixes in a secret derived from the device key. Failed
+> unlocks counted as wrong guesses are logged (while locked as pending
+> notes, which are only removed once checked and mirrored); pairing with a
+> factor logs an unlock; locks log their reason (idle, suspend or screen
+> lock, by hand, `vaultd` stopped; no panic lock is received yet). The
+> `extra` encodings are in format.md 8.6.
 
 
 1. **System record schema** — `crates/vault-core/src/item.rs`: schema byte
