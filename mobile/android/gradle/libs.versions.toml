@@ -14,7 +14,7 @@ lifecycle = "2.11.0"
 window = "1.5.1"
 codeScanner = "16.1.0"
 junit = "4.13.2"
-json = "20260814"
+json = "20261213"
 testRunner = "1.7.0"
 testExtJunit = "1.3.0"
 
