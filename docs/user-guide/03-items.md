@@ -188,8 +188,8 @@ password's SHA-1 hash to Have I Been Pwned, has been **removed**: the vault
 never sends passwords, hashes of them or parts of hashes anywhere. Using it
 now prints an error that says so.
 
-**The Health page.** **Health** (in the desktop app's sidebar, and a tab in the
-phone apps) shows the same check by group: reused, weak, old, two-step available
+**The Health page.** **Health** (in the sidebar of the desktop and iPad apps, a
+tab on Android, and **Settings > Password Health** on iPhone) shows the same check by group: reused, weak, old, two-step available
 and, on the desktop, likely breached. **Change password** opens
 `https://<site>/.well-known/change-password` in your browser (**Open site** opens
 the saved address, for sites without that page); the app itself never visits it.

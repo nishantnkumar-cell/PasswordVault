@@ -73,9 +73,6 @@ private struct TabLayout: View {
             Tab("Codes", systemImage: "clock") {
                 NavigationStack { CodesView() }
             }
-            Tab("Health", systemImage: "heart.text.square") {
-                NavigationStack { HealthView() }
-            }
             Tab("Generator", systemImage: "dice") {
                 NavigationStack { GeneratorView() }
             }
