@@ -33,6 +33,8 @@ use crate::sync::Folder;
 use crate::{passkeys, pgp, phishing, ssh};
 use vault_core::identity::Identity;
 
+mod activity;
+
 /// Relying party ID for FIDO2 credentials created by this daemon.
 pub const RP_ID: &str = vault_hw::RP_ID;
 
@@ -394,6 +396,7 @@ impl Daemon {
         if self.parked.is_some() && !self.quick_open() {
             self.parked = None;
         }
+        self.log_tick();
         if self.vault.is_some()
             && let Some(all) = self.sync.as_mut().and_then(|s| s.folder.due())
         {
@@ -660,7 +663,7 @@ impl Daemon {
     /// open, keep the vault key wrapped under a fresh random key first.
     pub fn lock(&mut self) {
         // The log goes into the vault with a last write (activity-log.md 3.2).
-        if self.log.as_ref().is_some_and(|l| l.dirty())
+        if self.log_unwritten()
             && self.file_digest.is_some()
             && self.file_digest == self.store.file_digest()
         {
@@ -748,12 +751,22 @@ impl Daemon {
         // The prompt may have stayed open for a long time.
         self.last_activity = Instant::now();
         self.enrol_device();
+        let pre = self.pre_merge_mirror_key();
         self.sync_now(None, true);
         self.sync_shared(true);
         self.reseal_device_key();
         if let Err(err) = self.publish_device_record(None) {
             eprintln!("vaultd: could not update this device's registry entry: {err}");
         }
+        self.file_digest = self.store.file_digest();
+        self.init_log(pre);
+        self.log_code(
+            vault_core::actlog::event::UNLOCK,
+            true,
+            None,
+            "",
+            &[vault_core::actlog::factor::QUICK],
+        );
         Ok(Response::Ok)
     }
 
@@ -766,6 +779,11 @@ impl Daemon {
             return Err(NOT_NOW.into());
         }
         if let Err(m) = verdict {
+            if let Ok(b) = self.store.read()
+                && let Ok(p) = ParsedVault::parse(&b)
+            {
+                self.note_failed_unlock(vault_core::actlog::factor::QUICK, p.vault_id());
+            }
             let p = self.parked.as_mut().ok_or(NOT_NOW)?;
             p.failures += 1;
             if p.failures >= QUICK_ATTEMPTS {
@@ -1619,18 +1637,24 @@ impl Daemon {
             .and_then(|t| self.store.client(t))
             .map_or_else(|| "unpaired".to_owned(), |(name, _)| name);
         let item = activity_item(&env.request);
+        let extra = match &env.request {
+            Request::Unlock { method } => vec![activity::factor_of(method)],
+            _ => Vec::new(),
+        };
         // A lock is logged first: afterwards there is no log to add to.
         let locking = matches!(env.request, Request::Lock | Request::LockFully);
         if locking {
-            self.log_event("lock", true, None, &who);
+            self.log_event("lock", true, None, &who, &[]);
         }
         let result = self.dispatch(env);
         if let Some((name, on_failure)) = event {
             let ok = result.is_ok();
             if ok || on_failure {
                 self.store.log_activity(name, &who, ok);
-                if !locking {
-                    self.log_event(name, ok, item, &who);
+                // A failed unlock that was a real guess is logged where it
+                // is counted (`prove`), as "unlock failed".
+                if !locking && (ok || name != "unlock") {
+                    self.log_event(name, ok, item, &who, &extra);
                 }
             }
         }
@@ -1846,6 +1870,7 @@ impl Daemon {
         // is opened before a merge can take a newer key; the save after
         // such a merge seals it again.
         self.enrol_device();
+        let pre = self.pre_merge_mirror_key();
         self.sync_now(Some(method), true);
         self.sync_shared(true);
         self.reseal_device_key();
@@ -1853,7 +1878,7 @@ impl Daemon {
             eprintln!("vaultd: could not update this device's registry entry: {err}");
         }
         self.file_digest = self.store.file_digest();
-        self.init_log();
+        self.init_log(pre);
     }
 
     /// The record filed under this device's id, if it verifies. It may have
@@ -2320,154 +2345,6 @@ impl Daemon {
         Ok(())
     }
 
-    /// Take up this device's log chain once the device key is open
-    /// (activity-log.md 3.3, 5 "Rollback check").
-    fn init_log(&mut self) {
-        self.log = None;
-        let (Some(v), Some(d)) = (self.vault.as_ref(), self.device_key.as_ref()) else {
-            return;
-        };
-        let head: Option<crate::actlog::LogHead> = self
-            .store
-            .read_state(crate::actlog::HEAD_FILE)
-            .and_then(|b| postcard::from_bytes(&b).ok());
-        let (st, rolled) = crate::actlog::LogState::open(v, self.device, &d.key, head, now());
-        self.log = Some(st);
-        if let Some((was, is)) = rolled {
-            // A stale copy was merged over newer data, or segments were deleted.
-            let mut extra = was.to_le_bytes().to_vec();
-            extra.extend_from_slice(&is.to_le_bytes());
-            self.log_code(
-                vault_core::actlog::event::LOG_CLEARED,
-                false,
-                None,
-                "vaultd",
-                &extra,
-            );
-        }
-    }
-
-    /// Add an entry to the synced log for a word of the local activity log.
-    fn log_event(&mut self, word: &str, ok: bool, item: Option<ItemId>, who: &str) {
-        if let Some(code) = crate::actlog::code_for(word) {
-            self.log_code(code, ok, item, who, &[]);
-        }
-    }
-
-    fn log_code(&mut self, code: u16, ok: bool, item: Option<ItemId>, who: &str, extra: &[u8]) {
-        let (Some(l), Some(v), Some(d)) = (
-            self.log.as_mut(),
-            self.vault.as_mut(),
-            self.device_key.as_ref(),
-        ) else {
-            return;
-        };
-        l.roll_if_old(now());
-        l.append(
-            v,
-            &mut OsRandom,
-            &d.key,
-            now(),
-            code,
-            ok,
-            item,
-            None,
-            who,
-            extra,
-        );
-    }
-
-    /// Put the open log segment into the vault, just before a write.
-    fn put_log(&mut self) {
-        let (Some(l), Some(v), Some(d)) = (
-            self.log.as_mut(),
-            self.vault.as_mut(),
-            self.device_key.as_ref(),
-        ) else {
-            return;
-        };
-        if !l.dirty() {
-            return;
-        }
-        l.put(v, &mut OsRandom, &d.key);
-        if let Ok(b) = postcard::to_allocvec(&l.head()) {
-            let _ = self.store.write_state(crate::actlog::HEAD_FILE, &b);
-        }
-    }
-
-    /// Every device's log in this vault, checked as far as keys allow.
-    fn activity_all(&mut self) -> R<(Vec<vault_ipc::DeviceLog>, [u8; 16])> {
-        use std::collections::BTreeMap;
-        use vault_core::actlog::{LogSegment, verify_device_log};
-        self.put_log();
-        let v = self.vault.as_ref().ok_or("vault is locked")?;
-        let vault_id = v.vault_id();
-        let own_pub = self.device_key.as_ref().map(|d| d.key.public());
-        let mut by_dev: BTreeMap<u64, Vec<(LogSegment, Vec<u8>)>> = BTreeMap::new();
-        let ids: Vec<ItemId> = v.item_ids().copied().collect();
-        for id in ids {
-            let Ok(b) = v.get_item(&id) else { continue };
-            if !vault_core::item::is_system_record(&b) {
-                continue;
-            }
-            if let Ok(s) = LogSegment::from_record(&b) {
-                by_dev.entry(s.device_id).or_default().push((s, b.to_vec()));
-            }
-        }
-        let mut out = Vec::new();
-        for (device_id, segs) in by_dev {
-            let own = device_id == self.device;
-            let key = own.then(|| own_pub.clone()).flatten();
-            let raw: Vec<Vec<u8>> = segs.iter().map(|(_, r)| r.clone()).collect();
-            let only: Vec<LogSegment> = segs.into_iter().map(|(s, _)| s).collect();
-            let (status, entries) = match &key {
-                Some(k) => {
-                    let r = verify_device_log(&vault_id, device_id, only, std::slice::from_ref(k));
-                    let status = if !r.bad.is_empty() {
-                        "broken"
-                    } else if !r.gaps.is_empty() {
-                        "gap"
-                    } else if r.pruned {
-                        "intact (older history pruned)"
-                    } else {
-                        "intact"
-                    };
-                    (status, r.entries)
-                }
-                // Other devices' keys come from the device registry, which
-                // this version does not have yet.
-                None => (
-                    "unverified (no key for this device)",
-                    only.into_iter().flat_map(|s| s.entries).collect(),
-                ),
-            };
-            let mut view = Vec::new();
-            for e in entries {
-                let title = e
-                    .item
-                    .and_then(|id| self.item(&id).ok().map(|i| i.title.clone()));
-                view.push(vault_ipc::LogLine {
-                    seq: e.seq,
-                    time: e.time,
-                    event: crate::actlog::event_name(e.event).to_owned(),
-                    ok: e.ok,
-                    item: e.item,
-                    title,
-                    client: e.client,
-                });
-            }
-            out.push(vault_ipc::DeviceLog {
-                device_id,
-                own,
-                status: status.to_owned(),
-                entries: view,
-                key: key.map(|k| k.to_bytes()),
-                segments: raw,
-            });
-        }
-        Ok((out, vault_id))
-    }
-
     /// Seal the device key again if the vault key changed since it was
     /// sealed (device-management.md 3.2), so it still opens at the next
     /// unlock. The file it replaces is kept as `device-key-prev` until the
@@ -2918,6 +2795,7 @@ impl Daemon {
             Err((m, false)) => return Err(m),
             Err((m, true)) => m,
         };
+        self.note_failed_unlock(activity::factor_of(method), parsed.vault_id());
         self.failures += 1;
         if self.failures > FREE_ATTEMPTS {
             let wait =
@@ -3067,6 +2945,7 @@ impl Daemon {
         self.store.write(&bytes).map_err(|e| e.to_string())?;
         self.file_digest = self.store.file_digest();
         self.reseal_done();
+        self.log_written();
         let v = self.vault.as_mut().ok_or("vault is locked")?;
         self.store
             .record_generation(&v.vault_id(), v.generation())
@@ -3558,6 +3437,11 @@ impl Daemon {
                 let (devices, vault_id) = self.activity_all()?;
                 Ok(Response::ActivityAll { vault_id, devices })
             }
+            Request::ActivitySettings => self.activity_settings(),
+            Request::SetActivitySettings {
+                full_detail,
+                keep_days,
+            } => self.set_activity_settings(full_detail, keep_days),
             Request::Activity { limit } => Ok(Response::Activity(
                 self.store.activity((limit as usize).clamp(1, 500)),
             )),

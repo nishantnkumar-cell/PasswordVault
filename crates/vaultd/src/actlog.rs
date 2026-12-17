@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use vault_core::actlog::{
-    Chain, DEVICE_BUDGET, LogEntry, LogSegment, LogSettings, MAX_ENTRIES, SEAL_AFTER,
-    TOTAL_BUDGET, event, segment_id,
+    Chain, DEVICE_BUDGET, LogEntry, LogSegment, LogSettings, MAX_ENTRIES, SEAL_AFTER, TOTAL_BUDGET,
+    event, segment_id,
 };
 use vault_core::device::{DeviceKey, DevicePublic};
 use vault_core::{ItemId, SecureRandom, Vault};
@@ -58,6 +58,8 @@ pub struct LogState {
     pub mirrored: usize,
     /// The synced privacy settings, read at unlock.
     pub settings: LogSettings,
+    /// When the 6-hour write was last tried.
+    pub last_write_try: Option<u64>,
 }
 
 /// The activity-log word (`vault activity`) for an event code.
@@ -129,10 +131,9 @@ pub fn detail(e: &LogEntry) -> String {
                 "{} notes made while locked were refused (bad signature)",
                 count(&e.extra)
             ),
-            cleared::MIRROR_LOST => format!(
-                "{} unsaved entries could not be recovered",
-                count(&e.extra)
-            ),
+            cleared::MIRROR_LOST => {
+                format!("{} unsaved entries could not be recovered", count(&e.extra))
+            }
             cleared::HEAD_RESTORED => format!("log head restored from sync at {}", count(&e.extra)),
             _ => String::new(),
         },
@@ -305,6 +306,7 @@ impl LogState {
             unwritten_since: None,
             mirrored: 0,
             settings,
+            last_write_try: None,
         };
         if let Some(s) = newest {
             let next = s.first_seq + s.entries.len() as u64;
@@ -376,15 +378,9 @@ impl LogState {
         self.roll(v, rng, key, e.time);
         // The chain is the same as when the entry was made: sealing does
         // not move it.
-        let made = self.chain.append(
-            e.time,
-            e.event,
-            e.ok,
-            e.item,
-            e.vault,
-            &e.client,
-            &e.extra,
-        );
+        let made = self
+            .chain
+            .append(e.time, e.event, e.ok, e.item, e.vault, &e.client, &e.extra);
         debug_assert_eq!(made.as_ref().ok(), Some(&e));
         let e = made.ok()?;
         if self.entries.is_empty() {

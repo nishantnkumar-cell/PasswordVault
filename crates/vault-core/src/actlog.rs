@@ -702,8 +702,7 @@ pub fn parse_mirror(file: &[u8]) -> Vec<MirrorRecord> {
     };
     while out.len() < MAX_MIRROR_RECORDS && rest.len() >= 4 {
         let len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-        if !(MIRROR_OVERHEAD..=MIRROR_OVERHEAD + MAX_ENTRY).contains(&len) || rest.len() < 4 + len
-        {
+        if !(MIRROR_OVERHEAD..=MIRROR_OVERHEAD + MAX_ENTRY).contains(&len) || rest.len() < 4 + len {
             break;
         }
         let r = &rest[4..4 + len];
@@ -1116,7 +1115,10 @@ mod tests {
         assert_eq!(back, f);
         // Torn tail and junk.
         let b = f.to_bytes();
-        assert_eq!(PendingFile::parse(&b[..b.len() - 1]).notes.len(), MAX_PENDING - 1);
+        assert_eq!(
+            PendingFile::parse(&b[..b.len() - 1]).notes.len(),
+            MAX_PENDING - 1
+        );
         assert_eq!(PendingFile::parse(b"junk"), PendingFile::default());
         f.push(vec![0; MAX_SIGNED_NOTE + 1]);
         assert_eq!(f.dropped, 5);
@@ -1154,10 +1156,7 @@ mod tests {
             keep_days: 30,
         };
         assert_eq!(LogSettings::from_setting(s.to_setting().as_deref()), s);
-        let odd = LogSettings {
-            keep_days: 1,
-            ..s
-        };
+        let odd = LogSettings { keep_days: 1, ..s };
         assert!(odd.to_setting().is_none());
         assert_eq!(
             LogSettings::from_setting(Some(&crate::format::encode(&odd))),

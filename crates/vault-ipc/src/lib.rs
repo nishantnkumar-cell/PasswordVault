@@ -535,6 +535,12 @@ pub enum Request {
     /// Check the logins for reused, weak and old passwords and missing
     /// one-time codes (docs/design/vault-health.md). Full clients only.
     Health,
+    /// The activity log's privacy settings (docs/design/activity-log.md 2).
+    /// Answers with `ActivitySettings`.
+    ActivitySettings,
+    /// Change them: `keep_days` is 30, 90 or 365. Answers with
+    /// `ActivitySettings`. Full clients only.
+    SetActivitySettings { full_detail: bool, keep_days: u16 },
 }
 
 /// What a website asked about checking who the user is.
@@ -747,7 +753,12 @@ pub struct DeviceLog {
     pub device_id: u64,
     /// Whether this is the device the daemon runs on.
     pub own: bool,
-    /// `intact`, `gap`, `broken`, or `unverified` when no key is known.
+    /// Its name in the device registry, if it has a valid record.
+    pub name: Option<String>,
+    /// Starts with `intact`, `gap`, `broken`, `unverified` (no key known,
+    /// or segments signed by a key the registry does not list) or `no log`
+    /// (a registered device that wrote none: an older version); the rest
+    /// explains.
     pub status: String,
     /// Oldest first.
     pub entries: Vec<LogLine>,
@@ -768,6 +779,9 @@ pub struct LogLine {
     /// The item's title now, if it still exists.
     pub title: Option<String>,
     pub client: String,
+    /// What the entry's detail bytes say (unlock method, "recorded while
+    /// locked", a rollback), if anything.
+    pub detail: String,
 }
 
 /// One line of the activity log (`Request::Activity`).
@@ -1165,6 +1179,9 @@ pub enum Response {
     Devices(Vec<DeviceInfo>),
     /// What [`Request::Health`] found.
     Health(HealthReport),
+    /// The activity log's privacy settings: item events with item ids
+    /// (`full_detail`) or unlocks only, and how many days are kept.
+    ActivitySettings { full_detail: bool, keep_days: u16 },
 }
 
 /// Why a page is not trusted with logins (phishing defence, docs/browser.md).

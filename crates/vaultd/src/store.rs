@@ -304,6 +304,27 @@ impl Store {
         write_atomic(&path, bytes)
     }
 
+    /// Append to a raw state file, readable only by this user, creating it
+    /// with `header` first if it is missing or empty. Flushed to disk before
+    /// it returns.
+    pub fn append_state(&self, name: &str, header: &[u8], bytes: &[u8]) -> io::Result<()> {
+        let mut o = private();
+        o.append(true);
+        let mut f = o.open(self.state_dir.join(name))?;
+        if f.metadata()?.len() == 0 {
+            f.write_all(header)?;
+        }
+        f.write_all(bytes)?;
+        f.sync_data()
+    }
+
+    /// The size of a raw state file, if it exists.
+    pub fn state_len(&self, name: &str) -> Option<u64> {
+        fs::metadata(self.state_dir.join(name))
+            .ok()
+            .map(|m| m.len())
+    }
+
     /// The synced copy's path, if sync is on.
     pub fn sync_path(&self) -> Option<PathBuf> {
         self.load::<SyncPath>("sync").0.map(PathBuf::from)
